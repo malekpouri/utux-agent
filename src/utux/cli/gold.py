@@ -16,7 +16,12 @@ from typing import Annotated
 
 import typer
 
-from utux.errors import ContractValidationError, ModelAuthenticationError, UtuxError
+from utux.errors import (
+    ContractValidationError,
+    GoldSetError,
+    ModelAuthenticationError,
+    UtuxError,
+)
 from utux.evalkit.agreement import AgreementReport, ExtractionAgreement, LabelAgreement
 from utux.evalkit.annotation import (
     ExtractionWork,
@@ -623,10 +628,20 @@ def audit_export(
     per_type: Annotated[
         int, typer.Option("--per-type", help="With --types: items of each type.")
     ] = SECOND_AUDIT_PER_TYPE,
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite an existing sheet and key.")
+    ] = False,
 ) -> None:
     """Write the blind sheet and its key: 30 items, or with --types a number of each type."""
     try:
         ensure_outside_git(out)
+        existing = [name for name in ("audit-sheet.csv", "audit-key.json") if (out / name).exists()]
+        if existing and not force:
+            # A filled sheet must not be replaced by a new blind one by accident.
+            raise GoldSetError(
+                f"{out / existing[0]} exists; an audit's sheet and key are not overwritten "
+                "unless you give --force"
+            )
         excluded = [] if exclude_key is None else list(read_audit_key(exclude_key).values())
         sheet, key = export_audit(
             read_gold_release(release),
