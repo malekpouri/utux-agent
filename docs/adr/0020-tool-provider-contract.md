@@ -26,18 +26,20 @@ for literature sources. The maintainer asked for a minimal one
 as the first use needs.
 
 ```python
-class ToolSpec:            # immutable value
-    name: str              # the tool's name, as the server gives it
+class ToolSpec:  # immutable value
+    name: str  # the tool's name, as the server gives it
     description: str | None
-    input_schema: dict[str, JsonValue]   # a JSON Schema object
+    input_schema: dict[str, JsonValue]  # a JSON Schema object
 
-class ToolResult:          # immutable value
-    text: str              # the text content of the result
-    is_error: bool         # the tool ran and reported a failure
+
+class ToolResult:  # immutable value
+    text: str  # the text content of the result
+    is_error: bool  # the tool ran and reported a failure
+
 
 class ToolProvider(Protocol):
     @property
-    def name(self) -> str: ...                 # read-only, non-empty
+    def name(self) -> str: ...  # read-only, non-empty
     def list_tools(self) -> tuple[ToolSpec, ...]: ...
     def call(self, tool: str, arguments: Mapping[str, JsonValue]) -> ToolResult: ...
     def close(self) -> None: ...
