@@ -87,8 +87,9 @@ call that only flags disagreement.
    day (ADR-0019).
 
    **The model.** `--model` takes `gemini-3.8-flash` (the default) or
-   `gemini-3.1-flash-lite`, the fallback while `gemini-3.8-flash` answers
-   503. One model writes and checks in a run; every event and every item
+   `gemini-3.1-flash-lite`. **Gold v0 uses `gemini-3.1-flash-lite`** for
+   every model-written item (strategy, section 7): pass
+   `--model gemini-3.1-flash-lite` in steps 3 and 4. One model writes and checks in a run; every event and every item
    names it, and `gold sample` counts items per model.
 2. **Use a paid-tier key.** The key must belong to a project with billing
    enabled (Paid Services), and is read only from the environment:
@@ -103,7 +104,7 @@ call that only flags disagreement.
    uv run utux gold perturb \
      --imported ~/utux-data/gold/items/scifact --imported ~/utux-data/gold/items/sciclaimeval \
      --parents ~/utux-data/gold/v0-parents/parents.jsonl \
-     --method gemini --max-cost-usd 1 --per-type 2 --seed 7 --requests-per-minute 8 \
+     --method gemini --max-cost-usd 1 --per-type 2 --seed 7 --requests-per-minute 8 --model gemini-3.1-flash-lite \
      --out ~/utux-data/gold/v0-perturbed-trial
    ```
 
@@ -142,7 +143,7 @@ call that only flags disagreement.
    uv run utux gold perturb \
      --imported ~/utux-data/gold/items/scifact --imported ~/utux-data/gold/items/sciclaimeval \
      --parents ~/utux-data/gold/v0-parents/parents.jsonl \
-     --method gemini --max-cost-usd 5 --per-type 15 --seed 7 --requests-per-minute 8 \
+     --method gemini --max-cost-usd 5 --per-type 15 --seed 7 --requests-per-minute 8 --model gemini-3.1-flash-lite \
      --out ~/utux-data/gold/v0-perturbed
    ```
 
