@@ -111,7 +111,9 @@ call that only flags disagreement.
 
    The run protects itself (maintainer, 2026-11-30):
    - a rate limit or an outage is retried at most three times, after the
-     provider's Retry-After or a doubling backoff from 5 seconds with jitter;
+     provider's Retry-After header, or without one the `retryDelay` of a
+     `google.rpc.RetryInfo` in the error body, or else a doubling backoff
+     from 5 seconds with jitter; no wait is longer than 60 seconds;
    - after five failed calls in a row the run stops, prints one line that
      names the last failure, writes what it made and exits with status 1;
    - `--per-type N` stops a type after N items or 3N attempts, and the
