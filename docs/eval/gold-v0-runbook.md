@@ -239,6 +239,24 @@ uv run utux gold audit export \
    - **Model-written items you agreed with** become `confirmation: audit`
      with your id.
    - **Labels never change.**
+4. **Break it down** before any decision on the mapping:
+
+   ```bash
+   uv run utux gold audit report \
+     --release ~/utux-data/gold/v0/v0.jsonl \
+     --key ~/utux-data/gold/v0/audit/audit-key.json \
+     --sheet ~/utux-data/gold/v0/audit/audit-sheet.csv
+   ```
+
+   It prints, with no claim or evidence text:
+   - one line per sheet row: row, origin, perturbation type (or the dataset
+     of an imported item), the constructed status, your status, and agree or
+     disagree;
+   - agreement per type and per origin;
+   - the 4x4 confusion matrix, constructed status by row and yours by column.
+
+   It only reads; no file changes. Pass the release that was audited
+   (`v0.jsonl`), not `v0-audited.jsonl`.
 
 ## 6. Then
 
