@@ -34,7 +34,8 @@ the gold tooling only (`utux.evalkit`, `utux gold perturb`):
    call. It is recorded as `estimated_cost_usd` in the `model_call` event's
    data and labelled an estimate in every report. It is never written to
    `cost_usd`, which stays reserved for cost the provider reports.
-3. **The cap** always uses the higher of the table's prices, $1.50 per
+3. **The cap** always uses the higher of the table's prices (for
+   `gemini-3.8-flash`; each model's own since 2026-11-30, below), $1.50 per
    million input tokens and $7.50 per million output tokens, thinking
    included, even before 2026-12-31. A wrong or stale table then cannot push
    spending over the cap.
@@ -78,6 +79,36 @@ At the maintainer's decision in the review of pull request #59:
 `max_output_tokens` bounds the output, thinking included ([thinking](https://aistudio.google.com/docs/thinking),
 read 2026-11-28). `gemini-3.8-flash` documents a thinking level but no
 numeric thinking budget, so the level is what is set.
+
+### A second pinned model, 2026-11-30
+
+At the maintainer's decision, after `gemini-3.8-flash` returned 503 "high
+demand" for a day while `gemini-3.1-flash-lite` answered, and
+`gemini-2.5-flash` was closed to new users (404), both checked by the
+maintainer:
+- `utux gold perturb --model` allows only `gemini-3.8-flash`, the default,
+  and `gemini-3.1-flash-lite`. Any other model is refused.
+- The writer and the checker of one run use the same model. Every
+  `model_call` event records it as `writer_model` and `checker_model`, and
+  every model-checked item records both in its hidden record.
+- Each model has its own price table and cap price. From the
+  [pricing page](https://aistudio.google.com/docs/pricing), read on
+  2026-11-30, paid tier, standard, per million tokens:
+
+  | Model | Input | Output, thinking included | Cap price (input, output) |
+  | --- | --- | --- | --- |
+  | `gemini-3.8-flash` | $0.75 through 2026-12-31, $1.50 from 2027-01-01 | $3.75 through 2026-12-31, $7.50 from 2027-01-01 | $1.50, $7.50 |
+  | `gemini-3.1-flash-lite` | $0.25 (text, image, video), $0.50 (audio) | $1.50 | $0.50, $1.50 |
+
+  The cap uses each model's higher price: for `gemini-3.8-flash` the 2027
+  price, for `gemini-3.1-flash-lite` the audio input price, although only
+  text is sent.
+- Thinking: the [thinking](https://aistudio.google.com/docs/thinking) page's
+  table, read on 2026-11-30, gives `gemini-3.1-flash-lite` "On (minimal)"
+  with the levels "minimal, low, medium, high", and the
+  [OpenAI compatibility](https://aistudio.google.com/docs/openai) page maps
+  `thinking_level` for Gemini 3.1 Flash-Lite. It accepts `thinking_level`,
+  so it is sent `low`, as `gemini-3.8-flash` is.
 
 ## Sources
 

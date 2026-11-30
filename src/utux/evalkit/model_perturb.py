@@ -55,14 +55,18 @@ from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.workspace.model_calls import REFUSED_BUDGET, input_hash, output_hash, status_reason
 
 GEMINI_MODEL = "gemini-3.8-flash"
-"""Pinned in the gold v0 strategy, section 7."""
+"""The default, pinned in the gold v0 strategy, section 7."""
+GEMINI_LITE_MODEL = "gemini-3.1-flash-lite"
+GEMINI_MODELS = (GEMINI_MODEL, GEMINI_LITE_MODEL)
+"""The only models gold tooling may call (ADR-0019, amended 2026-11-30).
+`gemini-3.1-flash-lite` is the fallback while `gemini-3.8-flash` answers 503."""
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_KEY_VARIABLE = "GEMINI_API_KEY"
 PROVIDER_NAME = "gemini"
 ACTOR = "system:utux"
 
 PRICE_SOURCE = "https://aistudio.google.com/docs/pricing"
-PRICE_RETRIEVED = "2026-11-23"
+PRICE_RETRIEVED = "2026-11-30"
 
 
 @dataclass(frozen=True)
@@ -74,15 +78,24 @@ class Price:
     output_per_million: float
 
 
-PRICES = (
-    Price(date(2026, 1, 1), 0.75, 3.75),
-    Price(date(2027, 1, 1), 1.50, 7.50),
-)
-"""`gemini-3.8-flash` on the Gemini API pricing page (`PRICE_SOURCE`, read
-`PRICE_RETRIEVED`). Output includes thinking tokens."""
+PRICE_TABLES: Mapping[str, tuple[Price, ...]] = {
+    GEMINI_MODEL: (
+        Price(date(2026, 1, 1), 0.75, 3.75),
+        Price(date(2027, 1, 1), 1.50, 7.50),
+    ),
+    # Text input; the page lists $0.50 for audio input, which is never sent.
+    GEMINI_LITE_MODEL: (Price(date(2026, 1, 1), 0.25, 1.50),),
+}
+"""Each model on the Gemini API pricing page (`PRICE_SOURCE`, read
+`PRICE_RETRIEVED`), paid tier, standard. Output includes thinking tokens."""
 
-CAP_PRICE = Price(date(2026, 1, 1), 1.50, 7.50)
-"""The higher price, used by the cap on every day (ADR-0019)."""
+CAP_PRICES: Mapping[str, Price] = {
+    GEMINI_MODEL: Price(date(2026, 1, 1), 1.50, 7.50),
+    GEMINI_LITE_MODEL: Price(date(2026, 1, 1), 0.50, 1.50),
+}
+"""Each model's higher price, used by the cap on every day (ADR-0019): the
+highest input and output prices the page lists for the model, for
+`gemini-3.1-flash-lite` its audio input price."""
 
 WRITER_PROMPT = "perturb-writer@1"
 CHECK_PROMPT = "perturb-check@1"
@@ -98,6 +111,26 @@ THINKING_LEVEL = "low"
 ([thinking](https://aistudio.google.com/docs/thinking), read 2026-11-28). It is
 sent as `thinking_config` in the `extra_body` of the OpenAI-compatible request
 ([OpenAI compatibility](https://aistudio.google.com/docs/openai))."""
+
+THINKING_LEVELS: Mapping[str, str | None] = {
+    GEMINI_MODEL: THINKING_LEVEL,
+    GEMINI_LITE_MODEL: THINKING_LEVEL,
+}
+"""The thinking level each model is sent, or None for a model that takes none.
+
+The thinking page's table (read 2026-11-30) gives `gemini-3.1-flash-lite`
+"On (minimal)" with the levels "minimal, low, medium, high", and
+`gemini-3.8-flash` "On (medium)" with "low, medium, high"; the OpenAI
+compatibility page maps `thinking_level` for Gemini 3.1 Flash-Lite. Both
+accept `low`, so both are sent `low`."""
+
+
+def _known(model: str) -> str:
+    if model not in GEMINI_MODELS:
+        raise ValueError(f"{model} is not allowed; the models are {', '.join(GEMINI_MODELS)}")
+    return model
+
+
 TIMEOUT_SECONDS = 120.0
 
 MAX_RETRIES = 3
@@ -107,6 +140,9 @@ BACKOFF_SECONDS = 5.0
 """The first wait without a Retry-After; it doubles for each further retry
 and is spread by equal jitter, between half of it and all of it."""
 MAX_BACKOFF_SECONDS = 40.0
+MAX_WAIT_SECONDS = 60.0
+"""No wait between two attempts is longer, even one the provider asks for
+(maintainer, 2026-11-30)."""
 MAX_CONSECUTIVE_FAILURES = 5
 """Failed calls in a row that stop the run (maintainer, 2026-11-30)."""
 ATTEMPTS_PER_WANTED = 3
@@ -159,17 +195,26 @@ class CostCapReachedError(UtuxError):
     """A call could pass the cost cap, so it was not sent."""
 
 
-def estimated_cost_usd(tokens_in: int, tokens_out: int, day: date) -> float:
-    """The estimated cost of a call on `day` by the price table, an estimate only."""
-    price = [p for p in PRICES if p.first_day <= day][-1]
+def estimated_cost_usd(
+    tokens_in: int, tokens_out: int, day: date, model: str = GEMINI_MODEL
+) -> float:
+    """The estimated cost of a call to `model` on `day` by its price table, an estimate only.
+
+    Raises:
+        ValueError: The model is not one of `GEMINI_MODELS`.
+    """
+    price = [p for p in PRICE_TABLES[_known(model)] if p.first_day <= day][-1]
     return (tokens_in * price.input_per_million + tokens_out * price.output_per_million) / 1e6
 
 
-def cap_cost_usd(tokens_in: int, tokens_out: int) -> float:
-    """The cost the cap counts: every token at the higher price."""
-    return (
-        tokens_in * CAP_PRICE.input_per_million + tokens_out * CAP_PRICE.output_per_million
-    ) / 1e6
+def cap_cost_usd(tokens_in: int, tokens_out: int, model: str = GEMINI_MODEL) -> float:
+    """The cost the cap counts: every token at the model's higher price.
+
+    Raises:
+        ValueError: The model is not one of `GEMINI_MODELS`.
+    """
+    cap = CAP_PRICES[_known(model)]
+    return (tokens_in * cap.input_per_million + tokens_out * cap.output_per_million) / 1e6
 
 
 def load_prompt(version: str) -> str:
@@ -180,6 +225,7 @@ def load_prompt(version: str) -> str:
 def gemini_provider(
     transport: Transport | None = None,
     *,
+    model: str = GEMINI_MODEL,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     jitter: Callable[[], float] = random.random,
@@ -187,16 +233,26 @@ def gemini_provider(
     """Gemini's OpenAI-compatible endpoint; the key is read from `GEMINI_API_KEY` at each call.
 
     A rate limit or an outage is retried at most `MAX_RETRIES` times: after
-    the Retry-After the provider gives, or else a backoff from
-    `BACKOFF_SECONDS` that doubles, with jitter. A timeout is not retried.
+    the Retry-After header the provider gives, or without one the
+    `retryDelay` of a `google.rpc.RetryInfo` in the error body, or else a
+    backoff from `BACKOFF_SECONDS` that doubles, with jitter. No wait is
+    longer than `MAX_WAIT_SECONDS`. A timeout is not retried. The model's
+    thinking level (`THINKING_LEVELS`) is set only for a model that takes one.
+
+    Raises:
+        ValueError: The model is not one of `GEMINI_MODELS`.
     """
+    level = THINKING_LEVELS[_known(model)]
+    extra: dict[str, object] = (
+        {}
+        if level is None
+        else {"extra_body": {"google": {"thinking_config": {"thinking_level": level}}}}
+    )
     return OpenAICompatibleProvider(
         name=PROVIDER_NAME,
         base_url=GEMINI_BASE_URL,
         api_key_env=GEMINI_KEY_VARIABLE,
-        extra_body={
-            "extra_body": {"google": {"thinking_config": {"thinking_level": THINKING_LEVEL}}}
-        },
+        extra_body=extra,
         transport=transport,
         max_attempts=MAX_RETRIES + 1,
         backoff_seconds=BACKOFF_SECONDS,
@@ -204,6 +260,7 @@ def gemini_provider(
         sleep=sleep,
         clock=clock,
         jitter=jitter,
+        max_wait_seconds=MAX_WAIT_SECONDS,
     )
 
 
@@ -257,7 +314,7 @@ class CappedCaller:
         self._log = log
         self._provider = provider
         self._cap = max_cost_usd
-        self._model = model
+        self._model = _known(model)
         self._today = today
         self._clock = clock
         self.spent_cap_usd = 0.0
@@ -280,6 +337,9 @@ class CappedCaller:
             "provider": self._provider.name,
             "is_external": self._provider.is_external,
             "estimated_cost_usd": estimate,
+            # One model writes and checks in a run (maintainer, 2026-11-30).
+            "writer_model": self._model,
+            "checker_model": self._model,
         }
         if failure is not None:
             data["http_status"] = failure.http_status
@@ -321,6 +381,11 @@ class CappedCaller:
                 self._sleep(wait)
         self._last_start = self._clock()
 
+    @property
+    def model(self) -> str:
+        """The model of every call: the writer's and the checker's."""
+        return self._model
+
     def reservation_usd(self, messages: Sequence[Message]) -> float:
         """The call's worst-case cost at the cap price, reserved before it is sent.
 
@@ -329,7 +394,7 @@ class CappedCaller:
         thinking included.
         """
         bound_in = sum(len(m.content.encode("utf-8")) + 16 for m in messages)
-        return cap_cost_usd(bound_in, MAX_OUTPUT_TOKENS)
+        return cap_cost_usd(bound_in, MAX_OUTPUT_TOKENS, self._model)
 
     def call(self, messages: Sequence[Message], prompt_version: str) -> ModelResponse:
         """One call, logged.
@@ -372,8 +437,8 @@ class CappedCaller:
             raise
         self.consecutive_failures = 0
         usage = response.usage
-        estimate = estimated_cost_usd(usage.tokens_in, usage.tokens_out, self._today())
-        self.spent_cap_usd += cap_cost_usd(usage.tokens_in, usage.tokens_out)
+        estimate = estimated_cost_usd(usage.tokens_in, usage.tokens_out, self._today(), self._model)
+        self.spent_cap_usd += cap_cost_usd(usage.tokens_in, usage.tokens_out, self._model)
         self.estimated_usd += estimate
         self._event(
             request,
@@ -427,7 +492,7 @@ def _perturb_one(
     if kind is PerturbationType.HEDGE_REMOVAL and not hedged - hedges_in(claim):
         # The deterministic post-check: a hedge of the parent must be gone.
         raise Skip("hedge_not_removed")
-    child = make_child(parent, kind, claim, None, Confirmation.MODEL_CHECK)
+    child = make_child(parent, kind, claim, None, Confirmation.MODEL_CHECK, model=caller.model)
     evidence = "\n".join(
         evidence_text(pair, texts) for pair in parent.claims[0].pairs if pair.evidence_spans
     )

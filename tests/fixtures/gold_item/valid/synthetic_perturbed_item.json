@@ -148,6 +148,8 @@
     "error_class": "single_error",
     "confirmation": "audit",
     "confirmed_by": "a90",
-    "source_item": "G9000"
+    "source_item": "G9000",
+    "writer_model": null,
+    "checker_model": null
   }
 }

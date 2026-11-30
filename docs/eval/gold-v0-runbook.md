@@ -80,10 +80,16 @@ call that only flags disagreement.
   `--max-cost-usd`; a call whose reservation would pass the cap is refused
   and the run stops (ADR-0019).
 
-1. **Check the price table.** Compare the table in
-   `utux.evalkit.model_perturb` (`PRICES`, read on 2026-11-23) with the
-   [pricing page](https://aistudio.google.com/docs/pricing). The cap uses the
-   higher price whatever the table says (ADR-0019).
+1. **Check the price table.** Compare the tables in
+   `utux.evalkit.model_perturb` (`PRICE_TABLES` and `CAP_PRICES`, read on
+   2026-11-30) with the [pricing page](https://aistudio.google.com/docs/pricing),
+   for the model you run. The cap uses each model's higher price whatever the
+   day (ADR-0019).
+
+   **The model.** `--model` takes `gemini-3.8-flash` (the default) or
+   `gemini-3.1-flash-lite`, the fallback while `gemini-3.8-flash` answers
+   503. One model writes and checks in a run; every event and every item
+   names it, and `gold sample` counts items per model.
 2. **Use a paid-tier key.** The key must belong to a project with billing
    enabled (Paid Services), and is read only from the environment:
 
@@ -111,7 +117,9 @@ call that only flags disagreement.
 
    The run protects itself (maintainer, 2026-11-30):
    - a rate limit or an outage is retried at most three times, after the
-     provider's Retry-After or a doubling backoff from 5 seconds with jitter;
+     provider's Retry-After header, or without one the `retryDelay` of a
+     `google.rpc.RetryInfo` in the error body, or else a doubling backoff
+     from 5 seconds with jitter; no wait is longer than 60 seconds;
    - after five failed calls in a row the run stops, prints one line that
      names the last failure, writes what it made and exits with status 1;
    - `--per-type N` stops a type after N items or 3N attempts, and the

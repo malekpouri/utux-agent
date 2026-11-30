@@ -112,8 +112,12 @@ entries, and `adjudicated` may be true where the raw entries agree.
   `secondary_errors` (codes), `error_class` (`single_error` or
   `multi_error`), `confirmation` (`deterministic`, `model_check` or `audit`),
   `confirmed_by` (an annotator id for `audit`, null otherwise:
-  `confirmed_by_required`, `confirmed_by_not_allowed`) and `source_item`, the
-  natural or public item it was made from, which is not the item itself.
+  `confirmed_by_required`, `confirmed_by_not_allowed`), `source_item`, the
+  natural or public item it was made from, which is not the item itself, and
+  `writer_model` and `checker_model`: the model that wrote and checked a
+  `model_check` item, required there (`model_required`), and null for a
+  `deterministic` one (`model_not_allowed`). Both may be absent from a record
+  written before 2026-11-30, and read as null.
 - A system-generated item has `{"generated_by": <code>}`, the code of the
   system and configuration that produced it, for example
   `utux-0.1.0-default`.

@@ -569,7 +569,7 @@ def test_gemini_run_stops_after_consecutive_failures_with_a_clear_message(
     monkeypatch.setenv("GEMINI_API_KEY", "synthetic-not-a-key")
     failure = ScriptedFailure(ModelRateLimitError("gemini: HTTP 429: synthetic", None))
     provider = ScriptedModelProvider([failure] * 50, name="gemini")
-    monkeypatch.setattr(gold_cli, "gemini_provider", lambda: provider)
+    monkeypatch.setattr(gold_cli, "gemini_provider", lambda **_: provider)
     imported = _imported(tmp_path)
     result = _gold_result(
         "perturb", *imported, "--method", "gemini", "--max-cost-usd", "1", "--per-type", "2",
@@ -598,3 +598,50 @@ def test_a_missing_file_found_late_is_still_one_line(tmp_path: Path) -> None:
         "--seed", "1", "--out", str(tmp_path / "e"),
     )  # fmt: skip
     _assert_one_line_error(result, "corpus.jsonl")
+
+
+def test_perturb_allows_only_the_two_pinned_models(tmp_path: Path) -> None:
+    imported = _imported(tmp_path)
+    result = _gold_result(
+        "perturb", *imported, "--method", "gemini", "--max-cost-usd", "1",
+        "--model", "gemini-2.5-flash", "--out", str(tmp_path / "g"),
+    )  # fmt: skip
+    assert result.exit_code == 2
+    # The refusal is boxed and wrapped to the terminal's width.
+    assert "gemini-3.1-flash-lite" in re.sub(r"[\s\u2502]+", "", result.output)
+    from utux.cli import gold as gold_cli
+
+    # The help wraps the choices mid-word, so the choices are read directly.
+    assert [m.value for m in gold_cli.GeminiModel] == ["gemini-3.8-flash", "gemini-3.1-flash-lite"]
+
+
+def test_perturb_runs_writer_and_checker_on_the_chosen_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utux.cli import gold as gold_cli
+    from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-not-a-key")
+    reply = ScriptedReply(content=json.dumps({"not_applicable": True}), cost_usd=None)
+    provider = ScriptedModelProvider([reply] * 200, name="gemini")
+    asked: list[str] = []
+
+    def fake(**options: object) -> ScriptedModelProvider:
+        asked.append(str(options["model"]))
+        return provider
+
+    monkeypatch.setattr(gold_cli, "gemini_provider", fake)
+    imported = _imported(tmp_path)
+    result = _gold_result(
+        "perturb", *imported, "--method", "gemini", "--max-cost-usd", "1", "--per-type", "1",
+        "--model", "gemini-3.1-flash-lite", "--requests-per-minute", "60000",
+        "--out", str(tmp_path / "g"),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert asked == ["gemini-3.1-flash-lite"]
+    assert {r.model for r in provider.requests} == {"gemini-3.1-flash-lite"}
+    events = (tmp_path / "g" / "events.jsonl").read_text().splitlines()
+    assert events
+    for line in events:
+        data = json.loads(line)["data"]
+        assert data["writer_model"] == data["checker_model"] == "gemini-3.1-flash-lite"

@@ -25,3 +25,11 @@ with it is set in the tests. Model names, ids and amounts are invented.
 | `error_in_ok_response.json` | A 200 response whose body holds an `error` object instead of `choices`. Whether OpenRouter sends such bodies, and in this shape, is not confirmed |
 
 `gemini_completion.json` is a synthetic answer in the shape of the Gemini API's OpenAI-compatible endpoint (M0-15c): token usage and no cost.
+
+`gemini_rate_limit_retry_info.json` is a synthetic 429 error body in the shape
+of a Google API error (`google.rpc.Status`): a `RESOURCE_EXHAUSTED` status
+whose `details` hold a `QuotaFailure`, a `Help` and a `RetryInfo` with
+`retryDelay` `37s`, a protobuf `Duration` in its JSON form (decimal seconds
+with an `s`). The field names follow `google/rpc/error_details.proto`; the
+values are invented. No real response was recorded, as the maintainer's
+trial kept no body.

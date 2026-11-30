@@ -498,6 +498,8 @@ class PerturbationRecord(ContractPart):
     confirmation: Confirmation
     confirmed_by: AnnotatorId | None
     source_item: ItemId
+    writer_model: NonEmptyText | None = None
+    checker_model: NonEmptyText | None = None
 
     @field_validator("secondary_errors")
     @classmethod
@@ -522,6 +524,22 @@ class PerturbationRecord(ContractPart):
                     "confirmed_by",
                 )
             )
+        # A model-checked item names the models that wrote and checked it; a
+        # deterministic one was made by rule (maintainer, 2026-11-30).
+        for name in ("writer_model", "checker_model"):
+            value = getattr(self, name)
+            if self.confirmation is Confirmation.MODEL_CHECK and value is None:
+                errors.append(
+                    field_problem("model_required", "a model check names its model", name)
+                )
+            if self.confirmation is Confirmation.DETERMINISTIC and value is not None:
+                errors.append(
+                    field_problem(
+                        "model_not_allowed",
+                        "must be null when the confirmation is deterministic",
+                        name,
+                    )
+                )
         raise_field_problems("PerturbationRecord", errors)
         return self
 

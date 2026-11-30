@@ -262,11 +262,14 @@ def make_child(
     claim_text: str,
     pairs: Sequence[GoldPair] | None,
     confirmation: Confirmation,
+    *,
+    model: str | None = None,
 ) -> GoldItem:
     """The child item: the new claim, its pairs and labels, and the hidden record.
 
     `pairs` None keeps the parent's pairs, with the type's label on the
-    supporting ones and its flag added to them.
+    supporting ones and its flag added to them. `model` is the model that
+    wrote and checked the child, or None for a rule-made one.
     """
     if parent.provenance is None:
         raise ValueError(f"{parent.item_id} has no provenance")
@@ -325,6 +328,8 @@ def make_child(
                 confirmation=confirmation,
                 confirmed_by=None,
                 source_item=parent.item_id,
+                writer_model=model,
+                checker_model=model,
             ),
         }
     )

@@ -84,6 +84,8 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "http_status",
         "provider_error_code",
         "provider_error_message",
+        "writer_model",
+        "checker_model",
     ),
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.STAGE_START: ("node",),
@@ -105,12 +107,15 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
 _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
-    # out, and the error fields are written only for a failed call.
+    # out, and the error fields are written only for a failed call. The
+    # writer and checker model came on 2026-11-30.
     EventType.MODEL_CALL: (
         "estimated_cost_usd",
         "http_status",
         "provider_error_code",
         "provider_error_message",
+        "writer_model",
+        "checker_model",
     ),
 }
 
@@ -176,7 +181,12 @@ _OPTIONAL_TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("identifier",),
     EventType.VERIFICATION_RESULT: ("reasons", "resolved_by"),
-    EventType.MODEL_CALL: ("provider_error_code", "provider_error_message"),
+    EventType.MODEL_CALL: (
+        "provider_error_code",
+        "provider_error_message",
+        "writer_model",
+        "checker_model",
+    ),
 }
 
 # Keys of `data` whose value must be a stable code, as `status_reason`, or null.

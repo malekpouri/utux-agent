@@ -26,6 +26,7 @@ from utux.evalkit.model_perturb import (
     DEFAULT_REQUESTS_PER_MINUTE,
     MAX_CONSECUTIVE_FAILURES,
     MAX_RETRIES,
+    MAX_WAIT_SECONDS,
     RATE_LIMITS_SOURCE,
     CappedCaller,
     build_model_perturbations,
@@ -405,3 +406,93 @@ def test_the_error_fields_are_checked(tmp_path: Path, key: str, value: object) -
         Event.validate_document({**document, "data": {**document["data"], key: valid}}, "s")
     with pytest.raises(ContractValidationError):
         Event.validate_document({**document, "data": {**document["data"], key: value}}, "s")
+
+
+# Google's retryDelay (google.rpc.RetryInfo) when no Retry-After is given -------------
+# (maintainer, 2026-11-30: the header wins, and no wait is longer than 60 seconds)
+
+RETRY_INFO = "gemini_rate_limit_retry_info.json"
+
+
+def _with_delay(delay: object, status: int = 429) -> dict[str, object]:
+    return {
+        "error": {
+            "code": status,
+            "message": "synthetic",
+            "status": "RESOURCE_EXHAUSTED" if status == 429 else "UNAVAILABLE",
+            "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}],
+        }
+    }
+
+
+def _waits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first: object, headers: dict[str, str] | None
+) -> list[float]:
+    monkeypatch.setenv("GEMINI_API_KEY", SYNTHETIC_KEY)
+    clock = _Clock()
+    status = 503 if isinstance(first, dict) and first.get("status") == 503 else 429
+    body = first["body"] if isinstance(first, dict) and "body" in first else first
+    transport = ScriptedTransport(
+        [response(status, body, headers), response(200, "gemini_completion.json")]  # type: ignore[arg-type]
+    )
+    _ask(tmp_path, _gemini(transport, clock, jitter=0.5), clock).call(_message(), "perturb-check@1")
+    return clock.sleeps
+
+
+def test_the_retry_delay_of_the_error_body_is_honoured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _waits(monkeypatch, tmp_path, RETRY_INFO, None) == [37.0]
+
+
+def test_the_retry_delay_is_read_from_a_list_shaped_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from provider_fakes import fixture_body
+
+    body = b"[" + fixture_body(RETRY_INFO) + b"]"
+    assert _waits(monkeypatch, tmp_path, body, None) == [37.0]
+
+
+def test_the_retry_after_header_wins_over_the_retry_delay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _waits(monkeypatch, tmp_path, RETRY_INFO, {"Retry-After": "7"}) == [7.0]
+
+
+def test_an_outage_honours_the_retry_delay_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = {"status": 503, "body": _with_delay("2.5s", 503)}
+    assert _waits(monkeypatch, tmp_path, first, None) == [2.5]
+
+
+@pytest.mark.parametrize(
+    ("body", "headers"),
+    [
+        (_with_delay("120s"), None),
+        (_with_delay("3600.5s"), None),
+        (_limited_body(), {"Retry-After": "300"}),
+        (_with_delay("90s"), {"Retry-After": "61"}),
+    ],
+)
+def test_no_wait_is_longer_than_sixty_seconds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: dict[str, object],
+    headers: dict[str, str] | None,
+) -> None:
+    assert MAX_WAIT_SECONDS == 60.0
+    assert _waits(monkeypatch, tmp_path, body, headers) == [60.0]
+
+
+@pytest.mark.parametrize("delay", ["soon", "-3s", "37", 37, "", "1e9999s", None])
+def test_a_retry_delay_that_is_not_a_duration_falls_back_to_the_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delay: object
+) -> None:
+    # The first backoff: 5 seconds, by 0.75 with this jitter.
+    assert _waits(monkeypatch, tmp_path, _with_delay(delay), None) == pytest.approx([3.75])
+
+
+def test_fractional_retry_delays_are_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _waits(monkeypatch, tmp_path, _with_delay("0.200s"), None) == pytest.approx([0.2])

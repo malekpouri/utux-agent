@@ -18,6 +18,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import ssl
 import time
 from collections.abc import Callable, Mapping
@@ -299,6 +300,7 @@ class OpenAICompatibleProvider:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[], float] | None = None,
+        max_wait_seconds: float | None = None,
     ) -> None:
         """Create the provider. Nothing is sent and no key is read yet.
 
@@ -322,6 +324,8 @@ class OpenAICompatibleProvider:
             jitter: A source of numbers between 0 and 1 that spreads each
                 backoff between half its length and all of it, or None for
                 no jitter. A wait the provider asks for is kept as given.
+            max_wait_seconds: The longest wait between two attempts, even
+                one the provider asks for, or None for no such limit.
 
         Raises:
             ModelProviderConfigError: If the base URL, the name or the extra
@@ -347,6 +351,7 @@ class OpenAICompatibleProvider:
         self._sleep = sleep
         self._clock = clock
         self._jitter = jitter
+        self._max_wait_seconds = max_wait_seconds
 
     @property
     def name(self) -> str:
@@ -465,8 +470,14 @@ class OpenAICompatibleProvider:
         return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
     def _wait(self, attempt: int, error: ModelProviderError) -> float:
-        if error.retry_after_seconds is not None:
-            return error.retry_after_seconds
+        wait = (
+            error.retry_after_seconds
+            if error.retry_after_seconds is not None
+            else self._backoff(attempt)
+        )
+        return wait if self._max_wait_seconds is None else min(wait, self._max_wait_seconds)
+
+    def _backoff(self, attempt: int) -> float:
         wait = float(min(self._max_backoff_seconds, self._backoff_seconds * 2 ** (attempt - 1)))
         if self._jitter is not None:
             # Equal jitter: between half the wait and the whole of it, so
@@ -489,7 +500,13 @@ class OpenAICompatibleProvider:
             kind = ModelUnavailableError
         elif 400 <= status < 500:
             kind = ModelRequestRejectedError
-        wait = _retry_after(retry_after) if kind in _RETRIED else None
+        wait = None
+        if kind in _RETRIED:
+            # The Retry-After header wins; Google's retryDelay in the body
+            # is read only without it (maintainer, 2026-11-30).
+            wait = _retry_after(retry_after)
+            if wait is None:
+                wait = _retry_delay(body)
         return kind(
             message,
             http_status=status,
@@ -673,6 +690,32 @@ def _error_object(body: bytes) -> dict[str, object] | None:
         error = document.get("error")
         if isinstance(error, dict):
             return error
+    return None
+
+
+_DURATION = re.compile(r"^([0-9]+(?:\.[0-9]+)?)s$")
+_RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"
+
+
+def _retry_delay(body: bytes) -> float | None:
+    """The `retryDelay` of a `google.rpc.RetryInfo` detail in an error body, in seconds.
+
+    The delay is a protobuf `Duration` in its JSON form, decimal seconds
+    ending in `s`, such as `37s` or `0.200s`. Anything else is ignored.
+    """
+    error = _error_object(body)
+    details = None if error is None else error.get("details")
+    if not isinstance(details, list):
+        return None
+    for detail in details:
+        if not isinstance(detail, dict) or detail.get("@type") != _RETRY_INFO:
+            continue
+        delay = detail.get("retryDelay")
+        match = _DURATION.match(delay) if isinstance(delay, str) else None
+        if match is not None:
+            seconds = float(match.group(1))
+            if math.isfinite(seconds):
+                return seconds
     return None
 
 

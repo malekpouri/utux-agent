@@ -23,7 +23,9 @@
         "error_class": "single_error",
         "confirmation": "audit",
         "confirmed_by": "a01",
-        "source_item": "G0098"
+        "source_item": "G0098",
+        "writer_model": null,
+        "checker_model": null
       }
     }
   ]
