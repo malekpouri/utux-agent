@@ -47,6 +47,8 @@ _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 _READ_BYTES = 64 * 1024
 _REASON_CHARACTERS = 300
 _REDACTED = "[redacted]"
+_RETRIED: tuple[type[ModelProviderError], ...] = (ModelRateLimitError, ModelUnavailableError)
+"""The errors retried, after the wait the provider asks for or a backoff."""
 _STANDARD_FIELDS = frozenset({"model", "messages", "temperature", "max_tokens"})
 _FINISH_REASONS = {
     "stop": FinishReason.STOP,
@@ -296,6 +298,7 @@ class OpenAICompatibleProvider:
         max_backoff_seconds: float = 8.0,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[], float] | None = None,
     ) -> None:
         """Create the provider. Nothing is sent and no key is read yet.
 
@@ -316,6 +319,9 @@ class OpenAICompatibleProvider:
                 the provider asks for a longer one.
             sleep: Waits between attempts. Tests pass a fake.
             clock: A monotonic clock in seconds. Tests pass a fake.
+            jitter: A source of numbers between 0 and 1 that spreads each
+                backoff between half its length and all of it, or None for
+                no jitter. A wait the provider asks for is kept as given.
 
         Raises:
             ModelProviderConfigError: If the base URL, the name or the extra
@@ -340,6 +346,7 @@ class OpenAICompatibleProvider:
         self._max_backoff_seconds = max_backoff_seconds
         self._sleep = sleep
         self._clock = clock
+        self._jitter = jitter
 
     @property
     def name(self) -> str:
@@ -416,6 +423,8 @@ class OpenAICompatibleProvider:
             answer.status,
             answer.header("retry-after"),
             f"{self._name}: HTTP {answer.status}: {_reason(answer.body, key)}",
+            answer.body,
+            key,
         )
 
     def _read_key(self) -> str | None:
@@ -456,24 +465,38 @@ class OpenAICompatibleProvider:
         return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
     def _wait(self, attempt: int, error: ModelProviderError) -> float:
-        if isinstance(error, ModelRateLimitError) and error.retry_after_seconds is not None:
+        if error.retry_after_seconds is not None:
             return error.retry_after_seconds
-        return float(min(self._max_backoff_seconds, self._backoff_seconds * 2 ** (attempt - 1)))
+        wait = float(min(self._max_backoff_seconds, self._backoff_seconds * 2 ** (attempt - 1)))
+        if self._jitter is not None:
+            # Equal jitter: between half the wait and the whole of it, so
+            # that callers limited together do not retry together.
+            wait *= 0.5 + 0.5 * min(1.0, max(0.0, self._jitter()))
+        return wait
 
     def _status_error(
-        self, status: int, retry_after: str | None, message: str
+        self, status: int, retry_after: str | None, message: str, body: bytes, key: str | None
     ) -> ModelProviderError:
+        code, reason = _error_details(body, key)
+        kind: type[ModelProviderError] = ModelInvalidResponseError
         if status in (401, 403):
-            return ModelAuthenticationError(message)
-        if status == 408:
-            return ModelTimeoutError(message)
-        if status == 429:
-            return ModelRateLimitError(message, _retry_after(retry_after))
-        if status >= 500:
-            return ModelUnavailableError(message)
-        if 400 <= status < 500:
-            return ModelRequestRejectedError(message)
-        return ModelInvalidResponseError(message)
+            kind = ModelAuthenticationError
+        elif status == 408:
+            kind = ModelTimeoutError
+        elif status == 429:
+            kind = ModelRateLimitError
+        elif status >= 500:
+            kind = ModelUnavailableError
+        elif 400 <= status < 500:
+            kind = ModelRequestRejectedError
+        wait = _retry_after(retry_after) if kind in _RETRIED else None
+        return kind(
+            message,
+            http_status=status,
+            provider_code=code,
+            provider_message=reason,
+            retry_after_seconds=wait,
+        )
 
     def _parse(self, answer: HttpResponse, key: str | None) -> ModelResponse:
         body = answer.body
@@ -493,6 +516,8 @@ class OpenAICompatibleProvider:
                     code,
                     answer.header("retry-after"),
                     f"{self._name}: error {code} in a 200 response: {reason}",
+                    body,
+                    key,
                 )
             raise ModelInvalidResponseError(
                 f"{self._name}: the response holds an error without a usable code: {reason}"
@@ -632,17 +657,49 @@ def _retry_after(value: str | None) -> float | None:
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
-def _reason(body: bytes, key: str | None) -> str:
-    """Return the provider's reason for an error, without the key."""
+def _error_object(body: bytes) -> dict[str, object] | None:
+    """The `error` object of an error body, or None.
+
+    A list that holds one such body is read too, a shape that some
+    OpenAI-compatible endpoints send.
+    """
     try:
         document = json.loads(body)
     except (ValueError, UnicodeDecodeError):
-        return _scrub(_text(body), key)
+        return None
+    if isinstance(document, list) and len(document) == 1:
+        document = document[0]
     if isinstance(document, dict):
         error = document.get("error")
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            return _scrub(error["message"], key)
-    return _scrub(_text(body), key)
+        if isinstance(error, dict):
+            return error
+    return None
+
+
+def _error_details(body: bytes, key: str | None) -> tuple[str | None, str | None]:
+    """The provider's error code and message, without the key."""
+    error = _error_object(body)
+    if error is None:
+        return None, None
+    code = next(
+        (
+            value
+            for value in (error.get("status"), error.get("code"), error.get("type"))
+            if isinstance(value, str) and value.strip()
+        ),
+        None,
+    )
+    message = error.get("message")
+    return (
+        None if code is None else _scrub(code, key),
+        _scrub(message, key) if isinstance(message, str) and message.strip() else None,
+    )
+
+
+def _reason(body: bytes, key: str | None) -> str:
+    """Return the provider's reason for an error, without the key."""
+    _, message = _error_details(body, key)
+    return message if message is not None else _scrub(_text(body), key)
 
 
 def _text(body: bytes) -> str:

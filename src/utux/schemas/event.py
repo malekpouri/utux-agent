@@ -77,7 +77,14 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.PROJECT_CREATED: ("utux_version",),
     EventType.SETTING_CHANGED: ("key", "old_value", "new_value"),
     EventType.LOG_REPAIRED: ("fragment_file", "fragment_hash", "fragment_bytes"),
-    EventType.MODEL_CALL: ("provider", "is_external", "estimated_cost_usd"),
+    EventType.MODEL_CALL: (
+        "provider",
+        "is_external",
+        "estimated_cost_usd",
+        "http_status",
+        "provider_error_code",
+        "provider_error_message",
+    ),
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.STAGE_START: ("node",),
     EventType.STAGE_END: ("node",),
@@ -97,8 +104,14 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
 # existed stay valid. `trace` of `error` came with the findings of M1-16.
 _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
-    # Written only by the gold tooling (ADR-0019); pipeline calls leave it out.
-    EventType.MODEL_CALL: ("estimated_cost_usd",),
+    # Written only by the gold tooling (ADR-0019); pipeline calls leave them
+    # out, and the error fields are written only for a failed call.
+    EventType.MODEL_CALL: (
+        "estimated_cost_usd",
+        "http_status",
+        "provider_error_code",
+        "provider_error_message",
+    ),
 }
 
 # Keys of `data` whose value must be non-empty text.
@@ -143,6 +156,7 @@ _EXECUTION_RUN = re.compile(r"^r[0-9]{3,}$")
 # Keys of `data` whose value must be a whole number (an exit status) or null.
 _OPTIONAL_INTEGER_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.CODE_EXECUTION: ("exit_status",),
+    EventType.MODEL_CALL: ("http_status",),
 }
 
 # Keys of `data` whose value must be a limit that stops a run, or null.
@@ -162,6 +176,7 @@ _OPTIONAL_TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("identifier",),
     EventType.VERIFICATION_RESULT: ("reasons", "resolved_by"),
+    EventType.MODEL_CALL: ("provider_error_code", "provider_error_message"),
 }
 
 # Keys of `data` whose value must be a stable code, as `status_reason`, or null.

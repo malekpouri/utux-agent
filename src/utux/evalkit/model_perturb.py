@@ -21,6 +21,7 @@ only:
 """
 
 import json
+import os
 import random
 import time
 from collections import Counter
@@ -99,6 +100,38 @@ sent as `thinking_config` in the `extra_body` of the OpenAI-compatible request
 ([OpenAI compatibility](https://aistudio.google.com/docs/openai))."""
 TIMEOUT_SECONDS = 120.0
 
+MAX_RETRIES = 3
+"""Retries of one call on a rate limit or an outage, after its first try
+(maintainer, 2026-11-30)."""
+BACKOFF_SECONDS = 5.0
+"""The first wait without a Retry-After; it doubles for each further retry
+and is spread by equal jitter, between half of it and all of it."""
+MAX_BACKOFF_SECONDS = 40.0
+MAX_CONSECUTIVE_FAILURES = 5
+"""Failed calls in a row that stop the run (maintainer, 2026-11-30)."""
+ATTEMPTS_PER_WANTED = 3
+"""A type stops after this many attempts per item wanted (`--per-type`)."""
+
+RATE_LIMITS_SOURCE = "https://aistudio.google.com/docs/rate-limits"
+RATE_LIMITS_RETRIEVED = "2026-11-30"
+DEFAULT_REQUESTS_PER_MINUTE = 8.0
+"""The default pace of the calls.
+
+The rate limits page (`RATE_LIMITS_SOURCE`, read `RATE_LIMITS_RETRIEVED`)
+says that "Rate limits are applied per project, not per API key", that they
+are "tied to the project's usage tier", and that each model's requests per
+minute are on the AI Studio rate limit page, which needs a sign-in. It
+gives no figure for `gemini-3.8-flash`. The lowest paid-tier figure it
+does give is Tier 1's 8 requests per minute (for Gemini Omni Flash), so
+that is the default: a floor, not this model's limit. The maintainer reads
+the project's own limit in AI Studio and may raise the pace with
+`--requests-per-minute`."""
+
+_QUOTE_CHARACTERS = 20
+"""A provider message that repeats this many characters of the prompt in a
+row is withheld from the event."""
+_WITHHELD = "[withheld: the message quotes the prompt]"
+
 INSTRUCTIONS: Mapping[PerturbationType, str] = {
     PerturbationType.HEDGE_REMOVAL: "remove the hedge (such as may, might, could, suggests, "
     "appears to, possibly) so that the claim states its finding as established fact, changing "
@@ -144,8 +177,19 @@ def load_prompt(version: str) -> str:
     return files("utux.evalkit").joinpath(f"prompts/{version}.md").read_text(encoding="utf-8")
 
 
-def gemini_provider(transport: Transport | None = None) -> OpenAICompatibleProvider:
-    """Gemini's OpenAI-compatible endpoint; the key is read from `GEMINI_API_KEY` at each call."""
+def gemini_provider(
+    transport: Transport | None = None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    jitter: Callable[[], float] = random.random,
+) -> OpenAICompatibleProvider:
+    """Gemini's OpenAI-compatible endpoint; the key is read from `GEMINI_API_KEY` at each call.
+
+    A rate limit or an outage is retried at most `MAX_RETRIES` times: after
+    the Retry-After the provider gives, or else a backoff from
+    `BACKOFF_SECONDS` that doubles, with jitter. A timeout is not retried.
+    """
     return OpenAICompatibleProvider(
         name=PROVIDER_NAME,
         base_url=GEMINI_BASE_URL,
@@ -154,6 +198,25 @@ def gemini_provider(transport: Transport | None = None) -> OpenAICompatibleProvi
             "extra_body": {"google": {"thinking_config": {"thinking_level": THINKING_LEVEL}}}
         },
         transport=transport,
+        max_attempts=MAX_RETRIES + 1,
+        backoff_seconds=BACKOFF_SECONDS,
+        max_backoff_seconds=MAX_BACKOFF_SECONDS,
+        sleep=sleep,
+        clock=clock,
+        jitter=jitter,
+    )
+
+
+def _quotes(text: str, prompt: str) -> bool:
+    """Whether `text` repeats `_QUOTE_CHARACTERS` characters of `prompt` in a row."""
+    text, prompt = " ".join(text.split()), " ".join(prompt.split())
+    return (
+        any(
+            text[start : start + _QUOTE_CHARACTERS] in prompt
+            for start in range(max(0, len(text) - _QUOTE_CHARACTERS + 1))
+        )
+        if len(text) >= _QUOTE_CHARACTERS
+        else False
     )
 
 
@@ -169,10 +232,28 @@ class CappedCaller:
         model: str = GEMINI_MODEL,
         today: Callable[[], date] = date.today,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        requests_per_minute: float | None = None,
+        key_variable: str | None = GEMINI_KEY_VARIABLE,
     ) -> None:
-        """Refuse any call that could take the capped spending past `max_cost_usd`."""
+        """Refuse any call that could take the capped spending past `max_cost_usd`.
+
+        With `requests_per_minute`, calls start at least 60 /
+        `requests_per_minute` seconds apart. The value of `key_variable` is
+        scrubbed from every error field of an event, as is a message that
+        quotes the prompt.
+        """
         if max_cost_usd <= 0:
             raise ValueError("the cost cap must be more than zero")
+        if requests_per_minute is not None and not requests_per_minute > 0:
+            raise ValueError("the requests per minute must be more than zero")
+        self._interval = None if requests_per_minute is None else 60.0 / requests_per_minute
+        self._sleep = sleep
+        self._key_variable = key_variable
+        self._last_start: float | None = None
+        self.calls_sent = 0
+        self.consecutive_failures = 0
+        self.last_failure: ModelProviderError | None = None
         self._log = log
         self._provider = provider
         self._cap = max_cost_usd
@@ -192,8 +273,18 @@ class CappedCaller:
         response: ModelResponse | None = None,
         started: float | None = None,
         estimate: float | None = None,
+        failure: ModelProviderError | None = None,
     ) -> None:
         usage = None if response is None else response.usage
+        data: dict[str, str | int | float | bool | None] = {
+            "provider": self._provider.name,
+            "is_external": self._provider.is_external,
+            "estimated_cost_usd": estimate,
+        }
+        if failure is not None:
+            data["http_status"] = failure.http_status
+            data["provider_error_code"] = self.scrub(failure.provider_code, request.messages)
+            data["provider_error_message"] = self.scrub(failure.provider_message, request.messages)
         self._log.append(
             NewEvent(
                 actor=ACTOR,
@@ -208,13 +299,27 @@ class CappedCaller:
                 tokens_out=None if usage is None else usage.tokens_out,
                 cost_usd=None if response is None else response.cost_usd,
                 duration_ms=None if started is None else self._milliseconds(started),
-                data={
-                    "provider": self._provider.name,
-                    "is_external": self._provider.is_external,
-                    "estimated_cost_usd": estimate,
-                },
+                data=data,
             )
         )
+
+    def scrub(self, text: str | None, messages: Sequence[Message] = ()) -> str | None:
+        """A provider's error text without the key, and withheld if it quotes `messages`."""
+        if text is None or not text.strip():
+            return None
+        key = os.environ.get(self._key_variable, "").strip() if self._key_variable else ""
+        if key:
+            text = text.replace(key, "[redacted]")
+        if any(_quotes(text, message.content) for message in messages):
+            return _WITHHELD
+        return text
+
+    def _pace(self) -> None:
+        if self._interval is not None and self._last_start is not None:
+            wait = self._last_start + self._interval - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+        self._last_start = self._clock()
 
     def reservation_usd(self, messages: Sequence[Message]) -> float:
         """The call's worst-case cost at the cap price, reserved before it is sent.
@@ -247,13 +352,25 @@ class CappedCaller:
                 f"the next call could pass the cap of {self._cap} USD "
                 f"({self.spent_cap_usd:.4f} USD counted at the higher price)"
             )
+        self._pace()
         started = self._clock()
+        self.calls_sent += 1
         try:
             response = self._provider.complete(request)
         except ModelProviderError as error:
+            self.consecutive_failures += 1
+            self.last_failure = error
             reason = status_reason(error)
-            self._event(request, EventStatus.ERROR, prompt_version, reason=reason, started=started)
+            self._event(
+                request,
+                EventStatus.ERROR,
+                prompt_version,
+                reason=reason,
+                started=started,
+                failure=error,
+            )
             raise
+        self.consecutive_failures = 0
         usage = response.usage
         estimate = estimated_cost_usd(usage.tokens_in, usage.tokens_out, self._today())
         self.spent_cap_usd += cap_cost_usd(usage.tokens_in, usage.tokens_out)
@@ -343,8 +460,13 @@ def build_model_perturbations(
     """Up to `per_type` checked perturbations of each type, ML parents first.
 
     Parents are tried in a fixed order: ML items, then the others, each
-    group shuffled by `seed`. A type stops after `per_type` successes or
-    `max_tries` attempts. The run stops when the cap refuses a call.
+    group shuffled by `seed`. A type stops after `per_type` successes, or
+    after `max_tries` attempts (by default `ATTEMPTS_PER_WANTED` times
+    `per_type`), or when its parents run out. An attempt is a parent tried
+    with at least one call; a parent skipped by rule before any call is not
+    one. The run stops when the cap refuses a call, or after
+    `MAX_CONSECUTIVE_FAILURES` failed calls in a row. The run says why each
+    type stopped.
     """
     allowed = None if parents is None else set(parents)
     candidates = sorted(
@@ -357,34 +479,74 @@ def build_model_perturbations(
     rng.shuffle(ml)
     rng.shuffle(others)
     ordered = ml + others
+    limit = ATTEMPTS_PER_WANTED * per_type if max_tries is None else max_tries
     children: list[GoldItem] = []
     skipped: Counter[tuple[PerturbationType, str]] = Counter()
+    reasons: dict[PerturbationType, str] = {}
+    attempts: dict[PerturbationType, int] = {}
     for kind in types:
-        made = 0
-        for tries, parent in enumerate(ordered):
-            if made >= per_type or (max_tries is not None and tries >= max_tries):
+        made = attempts[kind] = 0
+        stop: tuple[str, str] | None = None
+        for parent in ordered:
+            if made >= per_type or attempts[kind] >= limit:
                 break
+            sent = caller.calls_sent
             try:
                 children.append(_perturb_one(parent, kind, texts, caller))
                 made += 1
             except Skip as skip:
                 skipped[(kind, skip.reason)] += 1
-            except CostCapReachedError:
-                return _run(children, skipped, stopped=True)
+            except CostCapReachedError as error:
+                stop = ("cost_cap", str(error))
             except ModelAuthenticationError:
                 # No call can succeed without a usable key: stop, do not count.
                 raise
             except ModelProviderError:
                 skipped[(kind, "call_failed")] += 1
-    return _run(children, skipped, stopped=False)
+                if caller.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    stop = ("consecutive_failures", _failures_message(caller))
+            if caller.calls_sent > sent:
+                attempts[kind] += 1
+            if stop is not None:
+                for rest in types[types.index(kind) :]:
+                    reasons[rest] = stop[0]
+                    attempts.setdefault(rest, 0)
+                return _run(children, skipped, reasons, attempts, stop)
+        reasons[kind] = (
+            "per_type_reached"
+            if made >= per_type
+            else "attempts_exhausted"
+            if attempts[kind] >= limit
+            else "parents_exhausted"
+        )
+    return _run(children, skipped, reasons, attempts, None)
+
+
+def _failures_message(caller: CappedCaller) -> str:
+    failure = caller.last_failure
+    last = "" if failure is None else status_reason(failure)
+    if failure is not None and failure.http_status is not None:
+        last += f", HTTP {failure.http_status}"
+    if failure is not None and failure.provider_code:
+        last += f", {caller.scrub(failure.provider_code)}"
+    return (
+        f"the run stopped after {caller.consecutive_failures} consecutive failed calls "
+        f"(the last: {last}); nothing more was sent. Each call is in events.jsonl."
+    )
 
 
 def _run(
     children: list[GoldItem],
     skipped: Counter[tuple[PerturbationType, str]],
-    *,
-    stopped: bool,
+    reasons: Mapping[PerturbationType, str],
+    attempts: Mapping[PerturbationType, int],
+    stop: tuple[str, str] | None,
 ) -> PerturbationRun:
     return PerturbationRun(
-        tuple(sorted(children, key=lambda c: c.item_id)), dict(skipped), stopped_by_cap=stopped
+        tuple(sorted(children, key=lambda c: c.item_id)),
+        dict(skipped),
+        stopped_by=None if stop is None else stop[0],
+        stop_message=None if stop is None else stop[1],
+        stop_reasons=dict(reasons),
+        attempts=dict(attempts),
     )

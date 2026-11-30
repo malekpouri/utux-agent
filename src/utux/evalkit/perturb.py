@@ -187,21 +187,39 @@ as RFC-001 section 4 gives before a human review (maintainer, 2026-11-28)."""
 
 @dataclass(frozen=True)
 class PerturbationRun:
-    """The children made, and the parents skipped, by type and reason."""
+    """The children made, the parents skipped, and why the run stopped.
+
+    Attributes:
+        stopped_by: What stopped the whole run early, `cost_cap` or
+            `consecutive_failures`, or None when every type ran its course.
+        stop_message: One line that says why the run stopped early, or None.
+        stop_reasons: Why each type stopped: `per_type_reached`,
+            `attempts_exhausted`, `parents_exhausted`, or what stopped the
+            run, for the type it stopped and those not started.
+        attempts: The parents tried with at least one call, per type.
+    """
 
     items: tuple[GoldItem, ...]
     skipped: Mapping[tuple[PerturbationType, str], int] = field(default_factory=dict)
-    stopped_by_cap: bool = False
+    stopped_by: str | None = None
+    stop_message: str | None = None
+    stop_reasons: Mapping[PerturbationType, str] = field(default_factory=dict)
+    attempts: Mapping[PerturbationType, int] = field(default_factory=dict)
+
+    @property
+    def stopped_by_cap(self) -> bool:
+        """Whether the cost cap stopped the run."""
+        return self.stopped_by == "cost_cap"
 
     def summary(self) -> dict[str, object]:
-        """Counts only: children by type, status and domain, and skips by type and reason."""
+        """Counts only: children by type, status and domain, skips, attempts and stops."""
         kinds = [PerturbationType.of(child) for child in self.items]
         skipped: dict[str, dict[str, int]] = {}
         for (kind, reason), count in sorted(
             self.skipped.items(), key=lambda entry: (entry[0][0].code, entry[0][1])
         ):
             skipped.setdefault(kind.value, {})[reason] = count
-        return {
+        summary: dict[str, object] = {
             "items": len(self.items),
             "by_type": dict(sorted(Counter(k.value for k in kinds if k).items())),
             "by_status": dict(
@@ -211,6 +229,11 @@ class PerturbationRun:
             "skipped": skipped,
             "stopped_by_cap": self.stopped_by_cap,
         }
+        if self.stop_reasons or self.attempts:
+            summary["stopped_by"] = self.stopped_by
+            summary["stop_reasons"] = {k.value: v for k, v in self.stop_reasons.items()}
+            summary["attempts"] = {k.value: v for k, v in self.attempts.items()}
+        return summary
 
 
 class Skip(Exception):  # noqa: N818 - an internal signal with the reason a parent is skipped

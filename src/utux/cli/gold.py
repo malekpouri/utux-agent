@@ -36,7 +36,7 @@ from utux.evalkit.annotation import (
     with_splits,
     write_annotation_page,
 )
-from utux.evalkit.audit import export_audit, score_audit
+from utux.evalkit.audit import export_audit, read_audit_key, score_audit
 from utux.evalkit.existence_items import (
     build_existence_items,
     find_real_references,
@@ -44,6 +44,7 @@ from utux.evalkit.existence_items import (
 )
 from utux.evalkit.gold import GoldItem, PublicDataset, check_release, read_gold_release
 from utux.evalkit.model_perturb import (
+    DEFAULT_REQUESTS_PER_MINUTE,
     GEMINI_KEY_VARIABLE,
     CappedCaller,
     build_model_perturbations,
@@ -58,10 +59,11 @@ from utux.evalkit.public import (
     write_public_import,
 )
 from utux.evalkit.sample import DEV_SHARE as SAMPLE_DEV_SHARE
-from utux.evalkit.sample import SampleSizes, sample_v0, select_imported
+from utux.evalkit.sample import SampleSizes, read_perturbed, sample_v0, select_imported
 from utux.evalkit.splits import assign_splits, split_report
 from utux.events.log import EventLog
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.text_io import read_contract_text
 from utux.sources.calls import LoggedLiteratureSource
 from utux.sources.openalex import OpenAlexSource
 from utux.workspace.atomic import atomic_write_text
@@ -433,8 +435,19 @@ def perturb(
         typer.Option("--max-cost-usd", help="gemini: the cap, at the higher price (ADR-0019)."),
     ] = None,
     per_type: Annotated[
-        int, typer.Option("--per-type", help="gemini: checked items wanted per type.")
+        int,
+        typer.Option(
+            "--per-type", help="gemini: checked items wanted per type; at most 3N attempts."
+        ),
     ] = 15,
+    requests_per_minute: Annotated[
+        float,
+        typer.Option(
+            "--requests-per-minute",
+            help="gemini: the pace of the calls; the default is the lowest documented "
+            "paid-tier limit. Read your project's limit in AI Studio.",
+        ),
+    ] = DEFAULT_REQUESTS_PER_MINUTE,
 ) -> None:
     """Build perturbations whose labels follow from their construction."""
     if method not in ("rules", "gemini"):
@@ -458,7 +471,10 @@ def perturb(
                 )
             out.mkdir(parents=True, exist_ok=True)
             caller = CappedCaller(
-                EventLog(out / "events.jsonl"), gemini_provider(), max_cost_usd=max_cost_usd or 0.0
+                EventLog(out / "events.jsonl"),
+                gemini_provider(),
+                max_cost_usd=max_cost_usd or 0.0,
+                requests_per_minute=requests_per_minute,
             )
             run = build_model_perturbations(
                 items, texts, caller, seed=seed, per_type=per_type, parents=allowed
@@ -473,6 +489,11 @@ def perturb(
         raise _fail(error) from error
     typer.echo(f"Wrote {_count(len(run.items), 'item')} to {path}")
     typer.echo(json.dumps({**run.summary(), **extra}, indent=2, sort_keys=True))
+    if run.stopped_by == "consecutive_failures":
+        typer.echo(f"error: {run.stop_message}", err=True)
+        raise typer.Exit(code=1)
+    if run.stop_message is not None:
+        typer.echo(f"note: {run.stop_message}", err=True)
 
 
 @gold_app.command("sample")
@@ -489,6 +510,10 @@ def sample(
     perturbations: Annotated[int, typer.Option("--perturbations")] = 50,
     max_uncited: Annotated[int, typer.Option("--max-uncited")] = MAX_UNCITED,
     dev_share: Annotated[float, typer.Option("--dev-share")] = SAMPLE_DEV_SHARE,
+    allow_empty: Annotated[
+        bool,
+        typer.Option("--allow-empty", help="Accept a perturbed file with no items."),
+    ] = False,
 ) -> None:
     """Draw the v0 sample by a fixed seed; with --perturbed, add them and split by group."""
     sizes = SampleSizes(scifact_per_status, sciclaimeval_per_status, perturbations, max_uncited)
@@ -508,7 +533,7 @@ def sample(
                 json.dumps({"seed": seed, "parents": dict(sorted(counts.items()))}, indent=2)
             )
             return
-        children = [child for path in perturbed for child in read_gold_release(path)]
+        children = read_perturbed(perturbed, allow_empty=allow_empty)
         drawn = sample_v0(items, children, sizes, seed=seed, dev_share=dev_share)
         _write_items(out / "v0.jsonl", drawn.items)
         used = {p.text_hash for item in drawn.items for c in item.claims for p in c.pairs}
@@ -571,9 +596,9 @@ def audit_score(
 ) -> None:
     """Score the filled sheet: Cohen's kappa, and confirmed items upgraded to audit."""
     try:
-        keys = json.loads(key.read_text(encoding="utf-8"))
+        keys = read_audit_key(key)
         result = score_audit(
-            read_gold_release(release), keys, sheet.read_text(encoding="utf-8"), annotator=annotator
+            read_gold_release(release), keys, read_contract_text(sheet), annotator=annotator
         )
         _write_items(out, result.items)
     except UtuxError as error:
