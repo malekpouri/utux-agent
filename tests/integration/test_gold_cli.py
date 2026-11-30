@@ -645,3 +645,31 @@ def test_perturb_runs_writer_and_checker_on_the_chosen_model(
     for line in events:
         data = json.loads(line)["data"]
         assert data["writer_model"] == data["checker_model"] == "gemini-3.1-flash-lite"
+
+
+def test_perturb_defaults_to_the_gold_v0_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gold v0 is built with gemini-3.1-flash-lite, so a run without --model
+    # cannot mix in another model (maintainer, 2026-11-30).
+    from utux.cli import gold as gold_cli
+    from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-not-a-key")
+    reply = ScriptedReply(content=json.dumps({"not_applicable": True}), cost_usd=None)
+    provider = ScriptedModelProvider([reply] * 200, name="gemini")
+    asked: list[str] = []
+
+    def fake(**options: object) -> ScriptedModelProvider:
+        asked.append(str(options["model"]))
+        return provider
+
+    monkeypatch.setattr(gold_cli, "gemini_provider", fake)
+    imported = _imported(tmp_path)
+    result = _gold_result(
+        "perturb", *imported, "--method", "gemini", "--max-cost-usd", "1", "--per-type", "1",
+        "--requests-per-minute", "60000", "--out", str(tmp_path / "g"),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert asked == ["gemini-3.1-flash-lite"]
+    assert {r.model for r in provider.requests} == {"gemini-3.1-flash-lite"}

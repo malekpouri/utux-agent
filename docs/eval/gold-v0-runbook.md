@@ -86,10 +86,10 @@ call that only flags disagreement.
    for the model you run. The cap uses each model's higher price whatever the
    day (ADR-0019).
 
-   **The model.** `--model` takes `gemini-3.8-flash` (the default) or
-   `gemini-3.1-flash-lite`. **Gold v0 uses `gemini-3.1-flash-lite`** for
-   every model-written item (strategy, section 7): pass
-   `--model gemini-3.1-flash-lite` in steps 3 and 4. One model writes and checks in a run; every event and every item
+   **The model.** `--model` takes `gemini-3.1-flash-lite` (the default since
+   2026-11-30) or `gemini-3.8-flash`. **Gold v0 uses `gemini-3.1-flash-lite`**
+   for every model-written item (strategy, section 7); steps 3 and 4 name it
+   too. One model writes and checks in a run; every event and every item
    names it, and `gold sample` counts items per model.
 2. **Use a paid-tier key.** The key must belong to a project with billing
    enabled (Paid Services), and is read only from the environment:
@@ -132,8 +132,19 @@ call that only flags disagreement.
    - every call is `ok`, with no `error` events. A failed call's event holds
      `http_status`, `provider_error_code` and `provider_error_message`, with
      the key scrubbed and a message that quotes the prompt withheld;
-   - `tokens_out` is at most 2048 on every call, which shows that the output
-     limit holds, thinking included;
+   - `tokens_out`, the top-level field of each `model_call` event, is at most
+     2048 on every call. One line counts the calls and those over the limit:
+
+     ```bash
+     uv run python -c 'import json, sys; t = [e["tokens_out"] for e in map(json.loads, open(sys.argv[1])) if e["type"] == "model_call" and e["tokens_out"] is not None]; print(f"{len(t)} calls; largest tokens_out {max(t, default=0)}; over 2048: {sum(x > 2048 for x in t)}")' ~/utux-data/gold/v0-perturbed-trial/events.jsonl
+     ```
+
+     It should end `over 2048: 0`. `tokens_out` is Gemini's
+     `usage.completion_tokens`. Google's pages do not say whether that count
+     includes thinking tokens on the OpenAI-compatible endpoint (thinking,
+     OpenAI compatibility and token counting pages, read 2026-11-30), so the
+     check shows that the reported output stays within the limit, not that
+     thinking does;
    - the estimated cost per call is in line with the estimate in the pull
      request.
 

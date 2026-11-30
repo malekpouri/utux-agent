@@ -25,7 +25,7 @@ A stored event states every field. A field that does not apply is `null`.
 | `prompt_version` | text or null | The prompt version, for a model call |
 | `tool_version` | text or null | The tool version, for a tool call |
 | `input_hash`, `output_hash` | content hash or null | Hash of what was sent and of what came back. The content itself is not stored |
-| `tokens_in`, `tokens_out` | integer, 0 or more, or null | Token counts |
+| `tokens_in`, `tokens_out` | integer, 0 or more, or null | Token counts. On a Gemini `model_call` of the gold tooling, `tokens_out` holds the output tokens: the response's `usage.completion_tokens`, as reported (`tokens_in` is `usage.prompt_tokens`) |
 | `cost_usd` | number, 0 or more, or null | Cost. Null means the cost is not known; it is never guessed |
 | `duration_ms` | integer, 0 or more, or null | How long it took |
 | `status` | `ok`, `error` or `refused` | How it ended. `refused` means utux itself declined the action |
