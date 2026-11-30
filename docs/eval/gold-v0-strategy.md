@@ -354,6 +354,57 @@ Fixed before it is run:
   frozen after it, as a pilot set with its limitations recorded. There are
   no further audit rounds for v0. v0 is not frozen before this audit.
 
+### The audits' results, 2026-11-30
+
+- **First audit:** kappa 0.466 on 30 rows, adjudicated as recorded above.
+- **A repeated first sheet, which does not count.** The maintainer
+  re-exported and refilled the first audit's sheet by accident. That run
+  scored kappa 0.373. It is not blind, as the first scoring had been seen,
+  and it does not count. Its answers differed from the maintainer's first
+  pass on **7 of the 30 rows**: an intra-annotator inconsistency, recorded
+  as a limitation of v0. `gold audit export` now refuses to overwrite a
+  sheet or key unless `--force` is given.
+- **Second audit, pre-registered: kappa 0.649**, above the floor of 0.6.
+  **It is the official kappa of v0.** Of its 6 items with the constructed
+  status `contradicted`, 3 were judged `partially_supported`: 2 number
+  changes and 1 direction reversal. The labels stay. The guideline does not
+  yet say when a magnitude or direction mismatch is a contradiction rather
+  than a partial mismatch; that is pending for v0.1 (RFC-002, changelog,
+  "Pending for v0.1").
+
+### Release: gold v0, version 0.1, frozen 2026-11-30
+
+- **Frozen** from `~/utux-data/gold/v0-retained/v0-audited.jsonl`, the second
+  audit's scored release, with `utux gold split-report` and then `utux gold
+  freeze`, seed 20261123 and a dev share of 0.3, as the runbook says.
+- **The file:** `~/utux-data/gold/v0-frozen/gold-v0.1.jsonl`, outside the
+  repository. Every item carries `gold_version` 0.1, and the release
+  passes `check_release` with no departure.
+- **Content hash:**
+  `sha256:c9f648f90b8b8f4eae0e8a5f07be0dc62e9016f78dd5cb911be346d691c9c6fb`.
+  The source texts it cites are in `~/utux-data/gold/v0-retained/sources/`.
+- **Counts:**
+  - 300 items, dev 90 and test 210, the same as the resample above;
+  - 250 imported items, and 50 perturbations, 10 of each retained type;
+  - confirmation: 30 deterministic, 16 `model_check`, and 4 `audit`, the
+    model-written items the second audit agreed with.
+
+**Limitations, reported with every result on v0:**
+- **A pilot set.** Its official kappa, 0.649, rests on 15 rows, and both
+  audits had a single auditor, the maintainer.
+- **Intra-annotator inconsistency:** 7 of 30 rows differed when the first
+  sheet was refilled.
+- **`partially_supported` is not reliable:** 10 items, all of one type,
+  metric swap.
+- **Contradiction:** the boundary between contradiction and partial
+  mismatch is not yet defined for magnitude and direction mismatches. The
+  second audit judged 3 of 6 constructed contradictions partial.
+- **Three types left out:** overgeneralisation, causal overreach and hedge
+  removal. Their corrections are pending for v0.1.
+- **ML share:** 46.3%, 13.7 points below RFC-002's 60%.
+- **One model:** the model-written items are `gemini-3.1-flash-lite`'s, and
+  only 4 of them are audited.
+
 ## 9. Sizes and domain balance
 
 **v0: about 300 claims.**

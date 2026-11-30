@@ -296,7 +296,22 @@ uv run utux gold audit report \
   --sheet ~/utux-data/gold/v0-retained/audit2/audit-sheet.csv
 ```
 
-## 6. Then
+An audit's sheet and key are never overwritten: `gold audit export` refuses
+an output directory that holds either, unless `--force` is given.
+
+## 6. The freeze
 
 `utux gold split-report` and `utux gold freeze` on `v0-audited.jsonl`
-([Annotation tooling](../annotation-tooling.md)).
+([Annotation tooling](../annotation-tooling.md)). Done on 2026-11-30 after
+the second audit:
+
+```bash
+uv run utux gold split-report ~/utux-data/gold/v0-retained/v0-audited.jsonl \
+  --seed 20261123 --dev-share 0.3
+uv run utux gold freeze ~/utux-data/gold/v0-retained/v0-audited.jsonl \
+  --seed 20261123 --dev-share 0.3 --out ~/utux-data/gold/v0-frozen/gold-v0.1.jsonl
+```
+
+Release 0.1, its content hash and its limitations are in the strategy,
+section 8. Next: lock the H3 thresholds and tag `eval-protocol-v0.1`
+(`docs/eval/protocol.md`, section 6).
