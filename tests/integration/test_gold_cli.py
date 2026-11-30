@@ -587,3 +587,14 @@ def test_perturb_has_a_requests_per_minute_option() -> None:
     code, output = _gold("perturb", "--help")
     assert code == 0
     assert "--requests-per-minute" in output
+
+
+def test_a_missing_file_found_late_is_still_one_line(tmp_path: Path) -> None:
+    # The release reads, but the SciFact directory it then needs is missing.
+    release = tmp_path / "parents.jsonl"
+    release.write_text("", encoding="utf-8")
+    result = _gold_result(
+        "existence-items", "--scifact", str(tmp_path / "no-scifact"), "--release", str(release),
+        "--seed", "1", "--out", str(tmp_path / "e"),
+    )  # fmt: skip
+    _assert_one_line_error(result, "corpus.jsonl")
