@@ -107,6 +107,9 @@ BACKOFF_SECONDS = 5.0
 """The first wait without a Retry-After; it doubles for each further retry
 and is spread by equal jitter, between half of it and all of it."""
 MAX_BACKOFF_SECONDS = 40.0
+MAX_WAIT_SECONDS = 60.0
+"""No wait between two attempts is longer, even one the provider asks for
+(maintainer, 2026-11-30)."""
 MAX_CONSECUTIVE_FAILURES = 5
 """Failed calls in a row that stop the run (maintainer, 2026-11-30)."""
 ATTEMPTS_PER_WANTED = 3
@@ -187,8 +190,10 @@ def gemini_provider(
     """Gemini's OpenAI-compatible endpoint; the key is read from `GEMINI_API_KEY` at each call.
 
     A rate limit or an outage is retried at most `MAX_RETRIES` times: after
-    the Retry-After the provider gives, or else a backoff from
-    `BACKOFF_SECONDS` that doubles, with jitter. A timeout is not retried.
+    the Retry-After header the provider gives, or without one the
+    `retryDelay` of a `google.rpc.RetryInfo` in the error body, or else a
+    backoff from `BACKOFF_SECONDS` that doubles, with jitter. No wait is
+    longer than `MAX_WAIT_SECONDS`. A timeout is not retried.
     """
     return OpenAICompatibleProvider(
         name=PROVIDER_NAME,
@@ -204,6 +209,7 @@ def gemini_provider(
         sleep=sleep,
         clock=clock,
         jitter=jitter,
+        max_wait_seconds=MAX_WAIT_SECONDS,
     )
 
 
