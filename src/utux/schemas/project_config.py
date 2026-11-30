@@ -218,6 +218,20 @@ class Literature(ContractPart):
     ) = None
 
 
+class Mcp(ContractPart):
+    """Settings of MCP servers (M2-07).
+
+    `binaries`: the absolute path of a server's executable, by server name,
+    for a server installed outside `PATH`. This is the only MCP setting of a
+    project: servers are defined only in domain packs, never here (v1;
+    maintainer, 2026-11-30).
+    """
+
+    binaries: dict[
+        Identifier, Annotated[str, Field(pattern=r"^(/|[A-Za-z]:[\\/])", strict=True)]
+    ] = Field(default_factory=dict)
+
+
 class ProjectConfig(ContractDocument):
     """The content of `utux.yaml`.
 
@@ -240,6 +254,7 @@ class ProjectConfig(ContractDocument):
     models: Models = Field(default_factory=Models)
     workflow: Workflow = Field(default_factory=Workflow)
     literature: Literature = Field(default_factory=Literature)
+    mcp: Mcp = Field(default_factory=Mcp)
 
     @classmethod
     def from_yaml(cls, text: str, source: str = FILE_NAME) -> Self:

@@ -45,6 +45,7 @@ These three values are required. Everything else has a default.
 | `models.roles` | mapping of role name to tier | empty | Tier for each agent role |
 | `workflow.retry_cap` | integer, 0 or more | `2` | How many times a run may be routed back to one stage before it pauses and asks; the same cap for every loop. See [How a run works](run.md) |
 | `literature.contact_email` | an email address, or null | null | The address some literature APIs ask for. utux never requires it, and sends it only to a service whose current documentation says it helps; OpenAlex and arXiv get it never. An API key is never read from `utux.yaml`. See [The data policy](data-policy.md) |
+| `mcp.binaries` | mapping of server name to an absolute path | empty | The executable of a server of the domain pack, for one installed outside `PATH`. The only MCP setting of a project: servers are defined only in domain packs. See [MCP servers](mcp.md) |
 
 Names (`profile`, `domain_pack`, role names) are lower-case letters, digits,
 `-` and `_`, starting with a letter.

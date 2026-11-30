@@ -57,6 +57,7 @@ class EventType(StrEnum):
     ROUTE_BACK = "route_back"
     LOCK_REMOVED = "lock_removed"
     LITERATURE_CALL = "literature_call"
+    MCP_SERVER_APPROVED = "mcp_server_approved"
 
 
 class EventStatus(StrEnum):
@@ -100,6 +101,14 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("source", "operation", "identifier", "query_hash", "cache_hit"),
     EventType.VERIFICATION_RESULT: ("check", "reference", "outcome", "reasons", "resolved_by"),
+    EventType.TOOL_CALL: ("server", "tool"),
+    EventType.MCP_SERVER_APPROVED: (
+        "server",
+        "manifest_hash",
+        "version",
+        "binary_path",
+        "binary_hash",
+    ),
 }
 
 # Keys of `data` that may be absent: events of the type written before the key
@@ -121,6 +130,14 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
 
 # Keys of `data` whose value must be non-empty text.
 _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
+    EventType.TOOL_CALL: ("server", "tool"),
+    EventType.MCP_SERVER_APPROVED: (
+        "server",
+        "manifest_hash",
+        "version",
+        "binary_path",
+        "binary_hash",
+    ),
     EventType.PROJECT_CREATED: ("utux_version",),
     EventType.SETTING_CHANGED: ("key",),
     EventType.LOG_REPAIRED: ("fragment_file", "fragment_hash"),
@@ -147,6 +164,7 @@ _BOOLEAN_KEYS: dict[EventType, tuple[str, ...]] = {
 
 # Keys of `data` whose value must be a content hash.
 _HASH_KEYS: dict[EventType, tuple[str, ...]] = {
+    EventType.MCP_SERVER_APPROVED: ("manifest_hash", "binary_hash"),
     EventType.LOG_REPAIRED: ("fragment_hash",),
     EventType.CODE_EXECUTION: ("image_digest",),
 }

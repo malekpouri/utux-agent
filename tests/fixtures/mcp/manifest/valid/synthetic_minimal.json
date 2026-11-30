@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "synthetic-minimal",
+  "command": "/opt/synthetic/bin/server",
+  "args": [],
+  "version": "0.1.0",
+  "tools": [
+    "lookup"
+  ],
+  "paths": [],
+  "hosts": [],
+  "credentials": [],
+  "notes": null
+}

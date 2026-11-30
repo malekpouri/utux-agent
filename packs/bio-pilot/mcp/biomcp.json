@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "biomcp",
+  "command": "biomcp",
+  "args": [
+    "serve"
+  ],
+  "version": "0.9.3",
+  "tools": [
+    "search",
+    "get"
+  ],
+  "paths": [],
+  "hosts": [
+    "eutils.ncbi.nlm.nih.gov",
+    "www.ncbi.nlm.nih.gov",
+    "www.ebi.ac.uk",
+    "pmc-oa-opendata.s3.amazonaws.com",
+    "api.semanticscholar.org"
+  ],
+  "credentials": [
+    "NCBI_API_KEY",
+    "S2_API_KEY"
+  ],
+  "notes": "BioMCP 0.9.3 (biomcp-cli on PyPI, MIT), run as `biomcp serve` over stdio. utux allows only its typed search and get tools; the PubMed source calls them with entity article. The hosts are those of the services BioMCP's documentation names for articles (NCBI E-utilities, PubTator3, Europe PMC, PMC OA, Semantic Scholar); BioMCP does not list its hosts, and search and get reach other services for other entities. Paths and hosts are shown, not enforced: the server runs as a child process (ADR-0013). Both keys are optional and passed only when set."
+}

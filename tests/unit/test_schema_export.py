@@ -33,6 +33,7 @@ EXPECTED = {
     "adjudication",
     "reference_claims",
     "existence_item",
+    "mcp_server_manifest",
 }
 
 
@@ -141,6 +142,7 @@ FIXTURE_DIRECTORY = {
     "adjudication": "adjudication",
     "reference_claims": "reference_claims",
     "existence_item": "existence_item",
+    "mcp_server_manifest": "mcp/manifest",
 }
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 NOTE = (

@@ -243,6 +243,8 @@ def test_event_types_are_the_ones_named_in_the_specification_and_the_plan() -> N
         "route_back",
         "lock_removed",
         "literature_call",
+        # ADR-0020 (M2-07): the approval of an MCP server.
+        "mcp_server_approved",
     }
 
 
@@ -522,6 +524,9 @@ def test_types_without_defined_keys_accept_only_an_empty_object() -> None:
             EventType.ERROR,
             EventType.LITERATURE_CALL,
             EventType.VERIFICATION_RESULT,
+            # ADR-0020 (M2-07); tested in test_mcp_approval.py.
+            EventType.TOOL_CALL,
+            EventType.MCP_SERVER_APPROVED,
             EventType.LOCK_REMOVED,
             EventType.APPROVAL_REQUESTED,
             EventType.APPROVAL_ANSWERED,
