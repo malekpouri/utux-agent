@@ -5,8 +5,10 @@ in isolated mode. Everything here is synthetic.
 """
 
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from utux.schemas.project_config import DataPolicy
@@ -52,10 +54,35 @@ def write_manifest(
     return path
 
 
-def new_project(directory: Path) -> Path:
-    return init_project(
-        directory / "project", budget_usd=1.0, data_policy=DataPolicy.EXTERNAL_ALLOWED
+@contextmanager
+def synthetic_git_identity(directory: Path) -> Iterator[None]:
+    """A synthetic git identity while the body runs, as a project's first commit needs one."""
+    config = directory / "synthetic.gitconfig"
+    config.write_text(
+        "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
     )
+    saved = {name: os.environ.get(name) for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+    os.environ["GIT_CONFIG_GLOBAL"] = str(config)
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def new_project(directory: Path, *, domain_pack: str | None = None) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with synthetic_git_identity(directory):
+        return init_project(
+            directory / "project",
+            budget_usd=1.0,
+            data_policy=DataPolicy.EXTERNAL_ALLOWED,
+            domain_pack=domain_pack,
+        )
 
 
 def approve(project: Path, manifest: Path) -> ServerBinding:

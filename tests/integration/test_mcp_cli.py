@@ -13,15 +13,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
 
-from mcp_fakes import write_manifest
+from mcp_fakes import new_project, write_manifest
 from typer.testing import CliRunner
 
 from utux.cli import app
 from utux.events.log import EventLog
 from utux.schemas.event import EventType
-from utux.schemas.project_config import DataPolicy
 from utux.workspace.layout import EVENT_LOG_FILE
-from utux.workspace.project import init_project
 
 runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
 
@@ -35,12 +33,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     marker = tmp_path / "started"
     write_manifest(packs / "synthetic-pack" / "mcp", marker=marker)
     monkeypatch.setattr(mcp_cli, "packs_directory", lambda: packs)
-    project = init_project(
-        tmp_path / "project",
-        budget_usd=1.0,
-        data_policy=DataPolicy.EXTERNAL_ALLOWED,
-        domain_pack="synthetic-pack",
-    )
+    project = new_project(tmp_path, domain_pack="synthetic-pack")
     return project, marker
 
 
