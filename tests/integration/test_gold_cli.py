@@ -673,3 +673,49 @@ def test_perturb_defaults_to_the_gold_v0_model(
     assert result.exit_code == 0, result.output
     assert asked == ["gemini-3.1-flash-lite"]
     assert {r.model for r in provider.requests} == {"gemini-3.1-flash-lite"}
+
+
+def test_audit_report_prints_the_breakdown_and_changes_no_file(tmp_path: Path) -> None:
+    # A synthetic release, key and filled sheet; the command only reads them.
+    imported = _imported(tmp_path)
+    sizes = ["--scifact-per-status", "1", "--sciclaimeval-per-status", "1", "--perturbations", "3"]
+    code, output = _gold("sample", *imported, *sizes, "--seed", "11", "--out", str(tmp_path / "s"))
+    assert code == 0, output
+    release = tmp_path / "s" / "parents.jsonl"
+    items = read_gold_release(release)
+    key = {f"r{n:02d}": item.item_id for n, item in enumerate(items, start=1)}
+    (tmp_path / "audit").mkdir()
+    key_file = _write(tmp_path / "audit" / "audit-key.json", key)
+    lines = ["row,claim,evidence,status"]
+    lines += [f"{row},Synthetic claim.,Synthetic evidence.,verified" for row in key]
+    sheet = tmp_path / "audit" / "audit-sheet.csv"
+    sheet.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    before = {p: hash_file(p) for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+    result = _gold_result(
+        "audit", "report", "--release", str(release), "--key", str(key_file),
+        "--sheet", str(sheet),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    after = {p: hash_file(p) for p in sorted(tmp_path.rglob("*")) if p.is_file()}
+    assert after == before
+    assert "Synthetic claim" not in result.output
+    assert "Synthetic evidence" not in result.output
+    normalised = [" ".join(line.split()) for line in result.output.splitlines()]
+    first = items[0]
+    assert (
+        f"r01 public {first.provenance.dataset.value if first.provenance else ''} "
+        f"{first.claims[0].status.value} verified "
+        f"{'agree' if first.claims[0].status.value == 'verified' else 'disagree'}"
+    ) in normalised
+    assert any(line.startswith("all ") for line in normalised)
+
+
+def test_audit_report_reports_a_missing_sheet_in_one_line(tmp_path: Path) -> None:
+    release = tmp_path / "v0.jsonl"
+    release.write_text("", encoding="utf-8")
+    key = _write(tmp_path / "audit-key.json", {})
+    result = _gold_result(
+        "audit", "report", "--release", str(release), "--key", str(key),
+        "--sheet", str(tmp_path / "missing.csv"),
+    )  # fmt: skip
+    _assert_one_line_error(result, "missing.csv")

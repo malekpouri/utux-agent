@@ -17,6 +17,7 @@ import csv
 import io
 import json
 import random
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +25,7 @@ from pathlib import Path
 from utux.errors import DOCUMENT_FIELD, ContractValidationError, GoldSetError, Problem
 from utux.evalkit.agreement import cohens_kappa
 from utux.evalkit.gold import Confirmation, GoldItem, GoldStatus, Origin, PerturbationRecord
-from utux.evalkit.perturb import evidence_text
+from utux.evalkit.perturb import PerturbationType, evidence_text
 from utux.schemas.text_io import read_contract_text
 
 AUDIT_COLUMNS = ("row", "claim", "evidence", "status")
@@ -123,10 +124,8 @@ class AuditResult:
         }
 
 
-def score_audit(
-    items: Sequence[GoldItem], key: Mapping[str, str], sheet: str, *, annotator: str
-) -> AuditResult:
-    """Score the filled sheet against the constructed labels.
+def _answers(sheet: str, key: Mapping[str, str]) -> dict[str, str]:
+    """The maintainer's status for each row of the filled sheet.
 
     Raises:
         GoldSetError: The sheet does not match the key, or a status is
@@ -146,6 +145,20 @@ def score_audit(
         answers[str(row.get("row"))] = answer
     if set(answers) != set(key):
         raise GoldSetError("the sheet's rows do not match the key")
+    return answers
+
+
+def score_audit(
+    items: Sequence[GoldItem], key: Mapping[str, str], sheet: str, *, annotator: str
+) -> AuditResult:
+    """Score the filled sheet against the constructed labels.
+
+    Raises:
+        GoldSetError: The sheet does not match the key, or a status is
+            missing or not one of the four statuses.
+    """
+    answers = _answers(sheet, key)
+    statuses = {status.value for status in GoldStatus}
     by_id = {item.item_id: item for item in items}
     pairs = [(answers[row], by_id[item_id].claims[0].status.value) for row, item_id in key.items()]
     kappa = cohens_kappa(pairs, sorted(statuses))
@@ -176,3 +189,125 @@ def score_audit(
         upgraded=tuple(sorted(confirmed)),
         items=tuple(upgraded_items),
     )
+
+
+@dataclass(frozen=True)
+class AuditRow:
+    """One row of the filled sheet: where its item came from, and both statuses."""
+
+    row: str
+    origin: str
+    kind: str
+    constructed: str
+    annotator: str
+
+    @property
+    def agrees(self) -> bool:
+        """Whether the annotator gave the constructed status."""
+        return self.constructed == self.annotator
+
+
+def _kind(item: GoldItem) -> str:
+    """The perturbation type of a perturbed item, the dataset of an imported one."""
+    kind = PerturbationType.of(item)
+    if kind is not None:
+        return kind.value
+    if item.provenance is not None:
+        return item.provenance.dataset.value
+    return item.origin.value
+
+
+@dataclass(frozen=True)
+class AuditBreakdown:
+    """The audit's rows and their agreement, for reading before a mapping decision.
+
+    It holds statuses, origins and types only, never a claim or evidence text.
+    """
+
+    rows: tuple[AuditRow, ...]
+
+    STATUSES = tuple(status.value for status in GoldStatus)
+    """The order of the confusion matrix's rows and columns."""
+
+    @property
+    def agreed(self) -> int:
+        """The rows where the annotator gave the constructed status."""
+        return sum(1 for row in self.rows if row.agrees)
+
+    def _agreement(self, group: str) -> dict[str, tuple[int, int]]:
+        total = Counter(getattr(row, group) for row in self.rows)
+        agreed = Counter(getattr(row, group) for row in self.rows if row.agrees)
+        return {name: (agreed[name], total[name]) for name in sorted(total)}
+
+    def by_kind(self) -> dict[str, tuple[int, int]]:
+        """Agreed and all rows per perturbation type, or dataset for imported items."""
+        return self._agreement("kind")
+
+    def by_origin(self) -> dict[str, tuple[int, int]]:
+        """Agreed and all rows per origin."""
+        return self._agreement("origin")
+
+    def confusion(self) -> list[list[int]]:
+        """Counts with the constructed status as row and the annotator's as column."""
+        index = {status: n for n, status in enumerate(self.STATUSES)}
+        matrix = [[0] * len(self.STATUSES) for _ in self.STATUSES]
+        for row in self.rows:
+            matrix[index[row.constructed]][index[row.annotator]] += 1
+        return matrix
+
+    def lines(self) -> list[str]:
+        """The breakdown as lines of text: rows, agreement, the confusion matrix."""
+        width = max(len(status) for status in self.STATUSES)
+        kinds = max([len("type"), *(len(row.kind) for row in self.rows)])
+        out = [
+            "Rows (row, origin, type, constructed, annotator):",
+            *(
+                f"{row.row}  {row.origin:<9}  {row.kind:<{kinds}}  {row.constructed:<{width}}  "
+                f"{row.annotator:<{width}}  {'agree' if row.agrees else 'disagree'}"
+                for row in self.rows
+            ),
+            "",
+            "Agreement by type (agreed/rows):",
+            *(f"  {name:<{kinds}}  {a}/{n}" for name, (a, n) in self.by_kind().items()),
+            "",
+            "Agreement by origin (agreed/rows):",
+            *(f"  {name:<9}  {a}/{n}" for name, (a, n) in self.by_origin().items()),
+            f"  {'all':<9}  {self.agreed}/{len(self.rows)}",
+            "",
+            "Confusion (rows: constructed status; columns: annotator's status):",
+            f"  {'':<{width}}  " + "  ".join(f"{status:>{width}}" for status in self.STATUSES),
+            *(
+                f"  {status:<{width}}  " + "  ".join(f"{count:>{width}}" for count in counts)
+                for status, counts in zip(self.STATUSES, self.confusion(), strict=True)
+            ),
+        ]
+        return out
+
+
+def audit_breakdown(
+    items: Sequence[GoldItem], key: Mapping[str, str], sheet: str
+) -> AuditBreakdown:
+    """Break the filled sheet down by row, type, origin and status. It changes nothing.
+
+    Raises:
+        GoldSetError: The sheet does not match the key, a status is missing
+            or unknown, or the key names an item that is not in the release.
+    """
+    answers = _answers(sheet, key)
+    by_id = {item.item_id: item for item in items}
+    missing = sorted(item_id for item_id in key.values() if item_id not in by_id)
+    if missing:
+        raise GoldSetError(f"the key names items that are not in the release: {', '.join(missing)}")
+    rows = []
+    for row in sorted(key, key=lambda name: (len(name), name)):
+        item = by_id[key[row]]
+        rows.append(
+            AuditRow(
+                row=row,
+                origin=item.origin.value,
+                kind=_kind(item),
+                constructed=item.claims[0].status.value,
+                annotator=answers[row],
+            )
+        )
+    return AuditBreakdown(tuple(rows))
