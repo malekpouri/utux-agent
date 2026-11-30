@@ -463,3 +463,138 @@ def test_existence_items_search_titles_and_write_items(
     assert items
     assert any(not item.expected_exists for item in items)
     assert "Synthetic" not in output
+
+
+# The maintainer's Gemini trial (2026-11-30) ----------------------------------------
+
+
+def _gold_result(*arguments: str):  # type: ignore[no-untyped-def]
+    return runner.invoke(app, ["gold", *arguments])
+
+
+def _assert_one_line_error(result, *expected: str) -> None:  # type: ignore[no-untyped-def]
+    assert result.exit_code == 1, result.output
+    # Typed and printed: an exit, never an exception with a traceback.
+    assert isinstance(result.exception, SystemExit), result.exception
+    lines = result.stderr.strip().splitlines()
+    assert len(lines) == 1, result.stderr
+    assert lines[0].startswith("error: ")
+    for text in expected:
+        assert text in lines[0]
+    assert "Traceback" not in result.output
+
+
+def test_sample_refuses_a_perturbed_file_with_no_items(tmp_path: Path) -> None:
+    imported = _imported(tmp_path)
+    sizes = ["--scifact-per-status", "1", "--sciclaimeval-per-status", "1", "--perturbations", "3"]
+    empty = tmp_path / "perturbed-gemini.jsonl"
+    empty.write_text("", encoding="utf-8")
+    common = [*imported, *sizes, "--perturbed", str(empty), "--seed", "11"]
+    result = _gold_result("sample", *common, "--out", str(tmp_path / "v0"))
+    _assert_one_line_error(result, str(empty), "no items", "--allow-empty")
+    assert not (tmp_path / "v0" / "v0.jsonl").exists()
+    code, output = _gold("sample", *common, "--allow-empty", "--out", str(tmp_path / "v0"))
+    assert code == 0, output
+    assert (tmp_path / "v0" / "v0.jsonl").is_file()
+
+
+def _missing_file_cases(tmp: Path) -> list[list[str]]:
+    gone = str(tmp / "missing.json")
+    out = str(tmp / "out")
+    four = [gone, gone, gone, gone]
+    return [
+        ["pool-check", gone],
+        ["batch", gone, "--phase", "claim_extraction", "--annotator", "a03",
+         "--batch-id", "b01", "--out", out],
+        ["import", gone, gone],
+        ["merge", gone, *four, "--out", out, "--disagreements", out],
+        ["agreement", gone, *four],
+        ["split-report", gone, "--seed", "1"],
+        ["freeze", gone, "--seed", "1", "--out", str(tmp / "release.jsonl")],
+        ["import-public", "scifact", gone, "--out", out],
+        ["perturb", "--imported", gone, "--method", "rules", "--out", out],
+        ["sample", "--imported", gone, "--seed", "1", "--out", out],
+        ["audit", "export", "--release", gone, "--seed", "1", "--out", out],
+        ["audit", "score", "--release", gone, "--key", gone, "--sheet", gone,
+         "--annotator", "a01", "--out", str(tmp / "scored.jsonl")],
+        ["existence-items", "--scifact", gone, "--release", gone, "--seed", "1", "--out", out],
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", range(13))
+def test_every_gold_command_reports_a_missing_file_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: int
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    arguments = _missing_file_cases(tmp_path)[case]
+    _assert_one_line_error(_gold_result(*arguments), "missing.json")
+
+
+def test_audit_score_reports_a_missing_key_file_in_one_line(tmp_path: Path) -> None:
+    release = tmp_path / "v0.jsonl"
+    release.write_text("", encoding="utf-8")
+    sheet = tmp_path / "audit-sheet.csv"
+    sheet.write_text("row,claim,evidence,status\n", encoding="utf-8")
+    result = _gold_result(
+        "audit", "score", "--release", str(release), "--key", str(tmp_path / "audit-key.json"),
+        "--sheet", str(sheet), "--annotator", "a01", "--out", str(tmp_path / "scored.jsonl"),
+    )  # fmt: skip
+    _assert_one_line_error(result, "audit-key.json")
+
+
+@pytest.mark.parametrize("content", ["not json", "[1, 2]", '{"r01": 5}'])
+def test_audit_score_reports_a_key_file_that_is_not_a_key_in_one_line(
+    tmp_path: Path, content: str
+) -> None:
+    release = tmp_path / "v0.jsonl"
+    release.write_text("", encoding="utf-8")
+    key = tmp_path / "audit-key.json"
+    key.write_text(content, encoding="utf-8")
+    sheet = tmp_path / "audit-sheet.csv"
+    sheet.write_text("row,claim,evidence,status\n", encoding="utf-8")
+    result = _gold_result(
+        "audit", "score", "--release", str(release), "--key", str(key),
+        "--sheet", str(sheet), "--annotator", "a01", "--out", str(tmp_path / "scored.jsonl"),
+    )  # fmt: skip
+    _assert_one_line_error(result, "audit-key.json")
+
+
+def test_gemini_run_stops_after_consecutive_failures_with_a_clear_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utux.cli import gold as gold_cli
+    from utux.errors import ModelRateLimitError
+    from utux.providers.scripted import ScriptedFailure, ScriptedModelProvider
+
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-not-a-key")
+    failure = ScriptedFailure(ModelRateLimitError("gemini: HTTP 429: synthetic", None))
+    provider = ScriptedModelProvider([failure] * 50, name="gemini")
+    monkeypatch.setattr(gold_cli, "gemini_provider", lambda: provider)
+    imported = _imported(tmp_path)
+    result = _gold_result(
+        "perturb", *imported, "--method", "gemini", "--max-cost-usd", "1", "--per-type", "2",
+        "--requests-per-minute", "60000", "--out", str(tmp_path / "g"),
+    )  # fmt: skip
+    assert result.exit_code == 1, result.output
+    assert len(provider.requests) == 5
+    assert "5 consecutive failed calls" in result.stderr
+    assert '"stopped_by": "consecutive_failures"' in result.stdout
+    # What was made is still written, so the run can be read.
+    assert (tmp_path / "g" / "perturbed-gemini.jsonl").is_file()
+
+
+def test_perturb_has_a_requests_per_minute_option() -> None:
+    code, output = _gold("perturb", "--help")
+    assert code == 0
+    assert "--requests-per-minute" in output
+
+
+def test_a_missing_file_found_late_is_still_one_line(tmp_path: Path) -> None:
+    # The release reads, but the SciFact directory it then needs is missing.
+    release = tmp_path / "parents.jsonl"
+    release.write_text("", encoding="utf-8")
+    result = _gold_result(
+        "existence-items", "--scifact", str(tmp_path / "no-scifact"), "--release", str(release),
+        "--seed", "1", "--out", str(tmp_path / "e"),
+    )  # fmt: skip
+    _assert_one_line_error(result, "corpus.jsonl")

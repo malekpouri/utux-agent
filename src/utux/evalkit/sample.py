@@ -17,6 +17,7 @@ import random
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from utux.errors import GoldSetError
 from utux.evalkit.annotation import with_splits
@@ -27,6 +28,7 @@ from utux.evalkit.gold import (
     Origin,
     PerturbationRecord,
     PublicDataset,
+    read_gold_release,
 )
 from utux.evalkit.perturb import MAX_UNCITED, PerturbationType
 from utux.evalkit.splits import assign_splits
@@ -90,6 +92,27 @@ def select_imported(
             )
         chosen += rng.sample(pool, wanted)
     return tuple(sorted(chosen, key=lambda i: i.item_id))
+
+
+def read_perturbed(paths: Sequence[Path], *, allow_empty: bool) -> tuple[GoldItem, ...]:
+    """The perturbed items of these files, as `perturb` wrote them.
+
+    Raises:
+        ContractValidationError: A file cannot be read, or an item is invalid.
+        GoldSetError: A file holds no items and `allow_empty` is false. A
+            failed run writes an empty file, and the sample must not pass
+            over it silently (maintainer, 2026-11-30).
+    """
+    items: list[GoldItem] = []
+    for path in paths:
+        read = read_gold_release(path)
+        if not read and not allow_empty:
+            raise GoldSetError(
+                f"{path} holds no items; check the run that wrote it, or pass --allow-empty "
+                "to sample without them"
+            )
+        items += read
+    return tuple(items)
 
 
 def _parent(item: GoldItem) -> str | None:

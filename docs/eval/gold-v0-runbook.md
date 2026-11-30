@@ -97,12 +97,32 @@ call that only flags disagreement.
    uv run utux gold perturb \
      --imported ~/utux-data/gold/items/scifact --imported ~/utux-data/gold/items/sciclaimeval \
      --parents ~/utux-data/gold/v0-parents/parents.jsonl \
-     --method gemini --max-cost-usd 1 --per-type 2 --seed 7 \
+     --method gemini --max-cost-usd 1 --per-type 2 --seed 7 --requests-per-minute 8 \
      --out ~/utux-data/gold/v0-perturbed-trial
    ```
 
+   Before the trial, read your project's requests-per-minute limit for
+   `gemini-3.8-flash` on the [AI Studio rate limit
+   page](https://aistudio.google.com/rate-limit) (it needs a sign-in). The
+   [rate limits page](https://aistudio.google.com/docs/rate-limits) gives no
+   figure for this model, so `--requests-per-minute` defaults to 8, the
+   lowest paid-tier figure it gives (Tier 1). Pass your own limit, or less,
+   if it is higher.
+
+   The run protects itself (maintainer, 2026-11-30):
+   - a rate limit or an outage is retried at most three times, after the
+     provider's Retry-After or a doubling backoff from 5 seconds with jitter;
+   - after five failed calls in a row the run stops, prints one line that
+     names the last failure, writes what it made and exits with status 1;
+   - `--per-type N` stops a type after N items or 3N attempts, and the
+     summary's `stop_reasons` says which (`per_type_reached`,
+     `attempts_exhausted`, `parents_exhausted`, `cost_cap`,
+     `consecutive_failures`).
+
    Check its `events.jsonl` before the full run:
-   - every call is `ok`, with no `error` events;
+   - every call is `ok`, with no `error` events. A failed call's event holds
+     `http_status`, `provider_error_code` and `provider_error_message`, with
+     the key scrubbed and a message that quotes the prompt withheld;
    - `tokens_out` is at most 2048 on every call, which shows that the output
      limit holds, thinking included;
    - the estimated cost per call is in line with the estimate in the pull
@@ -114,7 +134,7 @@ call that only flags disagreement.
    uv run utux gold perturb \
      --imported ~/utux-data/gold/items/scifact --imported ~/utux-data/gold/items/sciclaimeval \
      --parents ~/utux-data/gold/v0-parents/parents.jsonl \
-     --method gemini --max-cost-usd 5 --per-type 15 --seed 7 \
+     --method gemini --max-cost-usd 5 --per-type 15 --seed 7 --requests-per-minute 8 \
      --out ~/utux-data/gold/v0-perturbed
    ```
 
@@ -161,6 +181,9 @@ uv run utux gold sample \
   --perturbed ~/utux-data/gold/v0-perturbed/perturbed-gemini.jsonl \
   --seed 20261123 --out ~/utux-data/gold/v0
 ```
+
+A perturbed file with no items is refused, as a failed run writes one; pass
+`--allow-empty` only to sample without it on purpose.
 
 It writes:
 - `v0.jsonl`;

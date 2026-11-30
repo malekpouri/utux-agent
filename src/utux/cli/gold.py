@@ -4,11 +4,12 @@ They read and write the files of `docs/annotation-tooling.md`. They hold no
 logic of their own and never write, suggest or change a label.
 """
 
+import functools
 import json
 import os
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -36,7 +37,7 @@ from utux.evalkit.annotation import (
     with_splits,
     write_annotation_page,
 )
-from utux.evalkit.audit import export_audit, score_audit
+from utux.evalkit.audit import export_audit, read_audit_key, score_audit
 from utux.evalkit.existence_items import (
     build_existence_items,
     find_real_references,
@@ -44,6 +45,7 @@ from utux.evalkit.existence_items import (
 )
 from utux.evalkit.gold import GoldItem, PublicDataset, check_release, read_gold_release
 from utux.evalkit.model_perturb import (
+    DEFAULT_REQUESTS_PER_MINUTE,
     GEMINI_KEY_VARIABLE,
     CappedCaller,
     build_model_perturbations,
@@ -58,10 +60,11 @@ from utux.evalkit.public import (
     write_public_import,
 )
 from utux.evalkit.sample import DEV_SHARE as SAMPLE_DEV_SHARE
-from utux.evalkit.sample import SampleSizes, sample_v0, select_imported
+from utux.evalkit.sample import SampleSizes, read_perturbed, sample_v0, select_imported
 from utux.evalkit.splits import assign_splits, split_report
 from utux.events.log import EventLog
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.text_io import read_contract_text
 from utux.sources.calls import LoggedLiteratureSource
 from utux.sources.openalex import OpenAlexSource
 from utux.workspace.atomic import atomic_write_text
@@ -92,6 +95,25 @@ def _fail(error: UtuxError) -> typer.Exit:
     return typer.Exit(code=1)
 
 
+def _command(app: typer.Typer, name: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """Register a command whose unreadable or missing files end in one line, not a traceback."""
+
+    def register(function: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(function)
+        def run(*args: object, **kwargs: object) -> None:
+            try:
+                function(*args, **kwargs)
+            except OSError as error:
+                where = f"{error.filename}: " if error.filename else ""
+                typer.echo(f"error: {where}{error.strerror or error}", err=True)
+                raise typer.Exit(code=1) from error
+
+        app.command(name)(run)
+        return function
+
+    return register
+
+
 def _count(number: int, word: str) -> str:
     return f"{number} {word}{'' if number == 1 else 's'}"
 
@@ -101,7 +123,7 @@ SeedOption = Annotated[int, typer.Option("--seed", help="The seed of the split."
 DevShare = Annotated[float, typer.Option("--dev-share", help="The share of items in dev.")]
 
 
-@gold_app.command("pool-check")
+@_command(gold_app, "pool-check")
 def pool_check(pool: Pool) -> None:
     """Check a pool file and count its items, sources and passages."""
     try:
@@ -116,7 +138,7 @@ def pool_check(pool: Pool) -> None:
     )
 
 
-@gold_app.command("batch")
+@_command(gold_app, "batch")
 def batch(
     pool: Pool,
     phase: Annotated[Phase, typer.Option("--phase", help="claim_extraction or labelling.")],
@@ -149,7 +171,7 @@ def batch(
     typer.echo(f"Wrote {page}")
 
 
-@gold_app.command("import")
+@_command(gold_app, "import")
 def import_work(
     batch_file: Annotated[Path, typer.Argument(help="The annotator's batch.")],
     work_file: Annotated[Path, typer.Argument(help="The work file the page exported.")],
@@ -199,7 +221,7 @@ def _references(path: Path | None) -> ReferenceClaims:
     )
 
 
-@gold_app.command("merge")
+@_command(gold_app, "merge")
 def merge(
     pool: Pool,
     batch_a: BatchA,
@@ -280,7 +302,7 @@ def _report_lines(report: AgreementReport) -> list[str]:
     return lines
 
 
-@gold_app.command("agreement")
+@_command(gold_app, "agreement")
 def agreement(
     pool: Pool,
     batch_a: BatchA,
@@ -315,7 +337,7 @@ def agreement(
 Items = Annotated[Path, typer.Argument(help="The merged items, one gold item per line.")]
 
 
-@gold_app.command("split-report")
+@_command(gold_app, "split-report")
 def report(
     items: Items,
     seed: SeedOption,
@@ -337,7 +359,7 @@ def report(
         typer.echo(line)
 
 
-@gold_app.command("freeze")
+@_command(gold_app, "freeze")
 def freeze(
     items: Items,
     seed: SeedOption,
@@ -372,7 +394,7 @@ def freeze(
     )
 
 
-@gold_app.command("import-public")
+@_command(gold_app, "import-public")
 def import_public_dataset(
     dataset: Annotated[PublicDataset, typer.Argument(help="scifact or sciclaimeval.")],
     directory: Annotated[
@@ -416,7 +438,7 @@ def _parent_ids(parents: Path | None) -> list[str] | None:
     return None if parents is None else [item.item_id for item in read_gold_release(parents)]
 
 
-@gold_app.command("perturb")
+@_command(gold_app, "perturb")
 def perturb(
     imported: Imported,
     method: Annotated[str, typer.Option("--method", help="rules, or gemini (ADR-0019).")],
@@ -433,8 +455,19 @@ def perturb(
         typer.Option("--max-cost-usd", help="gemini: the cap, at the higher price (ADR-0019)."),
     ] = None,
     per_type: Annotated[
-        int, typer.Option("--per-type", help="gemini: checked items wanted per type.")
+        int,
+        typer.Option(
+            "--per-type", help="gemini: checked items wanted per type; at most 3N attempts."
+        ),
     ] = 15,
+    requests_per_minute: Annotated[
+        float,
+        typer.Option(
+            "--requests-per-minute",
+            help="gemini: the pace of the calls; the default is the lowest documented "
+            "paid-tier limit. Read your project's limit in AI Studio.",
+        ),
+    ] = DEFAULT_REQUESTS_PER_MINUTE,
 ) -> None:
     """Build perturbations whose labels follow from their construction."""
     if method not in ("rules", "gemini"):
@@ -458,7 +491,10 @@ def perturb(
                 )
             out.mkdir(parents=True, exist_ok=True)
             caller = CappedCaller(
-                EventLog(out / "events.jsonl"), gemini_provider(), max_cost_usd=max_cost_usd or 0.0
+                EventLog(out / "events.jsonl"),
+                gemini_provider(),
+                max_cost_usd=max_cost_usd or 0.0,
+                requests_per_minute=requests_per_minute,
             )
             run = build_model_perturbations(
                 items, texts, caller, seed=seed, per_type=per_type, parents=allowed
@@ -473,9 +509,14 @@ def perturb(
         raise _fail(error) from error
     typer.echo(f"Wrote {_count(len(run.items), 'item')} to {path}")
     typer.echo(json.dumps({**run.summary(), **extra}, indent=2, sort_keys=True))
+    if run.stopped_by == "consecutive_failures":
+        typer.echo(f"error: {run.stop_message}", err=True)
+        raise typer.Exit(code=1)
+    if run.stop_message is not None:
+        typer.echo(f"note: {run.stop_message}", err=True)
 
 
-@gold_app.command("sample")
+@_command(gold_app, "sample")
 def sample(
     imported: Imported,
     seed: Annotated[int, typer.Option("--seed", help="The seed of the sample; record it.")],
@@ -489,6 +530,10 @@ def sample(
     perturbations: Annotated[int, typer.Option("--perturbations")] = 50,
     max_uncited: Annotated[int, typer.Option("--max-uncited")] = MAX_UNCITED,
     dev_share: Annotated[float, typer.Option("--dev-share")] = SAMPLE_DEV_SHARE,
+    allow_empty: Annotated[
+        bool,
+        typer.Option("--allow-empty", help="Accept a perturbed file with no items."),
+    ] = False,
 ) -> None:
     """Draw the v0 sample by a fixed seed; with --perturbed, add them and split by group."""
     sizes = SampleSizes(scifact_per_status, sciclaimeval_per_status, perturbations, max_uncited)
@@ -508,7 +553,7 @@ def sample(
                 json.dumps({"seed": seed, "parents": dict(sorted(counts.items()))}, indent=2)
             )
             return
-        children = [child for path in perturbed for child in read_gold_release(path)]
+        children = read_perturbed(perturbed, allow_empty=allow_empty)
         drawn = sample_v0(items, children, sizes, seed=seed, dev_share=dev_share)
         _write_items(out / "v0.jsonl", drawn.items)
         used = {p.text_hash for item in drawn.items for c in item.claims for p in c.pairs}
@@ -542,7 +587,7 @@ def _release_texts(release: Path) -> dict[str, str]:
     }
 
 
-@audit_app.command("export")
+@_command(audit_app, "export")
 def audit_export(
     release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
     seed: Annotated[int, typer.Option("--seed", help="The seed of the audit; record it.")],
@@ -561,7 +606,7 @@ def audit_export(
     typer.echo(f"Wrote the key to {out / 'audit-key.json'}; do not open it before scoring.")
 
 
-@audit_app.command("score")
+@_command(audit_app, "score")
 def audit_score(
     release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
     key: Annotated[Path, typer.Option("--key", help="audit-key.json.")],
@@ -571,9 +616,9 @@ def audit_score(
 ) -> None:
     """Score the filled sheet: Cohen's kappa, and confirmed items upgraded to audit."""
     try:
-        keys = json.loads(key.read_text(encoding="utf-8"))
+        keys = read_audit_key(key)
         result = score_audit(
-            read_gold_release(release), keys, sheet.read_text(encoding="utf-8"), annotator=annotator
+            read_gold_release(release), keys, read_contract_text(sheet), annotator=annotator
         )
         _write_items(out, result.items)
     except UtuxError as error:
@@ -588,7 +633,7 @@ def _openalex_search(log: EventLog) -> LoggedLiteratureSource:
     return LoggedLiteratureSource(log, OpenAlexSource(), policy=DataPolicy.EXTERNAL_ALLOWED)
 
 
-@gold_app.command("existence-items")
+@_command(gold_app, "existence-items")
 def existence_items(
     scifact: Annotated[Path, typer.Option("--scifact", help="The downloaded SciFact release.")],
     release: Annotated[

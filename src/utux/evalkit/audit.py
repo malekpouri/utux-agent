@@ -15,14 +15,17 @@ the maintainer's pseudonymous id. No label is ever changed.
 
 import csv
 import io
+import json
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
-from utux.errors import GoldSetError
+from utux.errors import DOCUMENT_FIELD, ContractValidationError, GoldSetError, Problem
 from utux.evalkit.agreement import cohens_kappa
 from utux.evalkit.gold import Confirmation, GoldItem, GoldStatus, Origin, PerturbationRecord
 from utux.evalkit.perturb import evidence_text
+from utux.schemas.text_io import read_contract_text
 
 AUDIT_COLUMNS = ("row", "claim", "evidence", "status")
 KAPPA_FLOOR = 0.6
@@ -73,6 +76,27 @@ def export_audit(
         writer.writerow({"row": row, "claim": item.text_unit, "evidence": evidence, "status": ""})
         key[row] = item.item_id
     return out.getvalue(), key
+
+
+def read_audit_key(path: Path) -> dict[str, str]:
+    """The key that `export_audit` wrote: a JSON object from row to item id.
+
+    Raises:
+        ContractValidationError: The file cannot be read, or is not a key.
+    """
+    text = read_contract_text(path)
+    try:
+        key = json.loads(text)
+    except ValueError:
+        key = None
+    if not isinstance(key, dict) or not all(
+        isinstance(row, str) and isinstance(item_id, str) for row, item_id in key.items()
+    ):
+        problem = Problem(
+            DOCUMENT_FIELD, "the key must be a JSON object from row to item id", "not_an_audit_key"
+        )
+        raise ContractValidationError(str(path), (problem,))
+    return key
 
 
 @dataclass(frozen=True)

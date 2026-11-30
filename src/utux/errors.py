@@ -58,7 +58,32 @@ class ModelProviderError(UtuxError):
     """A call to a model provider failed.
 
     The message never contains an API key or the content of a message.
+
+    Attributes:
+        http_status: The HTTP status of the provider's answer, or None when
+            there was none.
+        provider_code: The provider's own error code, such as
+            `RESOURCE_EXHAUSTED`, or None.
+        provider_message: The provider's error message, without the key, or
+            None.
+        retry_after_seconds: How long the provider asked the caller to wait,
+            or None when it did not say.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        provider_code: str | None = None,
+        provider_message: str | None = None,
+        retry_after_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.provider_code = provider_code
+        self.provider_message = provider_message
+        self.retry_after_seconds = retry_after_seconds
 
 
 class ModelAuthenticationError(ModelProviderError):
@@ -66,16 +91,24 @@ class ModelAuthenticationError(ModelProviderError):
 
 
 class ModelRateLimitError(ModelProviderError):
-    """The provider refused the call because of a rate limit.
+    """The provider refused the call because of a rate limit."""
 
-    Attributes:
-        retry_after_seconds: How long the provider asked the caller to wait,
-            or None when it did not say.
-    """
-
-    def __init__(self, message: str, retry_after_seconds: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after_seconds = retry_after_seconds
+    def __init__(
+        self,
+        message: str,
+        retry_after_seconds: float | None = None,
+        *,
+        http_status: int | None = None,
+        provider_code: str | None = None,
+        provider_message: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            http_status=http_status,
+            provider_code=provider_code,
+            provider_message=provider_message,
+            retry_after_seconds=retry_after_seconds,
+        )
 
 
 class ModelTimeoutError(ModelProviderError):
