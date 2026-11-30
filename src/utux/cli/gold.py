@@ -38,7 +38,13 @@ from utux.evalkit.annotation import (
     with_splits,
     write_annotation_page,
 )
-from utux.evalkit.audit import audit_breakdown, export_audit, read_audit_key, score_audit
+from utux.evalkit.audit import (
+    SECOND_AUDIT_PER_TYPE,
+    audit_breakdown,
+    export_audit,
+    read_audit_key,
+    score_audit,
+)
 from utux.evalkit.existence_items import (
     build_existence_items,
     find_real_references,
@@ -54,7 +60,7 @@ from utux.evalkit.model_perturb import (
     build_model_perturbations,
     gemini_provider,
 )
-from utux.evalkit.perturb import MAX_UNCITED, build_rule_perturbations
+from utux.evalkit.perturb import MAX_UNCITED, PerturbationType, build_rule_perturbations
 from utux.evalkit.public import (
     ensure_outside_git,
     import_public,
@@ -606,11 +612,30 @@ def audit_export(
     release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
     seed: Annotated[int, typer.Option("--seed", help="The seed of the audit; record it.")],
     out: Annotated[Path, typer.Option("--out", help="The directory to write into.")],
+    exclude_key: Annotated[
+        Path | None,
+        typer.Option("--exclude-key", help="An earlier audit's key: none of its items is drawn."),
+    ] = None,
+    types: Annotated[
+        list[PerturbationType] | None,
+        typer.Option("--types", help="Draw only these perturbation types; give each one."),
+    ] = None,
+    per_type: Annotated[
+        int, typer.Option("--per-type", help="With --types: items of each type.")
+    ] = SECOND_AUDIT_PER_TYPE,
 ) -> None:
-    """Write the blind sheet of 30 items, and its key."""
+    """Write the blind sheet and its key: 30 items, or with --types a number of each type."""
     try:
         ensure_outside_git(out)
-        sheet, key = export_audit(read_gold_release(release), _release_texts(release), seed=seed)
+        excluded = [] if exclude_key is None else list(read_audit_key(exclude_key).values())
+        sheet, key = export_audit(
+            read_gold_release(release),
+            _release_texts(release),
+            seed=seed,
+            types=types or None,
+            per_type=per_type,
+            exclude=excluded,
+        )
         out.mkdir(parents=True, exist_ok=True)
         atomic_write_text(out / "audit-sheet.csv", sheet)
         atomic_write_text(out / "audit-key.json", json.dumps(key, indent=2) + "\n")

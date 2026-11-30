@@ -15,7 +15,7 @@ Reports hold counts only.
 
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +35,27 @@ from utux.evalkit.splits import assign_splits
 
 DEV_SHARE = 0.3
 """The share of items in `dev` (RFC-002, section 6)."""
+
+V0_PERTURBATION_TYPES = (
+    PerturbationType.UNCITED_ABSTRACT,
+    PerturbationType.NUMBER_CHANGE,
+    PerturbationType.METRIC_SWAP,
+    PerturbationType.DIRECTION,
+    PerturbationType.MISSING_COMPARATOR,
+)
+"""The perturbation types of gold v0, after the first audit (maintainer,
+2026-11-30; gold v0 strategy, section 8)."""
+
+EXCLUDED_FROM_V0: Mapping[PerturbationType, str] = {
+    PerturbationType.HEDGE_REMOVAL: "where the evidence shows exceptions, removing the hedge "
+    "makes the claim overreach, so the constructed verified does not hold",
+    PerturbationType.CAUSAL: "where the evidence is a controlled experiment or an ablation, "
+    "causal language is legitimate, so the construction does not create the error",
+    PerturbationType.OVERGENERALISATION: "the widened claim was still supported, so the "
+    "construction did not create the error",
+}
+"""The types left out of gold v0, with the reasons of the first audit's
+adjudication (maintainer, 2026-11-30)."""
 
 
 @dataclass(frozen=True)
@@ -125,15 +146,19 @@ def select_perturbations(
     sizes: SampleSizes,
     *,
     seed: int,
+    types: Sequence[PerturbationType] = V0_PERTURBATION_TYPES,
 ) -> tuple[GoldItem, ...]:
     """About `sizes.perturbations` children of the chosen parents, by type in turn.
 
-    Within each type, children of ML parents come first, each group in an
-    order shuffled by `seed`. The uncited abstract is capped.
+    Only children of `types` are taken. Within each type, children of ML
+    parents come first, each group in an order shuffled by `seed`. The
+    uncited abstract is capped.
     """
     rng = random.Random(seed)
     chosen_ids = {p.item_id for p in parents}
     queues: dict[PerturbationType, list[GoldItem]] = {}
+    # Every type is shuffled in turn, so that the draw of a type does not
+    # depend on which other types are taken.
     for kind in PerturbationType:
         pool = sorted(
             (c for c in perturbed if PerturbationType.of(c) is kind and _parent(c) in chosen_ids),
@@ -147,6 +172,9 @@ def select_perturbations(
         if kind is PerturbationType.UNCITED_ABSTRACT:
             queue = queue[: sizes.max_uncited]
         queues[kind] = queue
+    for kind in PerturbationType:
+        if kind not in types:
+            queues[kind] = []
     picked: list[GoldItem] = []
     while len(picked) < sizes.perturbations and any(queues.values()):
         for kind in PerturbationType:
@@ -163,6 +191,8 @@ class V0Sample:
     seed: int
     dev_share: float
     sizes: SampleSizes
+    types: tuple[PerturbationType, ...] = V0_PERTURBATION_TYPES
+    left_out: Mapping[str, int] | None = None
 
     def report(self) -> dict[str, object]:
         """Counts only, per split: origin, status, domain, confirmation and model."""
@@ -171,7 +201,10 @@ class V0Sample:
             split = item.split.value if item.split is not None else "none"
             counts = by_split.setdefault(
                 split,
-                {key: Counter() for key in ("origin", "status", "domain", "confirmation", "model")},
+                {
+                    key: Counter()
+                    for key in ("origin", "status", "domain", "confirmation", "model", "type")
+                },
             )
             counts["origin"][item.origin.value] += 1
             counts["status"][item.claims[0].status.value] += 1
@@ -188,11 +221,15 @@ class V0Sample:
                 else "imported"
             )
             counts["model"][model] += 1
+            kind = PerturbationType.of(item)
+            counts["type"][kind.value if kind is not None else "imported"] += 1
         ml = sum(1 for i in self.items if i.domain is Domain.ML)
         return {
             "seed": self.seed,
             "dev_share": self.dev_share,
             "sizes": vars(self.sizes),
+            "types": [kind.value for kind in self.types],
+            "left_out_by_type": dict(sorted((self.left_out or {}).items())),
             "items": len(self.items),
             "ml_share": round(ml / len(self.items), 4) if self.items else None,
             "by_split": {
@@ -209,14 +246,28 @@ def sample_v0(
     *,
     seed: int,
     dev_share: float = DEV_SHARE,
+    types: Sequence[PerturbationType] = V0_PERTURBATION_TYPES,
 ) -> V0Sample:
     """Draw the v0 sample and split it by source group, all by `seed`.
+
+    Only perturbations of `types` are taken; the children of chosen parents
+    of any other type are counted as left out.
 
     Raises:
         GoldSetError: A stratum is too small, or the split fails.
     """
     parents = select_imported(imported, sizes, seed=seed)
-    children = select_perturbations(perturbed, parents, sizes, seed=seed)
+    children = select_perturbations(perturbed, parents, sizes, seed=seed, types=types)
+    chosen = {p.item_id for p in parents}
+    left_out = Counter(
+        kind.value
+        for child in perturbed
+        if (kind := PerturbationType.of(child)) is not None
+        and kind not in types
+        and _parent(child) in chosen
+    )
     items = (*parents, *children)
     splits = assign_splits(items, dev_share=dev_share, seed=seed)
-    return V0Sample(with_splits(items, splits), seed, dev_share, sizes)
+    return V0Sample(
+        with_splits(items, splits), seed, dev_share, sizes, tuple(types), dict(left_out)
+    )

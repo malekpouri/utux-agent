@@ -277,6 +277,83 @@ audit does not change labels.
 
 - [x] **Audit** approved: 30 items, 20 from perturbation types without a deterministic check and 10 imported. A Cohen's kappa below 0.6 triggers a review of the mapping.
 
+### The first audit, 2026-11-30
+
+The maintainer scored the 30 rows blind, then adjudicated the
+disagreements; no label was changed. This record holds counts and reasons
+only, never a claim or evidence text.
+
+- **Agreement:** 18 of 30 rows, Cohen's kappa **0.466**, below the floor of
+  0.6. Imported items: 8 of 10. Model-written items: 10 of 20.
+- **The ten disagreements on model-written items**, by type:
+  - **Overgeneralisation, 5 rows, all adjudicated A:** the perturbation did
+    not create the error; the widened claim was still supported by the
+    evidence.
+  - **Causal overreach, 3 rows, all adjudicated A:** the evidence came from
+    controlled experiments or ablations, where causal language is
+    legitimate.
+  - **Hedge removal, 2 rows, adjudicated B, and more:** the evidence showed
+    exceptions, so removing the hedge made the claim overreach. The
+    constructed label `verified` is wrong in that case.
+- **The two disagreements on imported items** are recorded only; the
+  datasets' labels stay.
+- **Post hoc:** on the 17 rows of the types kept below, kappa is 0.82. It
+  was computed after the adjudication, on a subset chosen by its result, so
+  it is reported for the record and is not a measure of v0.
+
+### v0 after the first audit, 2026-11-30 (maintainer)
+
+- [x] **Three types are left out of v0**, with the reasons above:
+  overgeneralisation, causal overreach and hedge removal
+  (`utux.evalkit.sample.EXCLUDED_FROM_V0`). Their corrections are pending
+  for v0.1 (RFC-002, changelog, "Pending for v0.1").
+- [x] **The retained types:** by rule, uncited abstract, number change and
+  metric swap; written by `gemini-3.1-flash-lite`, direction and missing
+  comparator (`V0_PERTURBATION_TYPES`). `gold sample` takes only these.
+- [x] **Resampled** with seed 20261123 and the retained types only, into
+  `~/utux-data/gold/v0-retained/`, outside the repository. The first v0 and
+  its audit files are kept as they were. Counts:
+
+  | | dev | test | all |
+  | --- | --- | --- | --- |
+  | Items | 90 | 210 | 300 |
+  | Imported (public) | 74 | 176 | 250 |
+  | Perturbed | 16 | 34 | 50 |
+  | `verified` | 30 | 80 | 110 |
+  | `partially_supported` | 6 | 4 | 10 |
+  | `contradicted` | 39 | 81 | 120 |
+  | `insufficient_evidence` | 15 | 45 | 60 |
+  | Number change | 6 | 4 | 10 |
+  | Metric swap | 6 | 4 | 10 |
+  | Uncited abstract | 0 | 10 | 10 |
+  | Direction | 1 | 9 | 10 |
+  | Missing comparator | 3 | 7 | 10 |
+  | ML | 50 | 89 | 139 (46.3%) |
+
+  Left out as children of chosen parents: 15 causal overreach, 15
+  overgeneralisation, 2 hedge removal.
+- [x] **`partially_supported` metrics on v0 are not reliable.** v0 holds 10
+  such items, 6 in dev and 4 in test, all of one type, metric swap. Every
+  result on that status is reported with this limitation.
+
+### The second audit, pre-registered 2026-11-30
+
+Fixed before it is run:
+- **Items:** 15, 3 of each retained type (number change, metric swap,
+  uncited abstract, direction, missing comparator), drawn from
+  `v0-retained/v0.jsonl` by seed **20261130**. None of the first audit's 30
+  items can be drawn (`gold audit export --exclude-key`). After the first
+  audit's items are left out, each type has at least 6 items to draw from.
+- **Blind:** the sheet holds the claim and the evidence only, and the
+  maintainer fills it before opening the key.
+- **Floor:** Cohen's kappa **0.6**, the same as the first audit.
+- **Official:** this audit's kappa is the official one for v0. Both
+  audits' kappas are reported with v0: the first, 0.466 on 30 rows, and
+  this one.
+- **Time box (maintainer, 2026-11-30):** whatever this audit's kappa, v0 is
+  frozen after it, as a pilot set with its limitations recorded. There are
+  no further audit rounds for v0. v0 is not frozen before this audit.
+
 ## 9. Sizes and domain balance
 
 **v0: about 300 claims.**
