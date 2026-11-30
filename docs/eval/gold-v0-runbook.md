@@ -205,6 +205,13 @@ uv run utux gold sample \
 A perturbed file with no items is refused, as a failed run writes one; pass
 `--allow-empty` only to sample without it on purpose.
 
+Only the retained types are sampled: uncited abstract, number change, metric
+swap, direction and missing comparator. Overgeneralisation, causal overreach
+and hedge removal are left out after the first audit (strategy, section 8),
+and the report counts them under `left_out_by_type`. The resample after the
+first audit went to `~/utux-data/gold/v0-retained`, with the same inputs and
+seed, leaving the first v0 and its audit as they were.
+
 It writes:
 - `v0.jsonl`;
 - `sources/`, the texts it needs;
@@ -257,6 +264,37 @@ uv run utux gold audit export \
 
    It only reads; no file changes. Pass the release that was audited
    (`v0.jsonl`), not `v0-audited.jsonl`.
+
+## 5b. The second audit, pre-registered
+
+Fixed in the strategy (section 8) before it is run: 15 items, 3 of each
+retained type, by seed 20261130, none of the first audit's items, floor 0.6.
+Its kappa is the official one for v0. Whatever it is, v0 is frozen after it,
+as a pilot set; there are no further rounds.
+
+```bash
+uv run utux gold audit export \
+  --release ~/utux-data/gold/v0-retained/v0.jsonl --seed 20261130 \
+  --exclude-key ~/utux-data/gold/v0/audit/audit-key.json \
+  --types number_change --types metric_swap --types uncited_abstract \
+  --types direction --types missing_comparator --per-type 3 \
+  --out ~/utux-data/gold/v0-retained/audit2
+```
+
+Fill `audit2/audit-sheet.csv` blind, as in step 5, then score it and break
+it down:
+
+```bash
+uv run utux gold audit score \
+  --release ~/utux-data/gold/v0-retained/v0.jsonl \
+  --key ~/utux-data/gold/v0-retained/audit2/audit-key.json \
+  --sheet ~/utux-data/gold/v0-retained/audit2/audit-sheet.csv \
+  --annotator a01 --out ~/utux-data/gold/v0-retained/v0-audited.jsonl
+uv run utux gold audit report \
+  --release ~/utux-data/gold/v0-retained/v0.jsonl \
+  --key ~/utux-data/gold/v0-retained/audit2/audit-key.json \
+  --sheet ~/utux-data/gold/v0-retained/audit2/audit-sheet.csv
+```
 
 ## 6. Then
 
