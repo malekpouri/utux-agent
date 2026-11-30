@@ -99,7 +99,7 @@ def test_the_sample_report_is_counts_only(
     assert set(report) >= {"seed", "dev_share", "items", "by_split"}
     assert set(report["by_split"]) <= {"dev", "test"}
     for counts in report["by_split"].values():
-        assert set(counts) == {"origin", "status", "domain", "confirmation", "model"}
+        assert set(counts) == {"origin", "status", "domain", "confirmation", "model", "type"}
     assert "Drug" not in str(report)
 
 
