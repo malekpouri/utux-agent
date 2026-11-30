@@ -607,10 +607,12 @@ def test_perturb_allows_only_the_two_pinned_models(tmp_path: Path) -> None:
         "--model", "gemini-2.5-flash", "--out", str(tmp_path / "g"),
     )  # fmt: skip
     assert result.exit_code == 2
-    assert "gemini-3.1-flash-lite" in result.output
-    _code, output = _gold("perturb", "--help")
-    assert "gemini-3.8-flash" in output
-    assert "gemini-3.1-flash-lite" in output
+    # The refusal is boxed and wrapped to the terminal's width.
+    assert "gemini-3.1-flash-lite" in re.sub(r"[\s\u2502]+", "", result.output)
+    from utux.cli import gold as gold_cli
+
+    # The help wraps the choices mid-word, so the choices are read directly.
+    assert [m.value for m in gold_cli.GeminiModel] == ["gemini-3.8-flash", "gemini-3.1-flash-lite"]
 
 
 def test_perturb_runs_writer_and_checker_on_the_chosen_model(

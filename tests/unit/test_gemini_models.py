@@ -155,7 +155,7 @@ def test_every_event_records_the_writer_and_checker_model(tmp_path: Path) -> Non
     )
     caller.call(_message(), "perturb-check@1")
     with pytest.raises(CostCapReachedError):
-        caller.call((Message(role=MessageRole.USER, content="x" * 20000),), "perturb-check@1")
+        caller.call((Message(role=MessageRole.USER, content="x" * 100_000),), "perturb-check@1")
     events = list(EventLog(tmp_path / "events.jsonl"))
     assert len(events) == 2
     for event in events:

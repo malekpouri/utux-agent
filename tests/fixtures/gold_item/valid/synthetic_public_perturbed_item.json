@@ -66,6 +66,8 @@
     "error_class": "single_error",
     "confirmation": "deterministic",
     "confirmed_by": null,
-    "source_item": "G1000004"
+    "source_item": "G1000004",
+    "writer_model": null,
+    "checker_model": null
   }
 }
