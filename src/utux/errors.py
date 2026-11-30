@@ -371,3 +371,39 @@ class LiteratureInvalidResponseError(LiteratureSourceError):
 
 class LiteratureCallRefusedError(UtuxError):
     """utux refused a literature call itself, for example under `local_only`."""
+
+
+class ToolProviderError(UtuxError):
+    """A call to a tool provider failed (ADR-0020).
+
+    The message never contains a key. A server's own error message may be
+    quoted in it; events hold only reason codes and hashes.
+    """
+
+
+class ToolNotApprovedError(ToolProviderError):
+    """The server has no valid approval, so it was not started.
+
+    `utux mcp approve` records an approval; a change of the manifest, the
+    pinned version or the executable voids it (ADR-0013).
+    """
+
+
+class ToolUnavailableError(ToolProviderError):
+    """The server cannot be used, and stays unusable for the provider's life.
+
+    It did not start, did not answer in time, broke the protocol or speaks a
+    protocol version the client does not support.
+    """
+
+
+class ToolNotAllowedError(ToolProviderError):
+    """The tool is not one the server's manifest allows; nothing was sent."""
+
+
+class ToolCallError(ToolProviderError):
+    """The server refused the call with a protocol error."""
+
+
+class ToolOutputTooLargeError(ToolCallError):
+    """The tool's result is over the size limit; it is not passed on in part."""
