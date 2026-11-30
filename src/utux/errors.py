@@ -407,3 +407,11 @@ class ToolCallError(ToolProviderError):
 
 class ToolOutputTooLargeError(ToolCallError):
     """The tool's result is over the size limit; it is not passed on in part."""
+
+
+class CitationKeyError(UtuxError):
+    """A text unit cites a key that the bibliography does not have (RFC-001 S1)."""
+
+
+class ClaimExtractionError(UtuxError):
+    """The model's claims failed the checks of RFC-001 S1 twice."""
