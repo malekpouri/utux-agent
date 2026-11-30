@@ -48,7 +48,7 @@ from utux.evalkit.gold import GoldItem, PublicDataset, check_release, read_gold_
 from utux.evalkit.model_perturb import (
     DEFAULT_REQUESTS_PER_MINUTE,
     GEMINI_KEY_VARIABLE,
-    GEMINI_MODEL,
+    GEMINI_LITE_MODEL,
     GEMINI_MODELS,
     CappedCaller,
     build_model_perturbations,
@@ -125,7 +125,9 @@ Pool = Annotated[Path, typer.Argument(help="The pool file.")]
 
 GeminiModel = StrEnum("GeminiModel", {name: name for name in GEMINI_MODELS})  # type: ignore[misc]
 """The models `perturb --method gemini` may use, and nothing else."""
-DEFAULT_MODEL = GeminiModel(GEMINI_MODEL)
+DEFAULT_MODEL = GeminiModel(GEMINI_LITE_MODEL)
+"""Gold v0 is built with it, so a run without --model cannot mix models
+(maintainer, 2026-11-30)."""
 SeedOption = Annotated[int, typer.Option("--seed", help="The seed of the split.")]
 DevShare = Annotated[float, typer.Option("--dev-share", help="The share of items in dev.")]
 
