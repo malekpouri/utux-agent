@@ -18,7 +18,7 @@ import io
 import json
 import random
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +33,9 @@ KAPPA_FLOOR = 0.6
 """Below this kappa the label mapping is reviewed (maintainer, 2026-11-22)."""
 MODEL_WRITTEN = 20
 IMPORTED = 10
+SECOND_AUDIT_PER_TYPE = 3
+"""Items of each retained type in the second, pre-registered audit
+(maintainer, 2026-11-30; gold v0 strategy, section 8)."""
 
 
 def _confirmation(item: GoldItem) -> Confirmation | None:
@@ -46,16 +49,40 @@ def export_audit(
     seed: int,
     model_written: int = MODEL_WRITTEN,
     imported: int = IMPORTED,
+    types: Sequence[PerturbationType] | None = None,
+    per_type: int = SECOND_AUDIT_PER_TYPE,
+    exclude: Collection[str] = (),
 ) -> tuple[str, dict[str, str]]:
     """The blind sheet, as CSV, and the key from row to item id.
 
+    Without `types`, it draws `model_written` items of `confirmation:
+    model_check` and `imported` imported items, as the first audit did.
+    With `types`, it draws `per_type` items of each of these perturbation
+    types and nothing else, as the second, pre-registered audit does. Items
+    whose ids are in `exclude`, those of an earlier audit, are never drawn.
+
     Raises:
-        GoldSetError: There are too few items of either kind.
+        GoldSetError: There are too few items of a kind or a type.
     """
+    left = [i for i in items if i.item_id not in set(exclude)]
+    rng = random.Random(seed)
+    if types is not None:
+        picked: list[GoldItem] = []
+        for kind in types:
+            pool = sorted(
+                (i for i in left if PerturbationType.of(i) is kind), key=lambda i: i.item_id
+            )
+            if len(pool) < per_type:
+                raise GoldSetError(
+                    f"only {len(pool)} {kind.value} items can be drawn; the audit needs {per_type}"
+                )
+            picked += rng.sample(pool, per_type)
+        rng.shuffle(picked)
+        return _sheet(picked, texts)
     checked = sorted(
-        (i for i in items if _confirmation(i) is Confirmation.MODEL_CHECK), key=lambda i: i.item_id
+        (i for i in left if _confirmation(i) is Confirmation.MODEL_CHECK), key=lambda i: i.item_id
     )
-    public = sorted((i for i in items if i.origin is Origin.PUBLIC), key=lambda i: i.item_id)
+    public = sorted((i for i in left if i.origin is Origin.PUBLIC), key=lambda i: i.item_id)
     if len(checked) < model_written:
         raise GoldSetError(
             f"only {len(checked)} items have confirmation model_check; the audit needs "
@@ -63,9 +90,12 @@ def export_audit(
         )
     if len(public) < imported:
         raise GoldSetError(f"only {len(public)} imported items; the audit needs {imported}")
-    rng = random.Random(seed)
     picked = rng.sample(checked, model_written) + rng.sample(public, imported)
     rng.shuffle(picked)
+    return _sheet(picked, texts)
+
+
+def _sheet(picked: Sequence[GoldItem], texts: Mapping[str, str]) -> tuple[str, dict[str, str]]:
     out = io.StringIO()
     writer = csv.DictWriter(out, fieldnames=list(AUDIT_COLUMNS), lineterminator="\n")
     writer.writeheader()
