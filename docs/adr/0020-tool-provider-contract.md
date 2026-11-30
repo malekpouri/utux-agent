@@ -1,6 +1,6 @@
 # ADR-0020: The ToolProvider contract
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-30
 
 ## Context
@@ -108,6 +108,11 @@ The MCP client of ADR-0013 implements it as follows:
   maintainer.
 - A change of this contract is a change of a public interface and needs a
   new decision.
+
+### Acceptance, 2026-11-30
+
+Accepted by the maintainer on 2026-11-30, as proposed. Routing PubMed ids
+in the citation existence check to the PubMed source is agreed for M2-14.
 
 ## Sources
 
