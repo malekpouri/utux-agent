@@ -765,3 +765,42 @@ def test_audit_export_refuses_an_unknown_type(tmp_path: Path) -> None:
         "--types", "overreach",
     )  # fmt: skip
     assert result.exit_code == 2
+
+
+def _audit_release(tmp_path: Path) -> Path:
+    """A synthetic sample with rule perturbations, enough for a typed audit draw."""
+    imported = _imported(tmp_path)
+    sizes = ["--scifact-per-status", "1", "--sciclaimeval-per-status", "1", "--perturbations", "20"]
+    code, output = _gold("sample", *imported, *sizes, "--seed", "1", "--out", str(tmp_path / "s"))
+    assert code == 0, output
+    code, output = _gold(
+        "perturb", *imported, "--parents", str(tmp_path / "s" / "parents.jsonl"),
+        "--method", "rules", "--seed", "7", "--out", str(tmp_path / "p"),
+    )  # fmt: skip
+    assert code == 0, output
+    code, output = _gold(
+        "sample", *imported, *sizes, "--perturbed", str(tmp_path / "p" / "perturbed-rules.jsonl"),
+        "--seed", "1", "--out", str(tmp_path / "v0"),
+    )  # fmt: skip
+    assert code == 0, output
+    return tmp_path / "v0" / "v0.jsonl"
+
+
+@pytest.mark.parametrize("existing", ["audit-sheet.csv", "audit-key.json"])
+def test_audit_export_refuses_to_overwrite_a_sheet_or_key(tmp_path: Path, existing: str) -> None:
+    # The maintainer once re-exported and refilled a sheet by accident (2026-11-30).
+    release = _audit_release(tmp_path)
+    out = tmp_path / "audit"
+    out.mkdir()
+    (out / existing).write_text("a filled synthetic file\n", encoding="utf-8")
+    arguments = [
+        "audit", "export", "--release", str(release), "--seed", "3", "--out", str(out),
+        "--types", "number_change", "--per-type", "1",
+    ]  # fmt: skip
+    result = _gold_result(*arguments)
+    _assert_one_line_error(result, existing, "--force")
+    assert (out / existing).read_text(encoding="utf-8") == "a filled synthetic file\n"
+    assert sorted(p.name for p in out.iterdir()) == [existing]
+    result = _gold_result(*arguments, "--force")
+    assert result.exit_code == 0, result.output
+    assert (out / existing).read_text(encoding="utf-8") != "a filled synthetic file\n"
