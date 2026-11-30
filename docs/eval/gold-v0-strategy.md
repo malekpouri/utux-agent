@@ -227,6 +227,11 @@ Gemini never:
   there, so they are not used.
 - The page shows no "last updated" date. It was read on 2026-11-22, after
   `ai.google.dev/gemini-api/docs/models` redirected to it.
+- **Fallback, 2026-11-30 (maintainer):** `gemini-3.1-flash-lite`, chosen with
+  `--model`, while `gemini-3.8-flash` returns 503; `gemini-2.5-flash` is
+  closed to new users. One model writes and checks in a run, and each item
+  names it (ADR-0019, amended). Whether the models page marks it "Stable"
+  was not checked for this change.
 
 **API tier.** The paid tier of the Gemini API only (Paid Services).
 - Under ["How Google Uses Your Data" for Paid Services](https://aistudio.google.com/docs/terms#data-use-paid),

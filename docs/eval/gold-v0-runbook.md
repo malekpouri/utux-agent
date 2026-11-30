@@ -80,10 +80,16 @@ call that only flags disagreement.
   `--max-cost-usd`; a call whose reservation would pass the cap is refused
   and the run stops (ADR-0019).
 
-1. **Check the price table.** Compare the table in
-   `utux.evalkit.model_perturb` (`PRICES`, read on 2026-11-23) with the
-   [pricing page](https://aistudio.google.com/docs/pricing). The cap uses the
-   higher price whatever the table says (ADR-0019).
+1. **Check the price table.** Compare the tables in
+   `utux.evalkit.model_perturb` (`PRICE_TABLES` and `CAP_PRICES`, read on
+   2026-11-30) with the [pricing page](https://aistudio.google.com/docs/pricing),
+   for the model you run. The cap uses each model's higher price whatever the
+   day (ADR-0019).
+
+   **The model.** `--model` takes `gemini-3.8-flash` (the default) or
+   `gemini-3.1-flash-lite`, the fallback while `gemini-3.8-flash` answers
+   503. One model writes and checks in a run; every event and every item
+   names it, and `gold sample` counts items per model.
 2. **Use a paid-tier key.** The key must belong to a project with billing
    enabled (Paid Services), and is read only from the environment:
 
