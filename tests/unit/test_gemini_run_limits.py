@@ -26,6 +26,7 @@ from utux.evalkit.model_perturb import (
     DEFAULT_REQUESTS_PER_MINUTE,
     MAX_CONSECUTIVE_FAILURES,
     MAX_RETRIES,
+    RATE_LIMITS_SOURCE,
     CappedCaller,
     build_model_perturbations,
     gemini_provider,
@@ -307,7 +308,13 @@ def test_calls_are_paced_by_requests_per_minute(tmp_path: Path) -> None:
 
 
 def test_the_default_pace_is_the_documented_one() -> None:
-    assert DEFAULT_REQUESTS_PER_MINUTE == 10.0
+    # The rate limits page (read 2026-11-30) gives no figure for
+    # gemini-3.8-flash; the lowest paid-tier figure it gives is Tier 1's 8
+    # requests per minute, the default.
+    assert (DEFAULT_REQUESTS_PER_MINUTE, RATE_LIMITS_SOURCE) == (
+        8.0,
+        "https://aistudio.google.com/docs/rate-limits",
+    )
 
 
 def test_the_pace_must_be_positive(tmp_path: Path) -> None:
