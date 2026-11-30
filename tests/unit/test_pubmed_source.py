@@ -9,9 +9,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from utux.interfaces.tool_provider import JsonValue, ToolResult
-from utux.sources.pubmed import PubMedSource
-from utux.tools.scripted import ScriptedToolProvider
 
 from utux.errors import (
     LiteratureInvalidResponseError,
@@ -20,8 +17,11 @@ from utux.errors import (
     ToolNotApprovedError,
     ToolOutputTooLargeError,
 )
+from utux.interfaces.tool_provider import JsonValue, ToolResult
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.source_record import SourceVersion
+from utux.sources.pubmed import PubMedSource
+from utux.tools.scripted import ScriptedToolProvider
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "literature" / "pubmed_biomcp"
 

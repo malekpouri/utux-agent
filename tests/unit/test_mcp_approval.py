@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 from mcp_fakes import new_project, write_manifest
-from utux.tools.approval import approval_problem, record_approval, resolve_binding
 
 from utux.errors import ContractValidationError
 from utux.events.log import EventLog
 from utux.schemas.event import Event, EventType
+from utux.tools.approval import approval_problem, record_approval, resolve_binding
 from utux.workspace.layout import EVENT_LOG_FILE
 
 

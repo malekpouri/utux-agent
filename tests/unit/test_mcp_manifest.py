@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 from mcp_fakes import write_manifest
-from utux.tools.approval import resolve_binding
-from utux.tools.manifest import ServerManifest, load_manifest, pack_servers
 
 from utux.errors import ContractValidationError, ToolUnavailableError
 from utux.schemas.project_config import ProjectConfig
+from utux.tools.approval import resolve_binding
+from utux.tools.manifest import ServerManifest, load_manifest, pack_servers
 from utux.workspace.hashing import hash_file
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "manifest"
@@ -34,7 +34,7 @@ def test_valid_manifests_round_trip(path: Path) -> None:
         ("synthetic_duplicate_tool", "duplicate_tool"),
         ("synthetic_credential_not_a_variable", "string_pattern_mismatch"),
         ("synthetic_unknown_access", "enum"),
-        ("synthetic_unknown_key", "extra_forbidden"),
+        ("synthetic_unknown_key", "unknown_key"),
     ],
 )
 def test_invalid_manifests_are_refused_for_their_reason(name: str, code: str) -> None:

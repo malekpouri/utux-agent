@@ -8,12 +8,12 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from literature_source_suite import Failure, LiteratureSourceConformance
-from utux.interfaces.tool_provider import JsonValue, ToolResult
-from utux.sources.pubmed import PubMedSource
-from utux.tools.scripted import ScriptedToolProvider
 
 from utux.errors import ToolUnavailableError
 from utux.interfaces.literature_source import LiteratureSource
+from utux.interfaces.tool_provider import JsonValue, ToolResult
+from utux.sources.pubmed import PubMedSource
+from utux.tools.scripted import ScriptedToolProvider
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "literature" / "pubmed_biomcp"
 KNOWN = "pmid:9990000001"

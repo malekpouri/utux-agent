@@ -9,11 +9,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from utux.schemas.project_config import DataPolicy
 from utux.tools.approval import ServerBinding, record_approval, resolve_binding
 from utux.tools.manifest import load_manifest
 from utux.tools.mcp import McpToolProvider
-
-from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
 
 SERVER = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "scripted_server.py"

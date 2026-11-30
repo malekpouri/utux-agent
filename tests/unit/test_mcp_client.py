@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 from mcp_fakes import approve, new_project, provider, write_manifest
-from utux.tools.mcp import PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 
 from utux.errors import (
     ToolCallError,
@@ -22,6 +21,7 @@ from utux.errors import (
 )
 from utux.events.log import EventLog
 from utux.schemas.event import EventStatus, EventType
+from utux.tools.mcp import PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 from utux.workspace.layout import EVENT_LOG_FILE
 
 

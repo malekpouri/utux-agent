@@ -4,11 +4,15 @@ It runs against the scripted MCP server of `tests/fixtures/mcp/`, started as
 a child process; no network.
 """
 
+import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
+
 from mcp_fakes import approve, new_project, provider, write_manifest
 from tool_provider_suite import ToolProviderConformance
+
 from utux.interfaces.tool_provider import ToolProvider
 
 

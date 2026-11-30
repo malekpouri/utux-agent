@@ -10,9 +10,9 @@ from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from utux.interfaces.tool_provider import ToolProvider, ToolResult, ToolSpec
 
 from utux.errors import ToolNotAllowedError, ToolUnavailableError
+from utux.interfaces.tool_provider import ToolProvider, ToolResult, ToolSpec
 
 
 class ToolProviderConformance(ABC):
