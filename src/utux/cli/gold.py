@@ -4,11 +4,12 @@ They read and write the files of `docs/annotation-tooling.md`. They hold no
 logic of their own and never write, suggest or change a label.
 """
 
+import functools
 import json
 import os
 import random
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -94,6 +95,25 @@ def _fail(error: UtuxError) -> typer.Exit:
     return typer.Exit(code=1)
 
 
+def _command(app: typer.Typer, name: str) -> Callable[[Callable[..., None]], Callable[..., None]]:
+    """Register a command whose unreadable or missing files end in one line, not a traceback."""
+
+    def register(function: Callable[..., None]) -> Callable[..., None]:
+        @functools.wraps(function)
+        def run(*args: object, **kwargs: object) -> None:
+            try:
+                function(*args, **kwargs)
+            except OSError as error:
+                where = f"{error.filename}: " if error.filename else ""
+                typer.echo(f"error: {where}{error.strerror or error}", err=True)
+                raise typer.Exit(code=1) from error
+
+        app.command(name)(run)
+        return function
+
+    return register
+
+
 def _count(number: int, word: str) -> str:
     return f"{number} {word}{'' if number == 1 else 's'}"
 
@@ -103,7 +123,7 @@ SeedOption = Annotated[int, typer.Option("--seed", help="The seed of the split."
 DevShare = Annotated[float, typer.Option("--dev-share", help="The share of items in dev.")]
 
 
-@gold_app.command("pool-check")
+@_command(gold_app, "pool-check")
 def pool_check(pool: Pool) -> None:
     """Check a pool file and count its items, sources and passages."""
     try:
@@ -118,7 +138,7 @@ def pool_check(pool: Pool) -> None:
     )
 
 
-@gold_app.command("batch")
+@_command(gold_app, "batch")
 def batch(
     pool: Pool,
     phase: Annotated[Phase, typer.Option("--phase", help="claim_extraction or labelling.")],
@@ -151,7 +171,7 @@ def batch(
     typer.echo(f"Wrote {page}")
 
 
-@gold_app.command("import")
+@_command(gold_app, "import")
 def import_work(
     batch_file: Annotated[Path, typer.Argument(help="The annotator's batch.")],
     work_file: Annotated[Path, typer.Argument(help="The work file the page exported.")],
@@ -201,7 +221,7 @@ def _references(path: Path | None) -> ReferenceClaims:
     )
 
 
-@gold_app.command("merge")
+@_command(gold_app, "merge")
 def merge(
     pool: Pool,
     batch_a: BatchA,
@@ -282,7 +302,7 @@ def _report_lines(report: AgreementReport) -> list[str]:
     return lines
 
 
-@gold_app.command("agreement")
+@_command(gold_app, "agreement")
 def agreement(
     pool: Pool,
     batch_a: BatchA,
@@ -317,7 +337,7 @@ def agreement(
 Items = Annotated[Path, typer.Argument(help="The merged items, one gold item per line.")]
 
 
-@gold_app.command("split-report")
+@_command(gold_app, "split-report")
 def report(
     items: Items,
     seed: SeedOption,
@@ -339,7 +359,7 @@ def report(
         typer.echo(line)
 
 
-@gold_app.command("freeze")
+@_command(gold_app, "freeze")
 def freeze(
     items: Items,
     seed: SeedOption,
@@ -374,7 +394,7 @@ def freeze(
     )
 
 
-@gold_app.command("import-public")
+@_command(gold_app, "import-public")
 def import_public_dataset(
     dataset: Annotated[PublicDataset, typer.Argument(help="scifact or sciclaimeval.")],
     directory: Annotated[
@@ -418,7 +438,7 @@ def _parent_ids(parents: Path | None) -> list[str] | None:
     return None if parents is None else [item.item_id for item in read_gold_release(parents)]
 
 
-@gold_app.command("perturb")
+@_command(gold_app, "perturb")
 def perturb(
     imported: Imported,
     method: Annotated[str, typer.Option("--method", help="rules, or gemini (ADR-0019).")],
@@ -496,7 +516,7 @@ def perturb(
         typer.echo(f"note: {run.stop_message}", err=True)
 
 
-@gold_app.command("sample")
+@_command(gold_app, "sample")
 def sample(
     imported: Imported,
     seed: Annotated[int, typer.Option("--seed", help="The seed of the sample; record it.")],
@@ -567,7 +587,7 @@ def _release_texts(release: Path) -> dict[str, str]:
     }
 
 
-@audit_app.command("export")
+@_command(audit_app, "export")
 def audit_export(
     release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
     seed: Annotated[int, typer.Option("--seed", help="The seed of the audit; record it.")],
@@ -586,7 +606,7 @@ def audit_export(
     typer.echo(f"Wrote the key to {out / 'audit-key.json'}; do not open it before scoring.")
 
 
-@audit_app.command("score")
+@_command(audit_app, "score")
 def audit_score(
     release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
     key: Annotated[Path, typer.Option("--key", help="audit-key.json.")],
@@ -613,7 +633,7 @@ def _openalex_search(log: EventLog) -> LoggedLiteratureSource:
     return LoggedLiteratureSource(log, OpenAlexSource(), policy=DataPolicy.EXTERNAL_ALLOWED)
 
 
-@gold_app.command("existence-items")
+@_command(gold_app, "existence-items")
 def existence_items(
     scifact: Annotated[Path, typer.Option("--scifact", help="The downloaded SciFact release.")],
     release: Annotated[
