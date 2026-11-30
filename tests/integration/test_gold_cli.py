@@ -719,3 +719,49 @@ def test_audit_report_reports_a_missing_sheet_in_one_line(tmp_path: Path) -> Non
         "--sheet", str(tmp_path / "missing.csv"),
     )  # fmt: skip
     _assert_one_line_error(result, "missing.csv")
+
+
+def test_audit_export_takes_types_and_leaves_out_the_first_audits_items(tmp_path: Path) -> None:
+    imported = _imported(tmp_path)
+    sizes = ["--scifact-per-status", "1", "--sciclaimeval-per-status", "1", "--perturbations", "20"]
+    code, output = _gold("sample", *imported, *sizes, "--seed", "1", "--out", str(tmp_path / "s"))
+    assert code == 0, output
+    parents = tmp_path / "s" / "parents.jsonl"
+    code, output = _gold(
+        "perturb", *imported, "--parents", str(parents), "--method", "rules", "--seed", "7",
+        "--out", str(tmp_path / "p"),
+    )  # fmt: skip
+    assert code == 0, output
+    code, output = _gold(
+        "sample", *imported, *sizes, "--perturbed", str(tmp_path / "p" / "perturbed-rules.jsonl"),
+        "--seed", "1", "--out", str(tmp_path / "v0"),
+    )  # fmt: skip
+    assert code == 0, output
+    release = tmp_path / "v0" / "v0.jsonl"
+    number = sorted(i.item_id for i in read_gold_release(release) if i.item_id.startswith("G32"))
+    # Seed 1 draws both parents with a number change; the first audit had one.
+    assert len(number) == 2
+    first = _write(tmp_path / "first-key.json", {"r01": number[0]})
+    result = _gold_result(
+        "audit", "export", "--release", str(release), "--seed", "3", "--out", str(tmp_path / "a2"),
+        "--exclude-key", str(first), "--types", "number_change", "--per-type", "1",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    key = json.loads((tmp_path / "a2" / "audit-key.json").read_text(encoding="utf-8"))
+    assert list(key.values()) == [number[1]]
+    # Asking for more than is left is refused in one line.
+    result = _gold_result(
+        "audit", "export", "--release", str(release), "--seed", "3", "--out", str(tmp_path / "a3"),
+        "--exclude-key", str(first), "--types", "number_change", "--per-type", "2",
+    )  # fmt: skip
+    _assert_one_line_error(result, "number_change")
+
+
+def test_audit_export_refuses_an_unknown_type(tmp_path: Path) -> None:
+    release = tmp_path / "v0.jsonl"
+    release.write_text("", encoding="utf-8")
+    result = _gold_result(
+        "audit", "export", "--release", str(release), "--seed", "3", "--out", str(tmp_path / "a"),
+        "--types", "overreach",
+    )  # fmt: skip
+    assert result.exit_code == 2
