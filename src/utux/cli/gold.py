@@ -10,6 +10,7 @@ import os
 import random
 from collections import Counter
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -47,6 +48,8 @@ from utux.evalkit.gold import GoldItem, PublicDataset, check_release, read_gold_
 from utux.evalkit.model_perturb import (
     DEFAULT_REQUESTS_PER_MINUTE,
     GEMINI_KEY_VARIABLE,
+    GEMINI_MODEL,
+    GEMINI_MODELS,
     CappedCaller,
     build_model_perturbations,
     gemini_provider,
@@ -119,6 +122,10 @@ def _count(number: int, word: str) -> str:
 
 
 Pool = Annotated[Path, typer.Argument(help="The pool file.")]
+
+GeminiModel = StrEnum("GeminiModel", {name: name for name in GEMINI_MODELS})  # type: ignore[misc]
+"""The models `perturb --method gemini` may use, and nothing else."""
+DEFAULT_MODEL = GeminiModel(GEMINI_MODEL)
 SeedOption = Annotated[int, typer.Option("--seed", help="The seed of the split.")]
 DevShare = Annotated[float, typer.Option("--dev-share", help="The share of items in dev.")]
 
@@ -468,6 +475,10 @@ def perturb(
             "paid-tier limit. Read your project's limit in AI Studio.",
         ),
     ] = DEFAULT_REQUESTS_PER_MINUTE,
+    model: Annotated[
+        GeminiModel,
+        typer.Option("--model", help="gemini: the model that writes and checks (ADR-0019)."),
+    ] = DEFAULT_MODEL,
 ) -> None:
     """Build perturbations whose labels follow from their construction."""
     if method not in ("rules", "gemini"):
@@ -492,8 +503,9 @@ def perturb(
             out.mkdir(parents=True, exist_ok=True)
             caller = CappedCaller(
                 EventLog(out / "events.jsonl"),
-                gemini_provider(),
+                gemini_provider(model=model.value),
                 max_cost_usd=max_cost_usd or 0.0,
+                model=model.value,
                 requests_per_minute=requests_per_minute,
             )
             run = build_model_perturbations(

@@ -165,12 +165,13 @@ class V0Sample:
     sizes: SampleSizes
 
     def report(self) -> dict[str, object]:
-        """Counts only, per split: origin, status, domain and confirmation."""
+        """Counts only, per split: origin, status, domain, confirmation and model."""
         by_split: dict[str, dict[str, Counter[str]]] = {}
         for item in self.items:
             split = item.split.value if item.split is not None else "none"
             counts = by_split.setdefault(
-                split, {key: Counter() for key in ("origin", "status", "domain", "confirmation")}
+                split,
+                {key: Counter() for key in ("origin", "status", "domain", "confirmation", "model")},
             )
             counts["origin"][item.origin.value] += 1
             counts["status"][item.claims[0].status.value] += 1
@@ -180,6 +181,13 @@ class V0Sample:
                 hidden.confirmation.value if isinstance(hidden, PerturbationRecord) else "imported"
             )
             counts["confirmation"][confirmation] += 1
+            # The model that wrote and checked an item; `rules` for a rule-made one.
+            model = (
+                (hidden.writer_model or "rules")
+                if isinstance(hidden, PerturbationRecord)
+                else "imported"
+            )
+            counts["model"][model] += 1
         ml = sum(1 for i in self.items if i.domain is Domain.ML)
         return {
             "seed": self.seed,
