@@ -123,10 +123,8 @@ class AuditResult:
         }
 
 
-def score_audit(
-    items: Sequence[GoldItem], key: Mapping[str, str], sheet: str, *, annotator: str
-) -> AuditResult:
-    """Score the filled sheet against the constructed labels.
+def _answers(sheet: str, key: Mapping[str, str]) -> dict[str, str]:
+    """The maintainer's status for each row of the filled sheet.
 
     Raises:
         GoldSetError: The sheet does not match the key, or a status is
@@ -146,6 +144,20 @@ def score_audit(
         answers[str(row.get("row"))] = answer
     if set(answers) != set(key):
         raise GoldSetError("the sheet's rows do not match the key")
+    return answers
+
+
+def score_audit(
+    items: Sequence[GoldItem], key: Mapping[str, str], sheet: str, *, annotator: str
+) -> AuditResult:
+    """Score the filled sheet against the constructed labels.
+
+    Raises:
+        GoldSetError: The sheet does not match the key, or a status is
+            missing or not one of the four statuses.
+    """
+    answers = _answers(sheet, key)
+    statuses = {status.value for status in GoldStatus}
     by_id = {item.item_id: item for item in items}
     pairs = [(answers[row], by_id[item_id].claims[0].status.value) for row, item_id in key.items()]
     kappa = cohens_kappa(pairs, sorted(statuses))
