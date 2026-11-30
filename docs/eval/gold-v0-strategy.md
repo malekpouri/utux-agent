@@ -230,8 +230,19 @@ Gemini never:
 - **Fallback, 2026-11-30 (maintainer):** `gemini-3.1-flash-lite`, chosen with
   `--model`, while `gemini-3.8-flash` returns 503; `gemini-2.5-flash` is
   closed to new users. One model writes and checks in a run, and each item
-  names it (ADR-0019, amended). Whether the models page marks it "Stable"
-  was not checked for this change.
+  names it (ADR-0019, amended).
+- **The model of gold v0, decided 2026-11-30 (maintainer):**
+  `gemini-3.1-flash-lite` writes and checks every model-written item of v0.
+  The maintainer's trial with it worked, and `gemini-3.8-flash` stays
+  unavailable. The runs pass `--model gemini-3.1-flash-lite`, and each item's
+  hidden record names it (`writer_model`, `checker_model`).
+  - **Stable.** Read on 2026-11-30: the [models page](https://aistudio.google.com/docs/models)
+    gives "Gemini 3.1 Flash-Lite" the badge "Stable", and the
+    [model's page](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite)
+    gives "Versions: Stable: `gemini-3.1-flash-lite`", "Latest update: May
+    2026", with no deprecation or shutdown date. The page says a stable
+    model "usually don't change". The separate
+    `gemini-3.1-flash-lite-preview` is listed as shut down; it is not used.
 
 **API tier.** The paid tier of the Gemini API only (Paid Services).
 - Under ["How Google Uses Your Data" for Paid Services](https://aistudio.google.com/docs/terms#data-use-paid),
