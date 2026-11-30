@@ -86,8 +86,10 @@ At the maintainer's decision, after `gemini-3.8-flash` returned 503 "high
 demand" for a day while `gemini-3.1-flash-lite` answered, and
 `gemini-2.5-flash` was closed to new users (404), both checked by the
 maintainer:
-- `utux gold perturb --model` allows only `gemini-3.8-flash`, the default,
-  and `gemini-3.1-flash-lite`. Any other model is refused.
+- `utux gold perturb --model` allows only `gemini-3.8-flash` and
+  `gemini-3.1-flash-lite`. Any other model is refused. The default is
+  `gemini-3.1-flash-lite` since 2026-11-30, as gold v0 is built with it, so
+  a run without `--model` cannot mix models (maintainer).
 - The writer and the checker of one run use the same model. Every
   `model_call` event records it as `writer_model` and `checker_model`, and
   every model-checked item records both in its hidden record.
