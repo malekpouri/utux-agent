@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "name": "synthetic",
+  "command": "synthetic-server",
+  "args": [
+    "serve"
+  ],
+  "version": "1.0.0",
+  "tools": [],
+  "paths": [
+    {
+      "path": "~/.cache/synthetic",
+      "access": "write"
+    }
+  ],
+  "hosts": [
+    "api.example.org"
+  ],
+  "credentials": [
+    "SYNTHETIC_API_KEY"
+  ],
+  "notes": "A synthetic server."
+}

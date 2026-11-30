@@ -1,0 +1,25 @@
+{
+  "results": [
+    {
+      "pmid": "9990000001",
+      "title": "A synthetic method comparison in cultured cells.",
+      "journal": "Synthetic Journal of Methods",
+      "date": "2021-03-04",
+      "authors": ["Jane Doe", "Ann Roe"]
+    },
+    {
+      "pmid": "9990000002",
+      "title": "Another synthetic study of a method.",
+      "journal": "Synthetic Reports",
+      "date": "2019",
+      "authors": ["Li Wu"]
+    },
+    {
+      "pmid": "9990000003",
+      "title": "A third synthetic comparison.",
+      "journal": null,
+      "date": null,
+      "authors": []
+    }
+  ]
+}
