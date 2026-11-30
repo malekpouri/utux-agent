@@ -10,6 +10,11 @@ import json
 from collections.abc import Sequence
 
 import pytest
+
+from utux.errors import CitationKeyError, ClaimExtractionError
+from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
+from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
+from utux.schemas.claim_ledger import ClaimKind, ClaimStatus, Reason
 from utux.verification.claims import (
     CLAIM_PROMPT,
     TextUnit,
@@ -17,11 +22,6 @@ from utux.verification.claims import (
     extract_claims,
     load_claim_prompt,
 )
-
-from utux.errors import CitationKeyError, ClaimExtractionError
-from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
-from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
-from utux.schemas.claim_ledger import ClaimKind, ClaimStatus, Reason
 
 MODEL = "synthetic/claims"
 BIBLIOGRAPHY = {"doe2020", "roe2021", "wu2019"}

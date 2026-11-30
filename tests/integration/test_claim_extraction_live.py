@@ -11,11 +11,11 @@ deterministic checks of RFC-001 S1, not the quality of its claims.
 import os
 
 import pytest
-from utux.verification.claims import TextUnit, extract_claims
 
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.providers.openai_compatible import openrouter
 from utux.schemas.claim_ledger import ClaimKind
+from utux.verification.claims import TextUnit, extract_claims
 
 pytestmark = pytest.mark.live
 
