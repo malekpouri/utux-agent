@@ -38,7 +38,7 @@ from utux.evalkit.annotation import (
     with_splits,
     write_annotation_page,
 )
-from utux.evalkit.audit import export_audit, read_audit_key, score_audit
+from utux.evalkit.audit import audit_breakdown, export_audit, read_audit_key, score_audit
 from utux.evalkit.existence_items import (
     build_existence_items,
     find_real_references,
@@ -640,6 +640,27 @@ def audit_score(
     typer.echo(json.dumps(result.report(), indent=2, sort_keys=True))
     if result.below_floor:
         typer.echo("Kappa is below 0.6, or cannot be computed: review the label mapping.")
+
+
+@_command(audit_app, "report")
+def audit_report(
+    release: Annotated[Path, typer.Option("--release", help="v0.jsonl written by sample.")],
+    key: Annotated[Path, typer.Option("--key", help="audit-key.json.")],
+    sheet: Annotated[Path, typer.Option("--sheet", help="The filled audit-sheet.csv.")],
+) -> None:
+    """Break the scored audit down by row, type and origin, with a confusion matrix.
+
+    Prints statuses, origins and types only, never a claim or evidence text,
+    and changes no file.
+    """
+    try:
+        report = audit_breakdown(
+            read_gold_release(release), read_audit_key(key), read_contract_text(sheet)
+        )
+    except UtuxError as error:
+        raise _fail(error) from error
+    for line in report.lines():
+        typer.echo(line)
 
 
 def _openalex_search(log: EventLog) -> LoggedLiteratureSource:
