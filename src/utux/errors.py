@@ -419,3 +419,7 @@ class ClaimExtractionError(UtuxError):
 
 class EvidenceLocalisationError(UtuxError):
     """The model's choice of evidence was not a valid answer twice (RFC-001 S2)."""
+
+
+class SemanticAgreementError(UtuxError):
+    """The model's labels failed the checks of RFC-001 S3 twice."""
