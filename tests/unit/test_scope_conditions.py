@@ -1,0 +1,451 @@
+"""M2-11: S4, scope and conditions (RFC-001 S4), on scripted answers.
+
+A model fills the slot template for the claim and for each passage labelled
+`entails` or `partial`; a deterministic comparator raises the seven flags
+with their severities. Numbers are compared by code, including relative
+against absolute change. All texts are synthetic; no test calls a real model.
+"""
+
+import json
+from collections.abc import Sequence
+
+import pytest
+
+from utux.errors import ScopeAssessmentError
+from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
+from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
+from utux.schemas.claim_ledger import AgreementLabel, ScopeFlag, Severity
+from utux.verification.scope import (
+    SCOPE_PROMPT,
+    Number,
+    Slots,
+    assess_scope,
+    compare_slots,
+    load_scope_prompt,
+    numbers_match,
+)
+from utux.verification.semantic import PairLabel
+
+MODEL = "synthetic/scope"
+
+
+def _slots(**change: object) -> Slots:
+    base: dict[str, object] = {
+        "population": ["dataset x"],
+        "method": "method a",
+        "comparator": "method b",
+        "outcome": ["accuracy"],
+        "direction": "increase",
+        "magnitude": [],
+        "conditions": [],
+        "certainty": "established",
+        "study_type": "experimental",
+        "causal": False,
+    }
+    return Slots.model_validate({**base, **change})
+
+
+def _flags(claim: Slots, evidence: Slots, **relations: str) -> set[ScopeFlag]:
+    return {entry.flag for entry in compare_slots(claim, evidence, relations)}
+
+
+# The comparator, flag by flag ----------------------------------------------------------------
+
+
+def test_identical_slots_raise_no_flag() -> None:
+    assert compare_slots(_slots(), _slots()) == ()
+
+
+def test_direction_mismatch_only_for_opposite_directions() -> None:
+    assert _flags(_slots(direction="increase"), _slots(direction="decrease")) == {
+        ScopeFlag.DIRECTION_MISMATCH
+    }
+    assert _flags(_slots(direction="increase"), _slots(direction="none")) == set()
+    assert _flags(_slots(direction="no_difference"), _slots(direction="increase")) == set()
+
+
+def test_causal_overreach_only_on_observational_evidence() -> None:
+    # RFC-002, Pending for v0.1: controlled experiments support causal language.
+    assert _flags(_slots(causal=True), _slots(study_type="observational")) == {
+        ScopeFlag.CAUSAL_OVERREACH
+    }
+    assert _flags(_slots(causal=True), _slots(study_type="experimental")) == set()
+    assert _flags(_slots(causal=False), _slots(study_type="observational")) == set()
+
+
+def test_overgeneralisation_only_when_the_model_relates_the_claim_as_broader() -> None:
+    evidence = _slots(population=["dataset x", "mice"], conditions=["at low dose"])
+    claim = _slots(population=["dataset x"], conditions=[])
+    relations = {"population": "claim_broader", "conditions": "claim_broader"}
+    (entry,) = compare_slots(claim, evidence, relations)
+    assert (entry.flag, entry.severity) == (ScopeFlag.OVERGENERALISATION, Severity.MAJOR)
+    assert entry.claim_slot == "dataset x"
+    assert entry.evidence_slot == "dataset x; mice; at low dose"
+    # With the condition kept, only the model's population relation decides.
+    kept = _slots(population=["dataset x"], conditions=["at low dose"])
+    for relation in ("claim_narrower", "different", "same"):
+        assert _flags(kept, evidence, population=relation) == set()
+    # Phrases equal without case or extra spaces need no relation.
+    assert _flags(_slots(population=["Dataset  X"]), _slots()) == set()
+
+
+def test_a_reworded_shared_restriction_raises_no_flag() -> None:
+    # Maintainer, PR #74 review: "same" means only the wording differs.
+    claim = _slots(population=["adult mice"])
+    evidence = _slots(population=["mice, adults"])
+    assert _flags(claim, evidence, population="same") == set()
+
+
+def test_a_slot_that_differs_needs_a_relation() -> None:
+    with pytest.raises(ValueError, match="population"):
+        compare_slots(_slots(population=["adult mice"]), _slots(population=["mice, adults"]))
+
+
+def test_a_relation_for_a_slot_that_does_not_differ_is_ignored() -> None:
+    assert _flags(_slots(), _slots(), population="claim_broader") == set()
+
+
+def test_metric_mismatch_only_when_the_model_relates_the_outcome_as_different() -> None:
+    claim, evidence = _slots(outcome=["f1 score"]), _slots(outcome=["accuracy"])
+    assert _flags(claim, evidence, outcome="different") == {ScopeFlag.METRIC_MISMATCH}
+    assert _flags(_slots(outcome=["f1"]), _slots(outcome=["f1 score"]), outcome="same") == set()
+    narrower = _slots(outcome=["accuracy"]), _slots(outcome=["accuracy", "f1 score"])
+    assert _flags(*narrower, outcome="claim_narrower") == set()
+
+
+def test_certainty_escalation_when_hedged_evidence_is_stated_as_fact() -> None:
+    assert _flags(_slots(certainty="established"), _slots(certainty="hedged")) == {
+        ScopeFlag.CERTAINTY_ESCALATION
+    }
+    assert _flags(_slots(certainty="hedged"), _slots(certainty="established")) == set()
+
+
+def test_missing_comparator_when_the_claim_drops_the_baseline() -> None:
+    assert _flags(_slots(comparator=None), _slots(comparator="method b")) == {
+        ScopeFlag.MISSING_COMPARATOR
+    }
+    assert _flags(_slots(comparator="method b"), _slots(comparator=None)) == set()
+
+
+def test_each_flag_has_its_rfc_severity() -> None:
+    claim = _slots(
+        direction="decrease",
+        causal=True,
+        population=[],
+        outcome=["recall"],
+        comparator=None,
+        magnitude=[{"value": 91.0, "unit": "%", "kind": "absolute"}],
+    )
+    evidence = _slots(
+        study_type="observational",
+        certainty="hedged",
+        magnitude=[{"value": 81.0, "unit": "%", "kind": "absolute"}],
+    )
+    relations = {"population": "claim_broader", "outcome": "different"}
+    entries = {e.flag: e.severity for e in compare_slots(claim, evidence, relations)}
+    assert entries == {
+        ScopeFlag.DIRECTION_MISMATCH: Severity.CRITICAL,
+        ScopeFlag.CAUSAL_OVERREACH: Severity.CRITICAL,
+        ScopeFlag.MAGNITUDE_MISMATCH: Severity.CRITICAL,
+        ScopeFlag.OVERGENERALISATION: Severity.MAJOR,
+        ScopeFlag.METRIC_MISMATCH: Severity.MAJOR,
+        ScopeFlag.CERTAINTY_ESCALATION: Severity.MINOR,
+        ScopeFlag.MISSING_COMPARATOR: Severity.MINOR,
+    }
+
+
+# Numbers, compared by code ----------------------------------------------------------------------
+
+
+def _n(
+    value: float, unit: str | None = "%", kind: str = "absolute", shown: str | None = None
+) -> Number:
+    return Number.model_validate({"value": value, "unit": unit, "kind": kind, "shown": shown})
+
+
+@pytest.mark.parametrize(
+    ("claim", "evidence", "match"),
+    [
+        (_n(81.0, shown="81"), _n(81.04), True),  # equal at the claim's shown precision
+        (_n(81.0, shown="81.0"), _n(81.04), True),
+        (_n(81.0, shown="81.0"), _n(81.06), False),
+        (_n(80.0, shown="80"), _n(81.0), False),
+        (_n(81.0, unit="percent"), _n(81.0, unit="%"), True),  # one unit, two spellings
+        (_n(81.0, unit="ms"), _n(81.0, unit="%"), False),
+    ],
+)
+def test_numbers_match_after_rounding_to_the_shown_precision(
+    claim: Number, evidence: Number, match: bool
+) -> None:
+    assert numbers_match(claim, evidence) is match
+
+
+def test_magnitude_mismatch_for_a_number_the_evidence_does_not_have() -> None:
+    claim = _slots(magnitude=[{"value": 91.0, "unit": "%", "kind": "absolute", "shown": "91"}])
+    evidence = _slots(magnitude=[{"value": 81.0, "unit": "%", "kind": "absolute"}])
+    (entry,) = compare_slots(claim, evidence)
+    assert entry.flag is ScopeFlag.MAGNITUDE_MISMATCH
+    assert entry.claim_slot == "91 %"
+    assert entry.evidence_slot == "81 %"
+
+
+def test_magnitude_mismatch_for_relative_against_absolute_change() -> None:
+    # A 20 percent relative reduction stated as 20 percentage points.
+    claim = _slots(magnitude=[{"value": 20.0, "unit": "%", "kind": "points"}])
+    evidence = _slots(magnitude=[{"value": 20.0, "unit": "%", "kind": "relative"}])
+    assert _flags(claim, evidence) == {ScopeFlag.MAGNITUDE_MISMATCH}
+
+
+def test_no_magnitude_flag_without_numbers_on_both_sides() -> None:
+    claim = _slots(magnitude=[{"value": 91.0, "unit": "%", "kind": "absolute"}])
+    assert _flags(claim, _slots()) == set()
+    assert _flags(_slots(), claim) == set()
+
+
+# The model step ---------------------------------------------------------------------------------
+
+
+CLAIM = "Synthetic method A improves accuracy to 81.0 percent on dataset X."
+PASSAGE_TEXT = "Method A may improve accuracy to 81.0 percent over method B on dataset X in mice."
+TEXTS = {("doi:10.0000/synthetic-a", "p-0000000a-0"): PASSAGE_TEXT}
+
+
+def _pair(label: AgreementLabel, passage_id: str = "p-0000000a-0") -> PairLabel:
+    return PairLabel(
+        source_id="doi:10.0000/synthetic-a",
+        passage_id=passage_id,
+        label=label,
+        sentence=PASSAGE_TEXT,
+        sentence_offsets=(0, len(PASSAGE_TEXT)),
+        rationale="Synthetic.",
+    )
+
+
+class _Caller:
+    def __init__(self, answers: Sequence[object]) -> None:
+        self.provider = ScriptedModelProvider(
+            [ScriptedReply(content=a if isinstance(a, str) else json.dumps(a)) for a in answers]
+        )
+        self.calls: list[dict[str, object]] = []
+
+    def call(self, request: ModelRequest, **options: object) -> ModelResponse:
+        self.calls.append({"request": request, **options})
+        return self.provider.complete(request)
+
+
+def _template(**change: object) -> dict[str, object]:
+    return {**_slots().model_dump(mode="json"), **change}
+
+
+NUMBER = {"value": 81.0, "unit": "%", "kind": "absolute", "shown": "81.0"}
+GOOD = {
+    "claim": _template(comparator=None, magnitude=[NUMBER]),
+    "evidence": [
+        {
+            "pair": "1",
+            **_template(population=["dataset x", "mice"], certainty="hedged", magnitude=[NUMBER]),
+            "relations": {"population": "claim_broader"},
+        }
+    ],
+}
+
+
+def test_flags_are_raised_per_pair_from_the_two_templates() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([GOOD]), model=MODEL
+    )
+    (pair,) = result.pairs
+    assert pair.passage_id == "p-0000000a-0"
+    assert {e.flag for e in pair.flags} == {
+        ScopeFlag.OVERGENERALISATION,
+        ScopeFlag.CERTAINTY_ESCALATION,
+        ScopeFlag.MISSING_COMPARATOR,
+    }
+
+
+def test_only_entailing_and_partial_pairs_are_sent() -> None:
+    caller = _Caller([GOOD])
+    pairs = [
+        _pair(AgreementLabel.NEUTRAL, "p-0000000b-0"),
+        _pair(AgreementLabel.ENTAILS),
+        _pair(AgreementLabel.CONTRADICTS, "p-0000000c-0"),
+    ]
+    texts = {(p.source_id, p.passage_id): PASSAGE_TEXT for p in pairs}
+    result = assess_scope(CLAIM, texts, pairs, caller, model=MODEL)
+    assert [p.passage_id for p in result.pairs] == ["p-0000000a-0"]
+    user = caller.calls[0]["request"].messages[1].content  # type: ignore[attr-defined]
+    assert user.count("<passage") == 1
+
+
+def test_no_entailing_or_partial_pair_needs_no_call() -> None:
+    caller = _Caller([])
+    result = assess_scope(
+        CLAIM,
+        {("doi:10.0000/synthetic-a", "p"): PASSAGE_TEXT},
+        [_pair(AgreementLabel.NEUTRAL, "p")],
+        caller,
+        model=MODEL,
+    )
+    assert (result.pairs, caller.calls) == ((), [])
+
+
+def test_the_request_uses_the_versioned_prompt_and_delimits_the_texts() -> None:
+    caller = _Caller([GOOD])
+    assess_scope(
+        CLAIM,
+        TEXTS,
+        [_pair(AgreementLabel.PARTIAL)],
+        caller,
+        model=MODEL,
+    )
+    (call,) = caller.calls
+    request = call["request"]
+    assert isinstance(request, ModelRequest)
+    assert (request.model, request.temperature) == (MODEL, 0.0)
+    system, user = request.messages
+    assert system.role is MessageRole.SYSTEM
+    assert system.content == load_scope_prompt().text
+    assert call["prompt_version"] == SCOPE_PROMPT == "scope-slots@1"
+    assert f"<claim>\n{CLAIM}\n</claim>" in user.content
+    assert f'<passage pair="1">\n{PASSAGE_TEXT}\n</passage>' in user.content
+
+
+@pytest.mark.parametrize(
+    ("bad", "problem"),
+    [
+        ("not json", "not a JSON object"),
+        ({"claim": GOOD["claim"], "evidence": []}, "pair 1 has no template"),
+        (
+            {"claim": _template(magnitude=[{**NUMBER, "value": 91.0, "shown": "91.0"}]),
+             "evidence": GOOD["evidence"]},
+            "91.0 is not in the claim",
+        ),
+        (
+            {"claim": GOOD["claim"],
+             "evidence": [{**GOOD["evidence"][0], "magnitude": [{**NUMBER, "value": 7.0}]}]},
+            "7.0 is not in passage 1",
+        ),
+        ({"claim": _template(direction="up"), "evidence": GOOD["evidence"]}, "direction"),
+    ],
+)  # fmt: skip
+def test_an_answer_that_fails_a_check_is_asked_once_more(bad: object, problem: str) -> None:
+    caller = _Caller([bad, GOOD])
+    assess_scope(
+        CLAIM,
+        TEXTS,
+        [_pair(AgreementLabel.ENTAILS)],
+        caller,
+        model=MODEL,
+    )
+    second = caller.calls[1]
+    assert second["retry_reason"] == "invalid_structured_output"
+    assert problem in second["request"].messages[-1].content  # type: ignore[attr-defined]
+
+
+def test_a_second_failing_answer_is_an_error() -> None:
+    caller = _Caller(["not json", "still not json"])
+    with pytest.raises(ScopeAssessmentError):
+        assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+
+
+@pytest.mark.parametrize(
+    ("relations", "problem"),
+    [
+        ({}, "pair 1: population differs and has no relation"),
+        ({"population": "wider"}, "relations"),
+    ],
+)
+def test_a_missing_or_unknown_relation_is_asked_once_more(
+    relations: dict[str, str], problem: str
+) -> None:
+    bad = {"claim": GOOD["claim"], "evidence": [{**GOOD["evidence"][0], "relations": relations}]}
+    caller = _Caller([bad, GOOD])
+    assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    assert problem in caller.calls[1]["request"].messages[-1].content  # type: ignore[attr-defined]
+
+
+def test_the_relations_are_kept_with_the_pair() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([GOOD]), model=MODEL
+    )
+    assert dict(result.pairs[0].relations) == {"population": "claim_broader"}
+
+
+# After the second live test (maintainer, PR #74) --------------------------------------------
+
+
+def test_a_restriction_the_claim_lacks_is_claim_broader_by_rule() -> None:
+    # (a) The evidence has "mice"; the claim has none: claim_broader in code,
+    # whatever the model says, and without asking it.
+    claim, evidence = _slots(population=[]), _slots(population=["mice"])
+    assert _flags(claim, evidence) == {ScopeFlag.OVERGENERALISATION}
+    assert _flags(claim, evidence, population="same") == {ScopeFlag.OVERGENERALISATION}
+    claim, evidence = _slots(conditions=[]), _slots(conditions=["at low dose"])
+    assert _flags(claim, evidence, conditions="claim_narrower") == {ScopeFlag.OVERGENERALISATION}
+
+
+def test_a_restriction_only_the_claim_has_needs_no_relation_and_raises_nothing() -> None:
+    assert _flags(_slots(population=["adult mice"]), _slots(population=[])) == set()
+
+
+def test_an_outcome_the_claim_does_not_name_needs_no_relation() -> None:
+    assert _flags(_slots(outcome=[]), _slots(outcome=["blood pressure"])) == set()
+
+
+def test_relations_never_change_the_fixed_comparisons() -> None:
+    # (b) Certainty, direction, study type and numbers are compared by fixed
+    # rules; relations for them, or any other, change nothing.
+    claim = _slots(certainty="established", causal=True, direction="increase")
+    evidence = _slots(certainty="hedged", study_type="observational", direction="decrease")
+    expected = {
+        ScopeFlag.CERTAINTY_ESCALATION,
+        ScopeFlag.CAUSAL_OVERREACH,
+        ScopeFlag.DIRECTION_MISMATCH,
+    }
+    assert _flags(claim, evidence) == expected
+    relations = {
+        "certainty": "same", "study_type": "same", "direction": "same", "magnitude": "same",
+    }  # fmt: skip
+    assert _flags(claim, evidence, **relations) == expected
+
+
+LIVE_CASE_ONE = {
+    # The shape of the first live failure: the claim drops "in mice" and "may".
+    "claim": _template(population=[], comparator="placebo", certainty="established"),
+    "evidence": [
+        {
+            "pair": "1",
+            **_template(population=["mice"], comparator="placebo", certainty="hedged"),
+            "relations": {"population": "same"},
+        }
+    ],
+}
+
+
+def test_the_first_live_case_raises_overgeneralisation_and_certainty_escalation() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([LIVE_CASE_ONE]), model=MODEL
+    )
+    assert {e.flag for e in result.pairs[0].flags} == {
+        ScopeFlag.OVERGENERALISATION,
+        ScopeFlag.CERTAINTY_ESCALATION,
+    }
+
+
+def test_a_relation_for_a_slot_that_takes_none_is_ignored_and_counted() -> None:
+    # (c) The second live failure: "magnitude takes no relation", twice.
+    answer = {
+        "claim": GOOD["claim"],
+        "evidence": [
+            {
+                **GOOD["evidence"][0],
+                "relations": {"population": "claim_broader", "magnitude": "same"},
+            }
+        ],
+    }
+    caller = _Caller([answer])
+    result = assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    assert len(caller.calls) == 1
+    (pair,) = result.pairs
+    assert pair.ignored_relations == ("magnitude",)
+    assert dict(pair.relations) == {"population": "claim_broader"}

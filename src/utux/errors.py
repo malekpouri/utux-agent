@@ -423,3 +423,7 @@ class EvidenceLocalisationError(UtuxError):
 
 class SemanticAgreementError(UtuxError):
     """The model's labels failed the checks of RFC-001 S3 twice."""
+
+
+class ScopeAssessmentError(UtuxError):
+    """The model's slot templates failed the checks of RFC-001 S4 twice."""
