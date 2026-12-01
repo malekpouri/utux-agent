@@ -415,3 +415,7 @@ class CitationKeyError(UtuxError):
 
 class ClaimExtractionError(UtuxError):
     """The model's claims failed the checks of RFC-001 S1 twice."""
+
+
+class EvidenceLocalisationError(UtuxError):
+    """The model's choice of evidence was not a valid answer twice (RFC-001 S2)."""
