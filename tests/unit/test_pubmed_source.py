@@ -248,3 +248,9 @@ def test_a_retracted_row_is_left_out() -> None:
         "pmid:9990000001",
         "pmid:9990000003",
     ]
+
+
+def test_a_single_overlong_word_is_cut_to_256_characters() -> None:
+    source, recording = _search_with(_recorded_search())
+    source.search("x" * 300, 3)
+    assert recording.calls[0][1]["keyword"] == ["x" * 256]
