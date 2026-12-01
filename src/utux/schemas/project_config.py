@@ -189,10 +189,13 @@ class Models(ContractPart):
     """Model routing: which model serves each tier, and which tier each role uses.
 
     Both mappings are empty by default; the profile supplies what is not set.
+    `families` declares a model's family by its id, for S5's independence
+    (ADR-0021); a declared family wins over the id's vendor prefix.
     """
 
     tiers: dict[Tier, Annotated[str, Field(min_length=1)]] = Field(default_factory=dict)
     roles: dict[Identifier, Tier] = Field(default_factory=dict)
+    families: dict[Annotated[str, Field(min_length=1)], Identifier] = Field(default_factory=dict)
 
 
 class Workflow(ContractPart):
