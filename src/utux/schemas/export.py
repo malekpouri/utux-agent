@@ -31,6 +31,7 @@ from utux.schemas.result_record import ResultRecord
 from utux.schemas.run_manifest import RunManifest
 from utux.schemas.source_record import SourceRecord
 from utux.tools.manifest import ServerManifest
+from utux.verification.record import VerificationTrace
 from utux.workspace.atomic import atomic_write_text
 
 JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
@@ -60,6 +61,7 @@ CONTRACTS: dict[str, type[ContractDocument]] = {
     "reference_claims": ReferenceClaims,
     "existence_item": ExistenceItem,
     "mcp_server_manifest": ServerManifest,
+    "verification_trace": VerificationTrace,
 }
 """Every file contract, by the name used for its schema file."""
 

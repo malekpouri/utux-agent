@@ -162,9 +162,15 @@ class Oversight(ContractPart):
 
 
 class Verification(ContractPart):
-    """The verification toggle. Verification is on unless switched off."""
+    """The verification toggle, and the share of `verified` claims audited by a human.
+
+    Verification is on unless switched off. `audit_share` is the share of
+    `verified` claims drawn for human review, 5% by default (RFC-001
+    section 8).
+    """
 
     enabled: StrictBool = True
+    audit_share: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] = 0.05
 
 
 class AiDisclosure(ContractPart):
