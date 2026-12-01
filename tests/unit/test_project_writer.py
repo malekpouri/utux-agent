@@ -191,7 +191,8 @@ def test_a_key_that_appears_or_disappears_has_null_on_the_other_side(project: Pa
 
 
 def test_writing_a_default_out_or_leaving_it_away_is_no_change(project: Path) -> None:
-    _edit(project, "verification:\n  enabled: true\n", "")
+    # The whole default block, which gained audit_share in M2-13.
+    _edit(project, "verification:\n  enabled: true\n  audit_share: 0.05\n", "")
     assert record_setting_changes(project).events == ()
 
 

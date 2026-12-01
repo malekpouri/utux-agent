@@ -8,22 +8,6 @@ import json
 from pathlib import Path
 
 import pytest
-from utux.verification.decide import ClaimVerdict
-from utux.verification.record import (
-    CHECK,
-    RecordingCaller,
-    TraceInputs,
-    VerificationTrace,
-    claim_hash,
-    discard_verdict,
-    in_audit_sample,
-    ledger_entry,
-    reverification,
-    source_evidence,
-    support_event,
-    trace_path,
-    write_trace,
-)
 
 from utux.errors import ContractValidationError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest, ModelResponse
@@ -43,7 +27,23 @@ from utux.schemas.claim_ledger import (
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import ProjectConfig
 from utux.verification.claims import ExtractedClaim
+from utux.verification.decide import ClaimVerdict
 from utux.verification.evidence import EvidenceCandidate
+from utux.verification.record import (
+    CHECK,
+    RecordingCaller,
+    TraceInputs,
+    VerificationTrace,
+    claim_hash,
+    discard_verdict,
+    in_audit_sample,
+    ledger_entry,
+    reverification,
+    source_evidence,
+    support_event,
+    trace_path,
+    write_trace,
+)
 from utux.verification.semantic import PairLabel
 
 CLAIM = ExtractedClaim(
@@ -272,10 +272,10 @@ def test_the_recording_caller_keeps_every_raw_answer_for_the_trace() -> None:
         messages=(Message(role=MessageRole.USER, content="Synthetic."),),
         timeout_seconds=10.0,
     )
-    caller.call(request, actor="verifier:s1", prompt_version="claim-extraction@1")
+    caller.call(request, actor="agent:verifier-s1", prompt_version="claim-extraction@1")
     (call,) = caller.calls
     assert (call.actor, call.prompt_version, call.model, call.raw_output) == (
-        "verifier:s1",
+        "agent:verifier-s1",
         "claim-extraction@1",
         "synthetic/model",
         '{"claims": []}',
@@ -292,7 +292,7 @@ def _trace() -> VerificationTrace:
             "inputs": _inputs().model_dump(mode="json"),
             "calls": [
                 {
-                    "actor": "verifier:s3",
+                    "actor": "agent:verifier-s3",
                     "prompt_version": "semantic-agreement@1",
                     "model": "openai/gpt-4o-mini",
                     "raw_output": "{}",
@@ -346,3 +346,20 @@ def test_a_support_event_with_an_unknown_outcome_or_reason_is_refused(
     Event.validate_document(document, "ok")
     with pytest.raises(ContractValidationError):
         Event.validate_document({**document, "data": {**document["data"], key: value}}, "s")
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "verification_trace"
+
+
+@pytest.mark.parametrize("path", sorted((FIXTURES / "valid").glob("*.json")), ids=lambda p: p.name)
+def test_valid_traces_round_trip(path: Path) -> None:
+    trace = VerificationTrace.from_json(path.read_text(encoding="utf-8"), path.name)
+    assert json.loads(trace.to_json()) == json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "path", sorted((FIXTURES / "invalid").glob("*.json")), ids=lambda p: p.name
+)
+def test_invalid_traces_are_refused(path: Path) -> None:
+    with pytest.raises(ContractValidationError):
+        VerificationTrace.from_json(path.read_text(encoding="utf-8"), path.name)

@@ -5,15 +5,6 @@ of section 5 and every failure reason, written out from the RFC's tables.
 """
 
 import pytest
-from utux.verification.decide import (
-    MATRIX,
-    STEP_FAILURE_STATUS,
-    ClaimVerdict,
-    SourceInput,
-    SourceVerdict,
-    combine,
-    decide_source,
-)
 
 from utux.schemas.claim_ledger import (
     AgreementLabel,
@@ -26,6 +17,15 @@ from utux.schemas.claim_ledger import (
     ScopeFlag,
     ScopeFlagEntry,
     SourceLabel,
+)
+from utux.verification.decide import (
+    MATRIX,
+    STEP_FAILURE_STATUS,
+    ClaimVerdict,
+    SourceInput,
+    SourceVerdict,
+    combine,
+    decide_source,
 )
 
 E, P, N, C, X = (

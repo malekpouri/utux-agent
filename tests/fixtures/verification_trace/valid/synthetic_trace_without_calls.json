@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "claim_id": "C031",
+  "check_id": "k-000219",
+  "checked_at": "2026-12-01T10:00:00Z",
+  "inputs": {
+    "protocol": "support_check@1",
+    "claim_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "source_text_hashes": {
+      "doi:10.0000/synthetic": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "prompt_versions": {
+      "s1": "claim-extraction@1",
+      "s2": "evidence-selection@1"
+    },
+    "models": {
+      "s3": "openai/gpt-4o-mini",
+      "s5": "anthropic/claude-haiku-5.5"
+    }
+  },
+  "calls": [],
+  "steps": {},
+  "audit_sample": true
+}
