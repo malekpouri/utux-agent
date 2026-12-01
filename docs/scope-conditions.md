@@ -38,9 +38,19 @@ relation for that slot from a fixed set (maintainer, PR #74 review):
 | `claim_narrower` | The claim covers less than the passage |
 | `different` | They are about different things |
 
-A slot that differs without a relation, or with an unknown one, fails the
-check. A relation for a slot that does not differ is ignored. The model
-never names a flag.
+The model is asked for a relation only where both sides name something:
+- **A dropped restriction:** a restriction the evidence has and the claim
+  lacks (population or conditions) is `claim_broader` by rule in code. The
+  model is not asked, and its relation cannot override it.
+- **One side only:** a restriction only the claim has, or an outcome the
+  claim does not name, needs no relation and raises nothing.
+
+A slot that needs a relation and has none, or has an unknown one, fails
+the check. A relation for a slot that does not need one is ignored. A
+relation for a slot that takes none, such as `magnitude`, is ignored and
+counted in the pair's trace (`ignored_relations`), not a failure.
+Relations never touch certainty, direction, study type or numbers, which
+keep their fixed comparisons. The model never names a flag.
 
 ## The flags
 
@@ -72,7 +82,7 @@ claim or the passage. Otherwise the answer fails the check.
 An answer is asked once more, with the problem named, if:
 - it is not valid JSON or does not fit the template;
 - a pair is missing or doubled;
-- a slot differs without a relation, or a relation is unknown;
+- a slot that needs a relation has none, or an unknown one;
 - a number is not in its text.
 
 A second failure raises `ScopeAssessmentError`.
@@ -80,7 +90,8 @@ A second failure raises `ScopeAssessmentError`.
 ## Live test
 
 `tests/integration/test_scope_conditions_live.py` checks two plain
-overreaches with a real model:
+overreaches with a real model, and prints the model's raw answers, which
+are synthetic, when it fails:
 - a claim that drops "in mice" and "may";
 - a number changed from 12 to 30.
 
