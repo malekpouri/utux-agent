@@ -51,7 +51,7 @@ from utux.verification.claims import ModelCaller, Prompt, excerpt_places
 from utux.verification.evidence import retrieve
 
 INDEPENDENT_PROMPT = "independent-assessment@1"
-ACTOR = "verifier:s5"
+ACTOR = "agent:verifier-s5"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 

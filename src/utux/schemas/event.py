@@ -279,6 +279,42 @@ def _problem(code: str, message: str, key: str) -> InitErrorDetails:
     return {"type": PydanticCustomError(code, message), "loc": (key,), "input": None}
 
 
+SUPPORT_CHECK = "claim_support"
+_CLAIM_STATUSES = frozenset(
+    {"verified", "partially_supported", "contradicted", "insufficient_evidence", "unverified"}
+)
+_CLAIM_REASONS = frozenset(
+    {
+        "direction_mismatch", "causal_overreach", "magnitude_mismatch", "overgeneralisation",
+        "metric_mismatch", "certainty_escalation", "missing_comparator", "no_source", "no_text",
+        "no_evidence_found", "assessor_disagreement", "conflict_within_source",
+        "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
+        "degraded_source_text",
+    }
+)  # fmt: skip
+
+
+def _support_problems(value: dict[str, Scalar]) -> list[InitErrorDetails]:
+    """A support check's result: a claim status as outcome, and reason codes or null (M2-13)."""
+    errors: list[InitErrorDetails] = []
+    if value.get("outcome") not in _CLAIM_STATUSES:
+        errors.append(_problem("unknown_outcome", "must be a claim status", "outcome"))
+    reasons = value.get("reasons")
+    if reasons is not None and (
+        not isinstance(reasons, str)
+        or not reasons
+        or any(code not in _CLAIM_REASONS for code in reasons.split(" "))
+    ):
+        errors.append(
+            _problem(
+                "unknown_reason",
+                "must be the ledger's reason codes separated by single spaces, or null",
+                "reasons",
+            )
+        )
+    return errors
+
+
 def _verification_problems(
     value: dict[str, Scalar], status: object, reason: object
 ) -> list[InitErrorDetails]:
@@ -475,6 +511,8 @@ def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str
         errors += _verification_problems(
             value, info.data.get("status"), info.data.get("status_reason")
         )
+    elif kind is EventType.VERIFICATION_RESULT and value.get("check") == SUPPORT_CHECK:
+        errors += _support_problems(value)
     for key in _BOOLEAN_KEYS.get(kind, ()):
         if key in value and not isinstance(value[key], bool):
             errors.append(

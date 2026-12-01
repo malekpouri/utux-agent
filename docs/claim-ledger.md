@@ -90,6 +90,7 @@ Each entry has an `evidence_type`.
 | `evidence_type` | For claims of type | Fields |
 | --- | --- | --- |
 | `source` | `literature` | `source_id`, `passage_id`, `offsets` (start and end), `quote`, `checked_text`, `extraction_quality`, `primary_label`, `secondary_label` (a source-level label, or null when the independent assessment did not run), `scope_flags` |
+| `unchecked_source` | `literature` | `source_id`, `reason`: the step failure for which the source could not be checked, `no_text`, `no_evidence_found` or `second_assessor_unavailable` (`not_a_step_failure`). Beside a supporting source the claim keeps its support at confidence at most `medium` (RFC-001 sections 5 and 6, amended 1 Dec 2026) |
 | `result_record` | `result` | `id`, the id of a result record |
 | `claim` | `derived` | `id`, the id of a claim it follows from |
 
@@ -112,7 +113,7 @@ Each rule is reported on the field to change.
 | After a review, the status is the human decision | `status` | `status_differs_from_human_decision` |
 | After a review, the reviewer is listed in `verified_by` | `verified_by` | `human_reviewer_missing` |
 | The machine confidence follows the same rule as the confidence | `human.machine_confidence` | `confidence_requires_verified` |
-| A claim takes only the evidence type of its claim type | `evidence.<n>.evidence_type` | `evidence_type_mismatch` |
+| A claim takes only the evidence types of its claim type (`source` and `unchecked_source` for a literature claim) | `evidence.<n>.evidence_type` | `evidence_type_mismatch` |
 | A derived claim cannot follow from itself | `evidence.<n>.id` | `self_reference` |
 | A scope flag has the severity RFC-001 gives it | `evidence.<n>.scope_flags.<m>.severity` | `severity_mismatch` |
 | The end offset of a quote is after its start | `evidence.<n>.offsets` | `offsets_not_increasing` |

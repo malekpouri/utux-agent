@@ -33,6 +33,7 @@ These three values are required. Everything else has a default.
 | `oversight.gates.experiment_plan` | boolean | follows the mode | Switch for the experiment-plan gate |
 | `oversight.gates.final_manuscript` | `true` | always on | May be stated as `true`. `false` is an error |
 | `verification.enabled` | boolean | `true` | The verification toggle |
+| `verification.audit_share` | number from 0 to 1 | 0.05 | The share of `verified` claims drawn for human review, to measure the false-verified rate in use (RFC-001 sections 4 and 8). The draw is fixed by each claim's hash and check id. See [S6](support-decision.md) |
 | `ai_disclosure.draft` | boolean | `true` | Whether an AI-use disclosure statement is drafted |
 | `resources.cpus` | number above 0 | not set | CPU limit per run |
 | `resources.memory_mb` | integer above 0 | not set | Memory limit per run |

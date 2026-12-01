@@ -267,6 +267,36 @@ class SourceEvidence(ContractPart):
         return value
 
 
+STEP_FAILURES = frozenset(
+    {Reason.NO_TEXT, Reason.NO_EVIDENCE_FOUND, Reason.SECOND_ASSESSOR_UNAVAILABLE}
+)
+"""The step failures for which a cited source could not be checked (RFC-001 section 4)."""
+
+
+class UncheckedSourceEvidence(ContractPart):
+    """A cited source that could not be checked, with its step failure (RFC-001 section 6).
+
+    Beside a supporting source, the claim keeps its support at confidence
+    at most `medium` (RFC-001 section 5, amended 1 Dec 2026).
+    """
+
+    evidence_type: Literal["unchecked_source"]
+    source_id: NonEmptyText
+    reason: Reason
+
+    @field_validator("reason")
+    @classmethod
+    def _is_a_step_failure(cls, value: Reason) -> Reason:
+        if value not in STEP_FAILURES:
+            raise PydanticCustomError(
+                "not_a_step_failure",
+                "an unchecked source's reason is no_text, no_evidence_found or "
+                "second_assessor_unavailable, not {reason}",
+                {"reason": value.value},
+            )
+        return value
+
+
 class ResultRecordEvidence(ContractPart):
     """Evidence for a result claim: the id of a result record."""
 
@@ -281,30 +311,35 @@ class ClaimEvidence(ContractPart):
     id: ClaimId
 
 
-_EVIDENCE_MODELS: dict[str, type[SourceEvidence | ResultRecordEvidence | ClaimEvidence]] = {
+_EVIDENCE_MODELS: dict[
+    str, type[SourceEvidence | UncheckedSourceEvidence | ResultRecordEvidence | ClaimEvidence]
+] = {
     "source": SourceEvidence,
+    "unchecked_source": UncheckedSourceEvidence,
     "result_record": ResultRecordEvidence,
     "claim": ClaimEvidence,
 }
 
-# The evidence type each claim type takes.
-EVIDENCE_FOR: dict[ClaimType, str] = {
-    ClaimType.LITERATURE: "source",
-    ClaimType.RESULT: "result_record",
-    ClaimType.DERIVED: "claim",
+# The evidence types each claim type takes.
+EVIDENCE_FOR: dict[ClaimType, tuple[str, ...]] = {
+    ClaimType.LITERATURE: ("source", "unchecked_source"),
+    ClaimType.RESULT: ("result_record",),
+    ClaimType.DERIVED: ("claim",),
 }
 
 
 def _pick_evidence(
     value: object, handler: ValidatorFunctionWrapHandler
-) -> SourceEvidence | ResultRecordEvidence | ClaimEvidence:
+) -> SourceEvidence | UncheckedSourceEvidence | ResultRecordEvidence | ClaimEvidence:
     """Validate an evidence entry against the model its `evidence_type` names.
 
     Pydantic's own handling of a tagged union puts the tag into the path of
     every error. Choosing the model here keeps paths exact, for example
     `evidence.0.quote`.
     """
-    if isinstance(value, SourceEvidence | ResultRecordEvidence | ClaimEvidence):
+    if isinstance(
+        value, SourceEvidence | UncheckedSourceEvidence | ResultRecordEvidence | ClaimEvidence
+    ):
         return value
     if not isinstance(value, dict):
         raise ValidationError.from_exception_data(
@@ -318,7 +353,7 @@ def _pick_evidence(
     model = _EVIDENCE_MODELS.get(tag) if isinstance(tag, str) else None
     if model is None:
         unknown = PydanticCustomError(
-            "enum", "Input should be 'source', 'result_record' or 'claim'"
+            "enum", "Input should be 'source', 'unchecked_source', 'result_record' or 'claim'"
         )
         raise ValidationError.from_exception_data(
             "evidence", [{"type": unknown, "loc": ("evidence_type",), "input": None}]
@@ -327,11 +362,14 @@ def _pick_evidence(
 
 
 Evidence = Annotated[
-    SourceEvidence | ResultRecordEvidence | ClaimEvidence,
+    SourceEvidence | UncheckedSourceEvidence | ResultRecordEvidence | ClaimEvidence,
     Field(discriminator="evidence_type"),
     WrapValidator(_pick_evidence),
 ]
-"""One evidence entry: `source`, `result_record` or `claim`, by `evidence_type`."""
+"""One evidence entry, by `evidence_type`.
+
+It is `source`, `unchecked_source`, `result_record` or `claim`.
+"""
 
 
 class HumanReview(ContractPart):
@@ -487,7 +525,7 @@ class ClaimLedgerEntry(ContractDocument):
                 )
         expected = EVIDENCE_FOR[self.type]
         for position, entry in enumerate(self.evidence):
-            if entry.evidence_type != expected:
+            if entry.evidence_type not in expected:
                 errors.append(
                     {
                         "type": PydanticCustomError(
@@ -495,7 +533,7 @@ class ClaimLedgerEntry(ContractDocument):
                             "a {claim} claim takes only {expected} evidence, not {found}",
                             {
                                 "claim": self.type.value,
-                                "expected": expected,
+                                "expected": " or ".join(expected),
                                 "found": entry.evidence_type,
                             },
                         ),

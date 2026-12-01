@@ -59,6 +59,12 @@ LEDGER_FIELDS = [
 # One row per invalid fixture: file name, the field the error must name, and
 # the code. No (field, code) pair is repeated.
 INVALID = [
+    # M2-13, maintainer's PR #76 review: an unchecked source names a step failure.
+    (
+        "unchecked_source_with_a_reason_that_is_no_step_failure.json",
+        "evidence.1.reason",
+        "not_a_step_failure",
+    ),
     ("missing_status.json", "status", "missing"),
     ("missing_needs_human.json", "needs_human", "missing"),
     ("unknown_key.json", "scope_notes", "unknown_key"),

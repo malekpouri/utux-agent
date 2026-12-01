@@ -56,7 +56,7 @@ from utux.verification.claims import ModelCaller, Prompt
 from utux.verification.semantic import PairLabel
 
 SCOPE_PROMPT = "scope-slots@1"
-ACTOR = "verifier:s4"
+ACTOR = "agent:verifier-s4"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 

@@ -40,7 +40,7 @@ from utux.sources.store import StoredSource
 from utux.verification.claims import ModelCaller, Prompt, excerpt_places
 
 EVIDENCE_PROMPT = "evidence-selection@1"
-ACTOR = "verifier:s2"
+ACTOR = "agent:verifier-s2"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 

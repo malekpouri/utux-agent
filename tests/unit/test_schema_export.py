@@ -34,6 +34,7 @@ EXPECTED = {
     "reference_claims",
     "existence_item",
     "mcp_server_manifest",
+    "verification_trace",
 }
 
 
@@ -113,12 +114,18 @@ def test_export_to_a_path_that_is_a_file_is_a_typed_error(tmp_path: Path) -> Non
     assert target.read_text(encoding="utf-8") == "x"
 
 
-def test_evidence_schema_lists_the_three_entry_types(tmp_path: Path) -> None:
+def test_evidence_schema_lists_the_four_entry_types(tmp_path: Path) -> None:
+    # unchecked_source joined in M2-13 (RFC-001 section 6, amended 1 Dec 2026).
     export_json_schemas(tmp_path)
     schema = json.loads((tmp_path / "claim_ledger_entry.schema.json").read_text(encoding="utf-8"))
     items = schema["properties"]["evidence"]["items"]
-    assert len(items["oneOf"]) == 3
-    assert set(items["discriminator"]["mapping"]) == {"source", "result_record", "claim"}
+    assert len(items["oneOf"]) == 4
+    assert set(items["discriminator"]["mapping"]) == {
+        "source",
+        "unchecked_source",
+        "result_record",
+        "claim",
+    }
 
 
 # The exported files work with a JSON Schema validator
@@ -143,6 +150,7 @@ FIXTURE_DIRECTORY = {
     "reference_claims": "reference_claims",
     "existence_item": "existence_item",
     "mcp_server_manifest": "mcp/manifest",
+    "verification_trace": "verification_trace",
 }
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 NOTE = (

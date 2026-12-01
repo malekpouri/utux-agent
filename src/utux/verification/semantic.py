@@ -37,7 +37,7 @@ from utux.verification.claims import ModelCaller, Prompt, excerpt_places
 from utux.verification.evidence import EvidenceCandidate
 
 AGREEMENT_PROMPT = "semantic-agreement@1"
-ACTOR = "verifier:s3"
+ACTOR = "agent:verifier-s3"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 

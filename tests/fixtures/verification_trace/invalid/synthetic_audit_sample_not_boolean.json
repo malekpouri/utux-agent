@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "claim_id": "C031",
+  "check_id": "k-000218",
+  "checked_at": "2026-12-01T10:00:00Z",
+  "inputs": {
+    "protocol": "support_check@1",
+    "claim_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "source_text_hashes": {
+      "doi:10.0000/synthetic": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "prompt_versions": {
+      "s1": "claim-extraction@1",
+      "s2": "evidence-selection@1"
+    },
+    "models": {
+      "s3": "openai/gpt-4o-mini",
+      "s5": "anthropic/claude-haiku-5.5"
+    }
+  },
+  "calls": [
+    {
+      "actor": "agent:verifier-s2",
+      "prompt_version": "evidence-selection@1",
+      "model": "openai/gpt-4o-mini",
+      "raw_output": "{\"candidates\": []}",
+      "retry_reason": null
+    }
+  ],
+  "steps": {
+    "s2": {
+      "retrieved": {
+        "doi:10.0000/synthetic": [
+          "p-00000000-0"
+        ]
+      },
+      "discarded": {}
+    },
+    "s6": {
+      "status": "insufficient_evidence",
+      "reasons": [
+        "no_evidence_found"
+      ]
+    }
+  },
+  "audit_sample": "no"
+}
