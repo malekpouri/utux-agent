@@ -6,16 +6,21 @@ S4 runs only on pairs that S3 labelled `entails` or `partial`.
   claim and one for each such passage, in a form code can compare: phrase
   lists for restrictions, outcomes and the comparator, and enumerations for
   direction, certainty and study type. Numbers come with their unit and
-  kind. Where a phrase-list slot (population, conditions, outcome) differs
-  between the two, the model picks a relation from a fixed set: `same`
-  (only the wording differs), `claim_broader`, `claim_narrower` or
-  `different` (maintainer, PR #74 review). It never names a flag.
+  kind. Where a phrase-list slot (population, conditions, outcome) names
+  something on both sides and the phrases differ, the model picks a
+  relation from a fixed set: `same` (only the wording differs),
+  `claim_broader`, `claim_narrower` or `different` (maintainer, PR #74
+  review). A restriction the evidence has and the claim lacks is
+  `claim_broader` by rule; the model's relation cannot override it. A
+  relation for a slot that takes none is ignored and counted. The model
+  never names a flag, and relations never touch certainty, direction, study
+  type or numbers.
 - **Code raises the flags.** A deterministic comparator (`compare_slots`)
   raises the seven flags of RFC-001 S4, with their severities:
 
   - `direction_mismatch`: one side increases and the other decreases.
   - `causal_overreach`: the claim is causal and the evidence observational
-    (RFC-002, Pending for v0.1: controlled experiments support causal
+    (RFC-001 S4, amended 1 Dec 2026: controlled experiments support causal
     language).
   - `magnitude_mismatch`: a claim number matches no evidence number of its
     unit after rounding to the claim's shown precision, or matches only one
@@ -188,12 +193,32 @@ def _entry(flag: ScopeFlag, claim: str, evidence: str) -> ScopeFlagEntry:
     )
 
 
+RESTRICTION_SLOTS = ("population", "conditions")
+
+
+def _rule_relation(claim: Slots, evidence: Slots, slot: str) -> Relation | None:
+    """The relation code fixes for a slot, or None.
+
+    A restriction the evidence has and the claim lacks is `claim_broader`.
+    """
+    if slot in RESTRICTION_SLOTS and getattr(evidence, slot) and not getattr(claim, slot):
+        return Relation.CLAIM_BROADER
+    return None
+
+
 def differing_slots(claim: Slots, evidence: Slots) -> tuple[str, ...]:
-    """The phrase-list slots whose phrases differ, after case and spaces are ignored."""
+    """The phrase-list slots for which the model must give a relation.
+
+    They are those where both sides name something and the phrases differ,
+    after case and spaces are ignored. A restriction or outcome only one
+    side has needs no relation.
+    """
     return tuple(
         slot
         for slot in RELATION_SLOTS
-        if {_phrase(x) for x in getattr(claim, slot)}
+        if getattr(claim, slot)
+        and getattr(evidence, slot)
+        and {_phrase(x) for x in getattr(claim, slot)}
         != {_phrase(x) for x in getattr(evidence, slot)}
     )
 
@@ -204,17 +229,27 @@ def compare_slots(
     """The scope flags of a claim against one passage, by fixed rules, in flag order.
 
     `relations` holds the model's relation for each phrase-list slot whose
-    phrases differ; a relation for a slot that does not differ is ignored.
+    phrases differ while both sides name something. A restriction the
+    evidence has and the claim lacks is `claim_broader` by rule, whatever
+    the model says. A relation for a slot that does not need one, or for a
+    slot that takes none, is ignored.
 
     Raises:
         ValueError: A slot differs and has no relation, or a relation is unknown.
     """
-    given = {slot: Relation(value) for slot, value in (relations or {}).items()}
-    differ = differing_slots(claim, evidence)
-    for slot in differ:
+    given = {
+        slot: Relation(value) for slot, value in (relations or {}).items() if slot in RELATION_SLOTS
+    }
+    related: dict[str, Relation] = {}
+    for slot in RELATION_SLOTS:
+        fixed = _rule_relation(claim, evidence, slot)
+        if fixed is not None:
+            # A rule's relation; the model's cannot override it.
+            related[slot] = fixed
+    for slot in differing_slots(claim, evidence):
         if slot not in given:
             raise ValueError(f"{slot} differs and has no relation")
-    related = {slot: given[slot] for slot in differ}
+        related[slot] = given[slot]
     found: dict[ScopeFlag, ScopeFlagEntry] = {}
     opposite = {Direction.INCREASE, Direction.DECREASE}
     if {claim.direction, evidence.direction} == opposite:
@@ -269,6 +304,7 @@ class ScopedPair:
     evidence_slots: Slots
     relations: Mapping[str, Relation]
     flags: tuple[ScopeFlagEntry, ...]
+    ignored_relations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -301,26 +337,30 @@ def _validated(document: object, where: str) -> Slots:
         ) from None
 
 
-def _relations(value: object, number: int) -> dict[str, Relation]:
+def _relations(value: object, number: int) -> tuple[dict[str, Relation], tuple[str, ...]]:
+    """The relations of the phrase-list slots, and the slots given one that takes none."""
     if value is None:
-        return {}
+        return {}, ()
     if not isinstance(value, dict):
         raise _Problem(f"pair {number}.relations: not an object")
     relations: dict[str, Relation] = {}
+    ignored: list[str] = []
     for slot, relation in value.items():
         if slot not in RELATION_SLOTS:
-            raise _Problem(f"pair {number}.relations: {slot} takes no relation")
+            # Not a failure: counted in the trace, and it changes nothing.
+            ignored.append(str(slot))
+            continue
         try:
             relations[slot] = Relation(relation)
         except ValueError:
             known = ", ".join(r.value for r in Relation)
             raise _Problem(f"pair {number}.relations.{slot}: not one of {known}") from None
-    return relations
+    return relations, tuple(sorted(ignored))
 
 
 def _check(
     claim: str, texts: list[str], content: str
-) -> tuple[Slots, list[tuple[Slots, dict[str, Relation]]]]:
+) -> tuple[Slots, list[tuple[Slots, dict[str, Relation], tuple[str, ...]]]]:
     text = content.strip()
     fenced = _FENCE.match(text)
     if fenced is not None:
@@ -333,7 +373,7 @@ def _check(
         raise _Problem("the answer is not a JSON object with claim and evidence")
     claim_slots = _validated(document.get("claim"), "claim")
     _in_text(claim_slots.magnitude, claim, "the claim")
-    given: dict[int, tuple[Slots, dict[str, Relation]]] = {}
+    given: dict[int, tuple[Slots, tuple[dict[str, Relation], tuple[str, ...]]]] = {}
     for entry in document["evidence"]:
         if not isinstance(entry, dict):
             raise _Problem("an evidence template is not an object")
@@ -354,12 +394,12 @@ def _check(
     for number, passage in enumerate(texts, start=1):
         if number not in given:
             raise _Problem(f"pair {number} has no template")
-        slots, relations = given[number]
+        slots, (relations, ignored) = given[number]
         _in_text(slots.magnitude, passage, f"passage {number}")
         for slot in differing_slots(claim_slots, slots):
             if slot not in relations:
                 raise _Problem(f"pair {number}: {slot} differs and has no relation")
-        evidence.append((slots, relations))
+        evidence.append((slots, relations, ignored))
     return claim_slots, evidence
 
 
@@ -438,8 +478,9 @@ def assess_scope(
                     evidence_slots=slots,
                     relations=relations,
                     flags=compare_slots(claim_slots, slots, relations),
+                    ignored_relations=ignored,
                 )
-                for pair, (slots, relations) in zip(chosen, evidence, strict=True)
+                for pair, (slots, relations, ignored) in zip(chosen, evidence, strict=True)
             )
         )
     raise ScopeAssessmentError(

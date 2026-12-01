@@ -32,8 +32,9 @@ When the claim and a passage state the same restriction, outcome or
 comparator, write it with exactly the same phrase in both. Write phrases in
 lower case.
 
-For each passage, wherever its population, conditions or outcome differ
-from the claim's, add a relation for that slot in "relations":
+For each passage, wherever both it and the claim name a population,
+conditions or outcome and the phrases differ, add a relation for that slot
+in "relations". Give relations for these three slots only:
 
 - same: they mean the same; only the wording differs.
 - claim_broader: the claim covers more than the passage, for example all
@@ -44,4 +45,4 @@ from the claim's, add a relation for that slot in "relations":
 
 Answer with one JSON object and nothing else:
 
-{"claim": {template}, "evidence": [{"pair": "1", ...template, "relations": {"population": "same"}}]}
+{"claim": {template}, "evidence": [{"pair": "1", ...template, "relations": {"<slot>": "<relation>"}}]}
