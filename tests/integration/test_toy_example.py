@@ -47,7 +47,8 @@ def _blocks(section: str, language: str) -> list[str]:
 
 
 def test_the_inputs_are_the_idea_and_the_data_description_of_the_quick_start() -> None:
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    # The first run with a real model moved from the README to docs/toy-run.md.
+    readme = (REPO / "docs" / "toy-run.md").read_text(encoding="utf-8")
     written = dict(re.findall(r"^Write `([^`]+)`:\n\n```markdown\n(.*?)^```", readme, re.M | re.S))
     assert sorted(path.name for path in (EXAMPLE / "inputs").iterdir()) == [
         "data.md",
