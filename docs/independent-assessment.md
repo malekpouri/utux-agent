@@ -60,11 +60,23 @@ its answer is not valid twice, the result is unavailable with
 `second_assessor_unavailable`, and the claim cannot become `verified`. S5
 does not raise in that case, so the reason always reaches S6.
 
+The result keeps the cause for the trace, as `AssessorFailure`:
+- its kind, `model_error` or `invalid_answer`;
+- the error type and the HTTP status;
+- the provider's code and message.
+
+Any key in the environment is scrubbed from the text, and the text is cut
+to 200 characters.
+
 ## Live test
 
 `tests/integration/test_independent_assessment_live.py` assesses two plain
-claims, one `entails` and one `contradicts`, with a real model. It defaults
-to `anthropic/claude-3.5-haiku` for S5 and checks it against
-`openai/gpt-4o-mini` for S3. When it fails, it prints the raw answers,
-which are synthetic. The maintainer runs it before merge (rule 10 of the
-M2 plan).
+claims, one `entails` and one `contradicts`, with a real model.
+- **Defaults:** `anthropic/claude-haiku-5.5` for S5, checked against
+  `openai/gpt-4o-mini` for S3. Both are in OpenRouter's list of models
+  (`GET https://openrouter.ai/api/v1/models`, read 2026-12-01);
+  `anthropic/claude-3.5-haiku`, the first default, no longer is.
+- **On failure** it prints the raw answers, which are synthetic, and the
+  cause of an unavailable assessor.
+
+The maintainer runs it before merge (rule 10 of the M2 plan).
