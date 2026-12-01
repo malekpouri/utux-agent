@@ -239,3 +239,19 @@ def test_every_call_writes_a_tool_call_event_with_hashes(project: Path, tmp_path
     # Neither arguments nor results are stored.
     assert '"b": 2' not in log
     assert "synthetic tool failure" not in log
+
+
+def test_a_run_any_command_tool_is_never_listed_or_called(project: Path, tmp_path: Path) -> None:
+    # BioMCP exposes a tool "biomcp" that runs any of its commands; the
+    # scripted server has one of that name. No manifest allows it.
+    manifest = write_manifest(tmp_path / "pack")
+    approve(project, manifest)
+    client = provider(project, manifest)
+    try:
+        assert "biomcp" not in {tool.name for tool in client.list_tools()}
+        with pytest.raises(ToolNotAllowedError):
+            client.call("biomcp", {"command": "synthetic"})
+    finally:
+        client.close()
+    refused = _tool_calls(project)[-1]
+    assert (refused.status_reason, refused.data["tool"]) == ("tool_not_allowed", "biomcp")

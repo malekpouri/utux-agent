@@ -110,7 +110,7 @@ def test_record_writes_the_raw_answers_outside_the_repository(
     ]
     tools = json.loads((out / "02-tools-list.json").read_text(encoding="utf-8"))
     # The raw answer, with the server's whole list and its input schemas.
-    assert [t["name"] for t in tools["tools"]] == ["echo", "env", "big", "fail", "hidden"]
+    assert [t["name"] for t in tools["tools"]] == ["echo", "env", "big", "fail", "hidden", "biomcp"]
     echo = json.loads((out / "03-call-echo.json").read_text(encoding="utf-8"))
     assert echo["result"]["content"][0]["text"] == '{"q": "synthetic"}'
     failed = json.loads((out / "04-call-fail.json").read_text(encoding="utf-8"))
@@ -148,3 +148,18 @@ def test_record_keeps_to_the_manifests_tools(setup: tuple[Path, Path], tmp_path:
     assert result.exit_code == 1
     assert "hidden" in result.stderr
     assert not marker.exists()
+
+
+def test_record_never_calls_a_run_any_command_tool(
+    setup: tuple[Path, Path], tmp_path: Path
+) -> None:
+    project, _ = setup
+    runner.invoke(app, ["mcp", "approve", str(project), "synthetic", "--by", "a01"], input="y\n")
+    result = runner.invoke(
+        app,
+        ["mcp", "record", str(project), "synthetic", "--out", str(tmp_path / "rec"),
+         "--call", 'biomcp={"command": "synthetic"}'],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert "biomcp" in result.stderr
+    assert not (tmp_path / "rec").exists()

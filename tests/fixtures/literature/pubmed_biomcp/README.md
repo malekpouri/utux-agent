@@ -1,16 +1,23 @@
-# Synthetic BioMCP answers, unconfirmed
+# Synthetic BioMCP answers
 
-Synthetic text in the JSON shape this PR assumes for BioMCP 0.9.3's
-`search` and `get` tools with `entity: article` and `json: true`. The shape
-is **unconfirmed**: BioMCP's documentation names some fields (authors,
-journal, date, PMID, DOI) but shows no example output, and no real answer
-was recorded when these were written (M2-07, 2026-11-30). Every title,
-abstract, name and number is invented; the PMIDs start at 9990000001, above
-any real one.
+Synthetic text in the JSON shape of BioMCP 0.9.3's `search` and `get` tools
+with `entity: article` and `json: true`. Every title, abstract, name and
+number is invented; the PMIDs start at 9990000001, above any real one.
 
-After the maintainer records real answers with `utux mcp record`, these
-files take only the field structure of those answers, with synthetic text.
-The raw recordings stay outside the repository.
+**Confirmed against the maintainer's recordings (2026-11-30, BioMCP
+0.9.3).** The raw recordings stay outside the repository; these files take
+only their structure:
 
-- `search_comparison.json`: the text of a `search` answer with three rows.
-- `article_known.json`: the text of a `get` answer for `pmid:9990000001`.
+- `article_known.json`: the field structure of a `get` answer for one
+  article: every key and nesting of the recording, with synthetic values.
+  The abstract is `abstract_text`, the authors a list of names, the date
+  `YYYY-MM-DD`, the PMID a string of digits.
+- `article_not_found.txt`: the error text of `get` for a missing PMID, with
+  `isError` true, word for word.
+- `search_unknown_field.txt`: the error text of `search` when it is given
+  the field `query`, which it refuses for articles. The recorded schema of
+  `search` lists `keyword` (an array of strings) as the free-text field.
+
+**Still unconfirmed:** `search_comparison.json`, the shape of a successful
+article search (its rows under `results`); the recording had none, as its
+search used the refused field. The next recording settles it.

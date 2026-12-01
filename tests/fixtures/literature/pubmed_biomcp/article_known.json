@@ -1,9 +1,94 @@
 {
-  "pmid": "9990000001",
-  "title": "A synthetic method comparison in cultured cells.",
-  "journal": "Synthetic Journal of Methods",
+  "_meta": {
+    "evidence_urls": [
+      {
+        "label": "Synthetic link",
+        "url": "https://example.org/synthetic/9990000001"
+      }
+    ],
+    "next_commands": [
+      "synthetic next command"
+    ],
+    "section_sources": [
+      {
+        "key": "synthetic",
+        "label": "Synthetic section",
+        "outcome": "synthetic",
+        "sources": [
+          "synthetic-a",
+          "synthetic-b"
+        ]
+      }
+    ],
+    "workflow": "synthetic",
+    "workflow_playbook": "synthetic",
+    "workflow_rationale": "synthetic"
+  },
+  "abstract_text": "Synthetic method A reached 81.0 percent accuracy in synthetic cells. Method B reached 74.0 percent.",
+  "annotations": {
+    "chemicals": [
+      {
+        "count": 1,
+        "identifier": "SYNTHETIC:C1",
+        "namespace": "synthetic",
+        "text": "synthetic compound"
+      }
+    ],
+    "diseases": [
+      {
+        "count": 1,
+        "identifier": "SYNTHETIC:D1",
+        "name": "synthetic disease",
+        "namespace": "synthetic",
+        "text": "synthetic disease"
+      }
+    ],
+    "genes": [
+      {
+        "count": 1,
+        "identifier": "SYNTHETIC:G1",
+        "namespace": "synthetic",
+        "text": "SYN1"
+      }
+    ],
+    "mutations": [
+      {
+        "count": 1,
+        "identifier": "SYNTHETIC:M1",
+        "namespace": "synthetic",
+        "text": "p.S1Y"
+      }
+    ]
+  },
+  "author_completeness": "synthetic",
+  "author_count": 2,
+  "author_source": "synthetic",
+  "authors": [
+    "Jane Doe",
+    "Ann Roe"
+  ],
+  "citation_count": 3,
   "date": "2021-03-04",
   "doi": "10.0000/synthetic-pubmed-1",
-  "authors": ["Jane Doe", "Ann Roe"],
-  "abstract": "Synthetic method A reached 81.0 percent accuracy in synthetic cells. Method B reached 74.0 percent."
+  "journal": "Synthetic Journal of Methods",
+  "open_access": false,
+  "pmid": "9990000001",
+  "publication_type": "synthetic",
+  "pubtator_fallback": false,
+  "section_outcomes": {
+    "fulltext": {
+      "outcome": "synthetic",
+      "sources": []
+    },
+    "indexing": {
+      "outcome": "synthetic",
+      "sources": []
+    },
+    "tldr": {
+      "message": "synthetic",
+      "outcome": "synthetic",
+      "sources": []
+    }
+  },
+  "title": "A synthetic method comparison in cultured cells."
 }

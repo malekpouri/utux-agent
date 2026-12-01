@@ -58,7 +58,13 @@ def test_search_asks_for_articles_as_json_and_reads_the_rows() -> None:
     assert recording.calls == [
         (
             "search",
-            {"entity": "article", "query": "synthetic method comparison", "limit": 3, "json": True},
+            # The recorded schema's free-text field; BioMCP refuses "query" for articles.
+            {
+                "entity": "article",
+                "keyword": ["synthetic method comparison"],
+                "limit": 3,
+                "json": True,
+            },
         )
     ]
     assert [w.identifier for w in works] == [
@@ -139,3 +145,54 @@ def test_an_answer_that_does_not_fit_is_an_invalid_response(text: str) -> None:
     )
     with pytest.raises(LiteratureInvalidResponseError):
         source.resolve("pmid:9990000001")
+
+
+# Against the maintainer's recordings of BioMCP 0.9.3 (2026-11-30) ----------------------------
+
+
+def _failing(text: str) -> PubMedSource:
+    answer = ToolResult(text=text, is_error=True)
+    return PubMedSource(ScriptedToolProvider({"search": answer, "get": answer}, name="biomcp"))
+
+
+def test_a_missing_pmid_is_not_found_by_biomcps_own_wording() -> None:
+    text = (RECORDED / "article_not_found.txt").read_text(encoding="utf-8")
+    with pytest.raises(LiteratureNotFoundError, match="article '9990000009' not found"):
+        _failing(text).resolve("pmid:9990000009")
+
+
+def test_biomcps_error_text_is_in_the_error_cut_and_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refused = (RECORDED / "search_unknown_field.txt").read_text(encoding="utf-8")
+    with pytest.raises(LiteratureUnavailableError, match="unknown article search field: query"):
+        _failing(refused).search("synthetic", 3)
+    monkeypatch.setenv("NCBI_API_KEY", "synthetic-ncbi-key-0123")
+    monkeypatch.setenv("S2_API_KEY", "synthetic-s2-key-4567")
+    text = "failed with synthetic-ncbi-key-0123 and synthetic-s2-key-4567 " + "x" * 400
+    with pytest.raises(LiteratureUnavailableError) as caught:
+        _failing(text).search("synthetic", 3)
+    message = str(caught.value)
+    assert "synthetic-ncbi-key-0123" not in message
+    assert "synthetic-s2-key-4567" not in message
+    assert "[redacted]" in message
+    # No more than the first 200 characters of BioMCP's text.
+    assert "x" * 200 not in message
+
+
+def test_the_recorded_get_structure_is_read() -> None:
+    source, _ = _source()
+    fetched = source.fetch("pmid:9990000001")
+    assert fetched.text == (
+        "Synthetic method A reached 81.0 percent accuracy in synthetic cells. "
+        "Method B reached 74.0 percent."
+    )
+    assert fetched.metadata.venue == "Synthetic Journal of Methods"
+
+
+def test_the_source_calls_only_search_and_get() -> None:
+    source, recording = _source()
+    source.search("synthetic", 2)
+    source.fetch("pmid:9990000001")
+    source.resolve("pmid:9990000001")
+    assert {tool for tool, _ in recording.calls} == {"search", "get"}
