@@ -4,9 +4,12 @@ S4 runs only on pairs that S3 labelled `entails` or `partial`.
 
 - **The model fills the templates.** It fills one slot template for the
   claim and one for each such passage, in a form code can compare: phrase
-  lists for restrictions, outcomes and the comparator, written identically
-  where the two texts agree, and enumerations for direction, certainty and
-  study type. Numbers come with their unit and kind.
+  lists for restrictions, outcomes and the comparator, and enumerations for
+  direction, certainty and study type. Numbers come with their unit and
+  kind. Where a phrase-list slot (population, conditions, outcome) differs
+  between the two, the model picks a relation from a fixed set: `same`
+  (only the wording differs), `claim_broader`, `claim_narrower` or
+  `different` (maintainer, PR #74 review). It never names a flag.
 - **Code raises the flags.** A deterministic comparator (`compare_slots`)
   raises the seven flags of RFC-001 S4, with their severities:
 
@@ -17,10 +20,10 @@ S4 runs only on pairs that S3 labelled `entails` or `partial`.
   - `magnitude_mismatch`: a claim number matches no evidence number of its
     unit after rounding to the claim's shown precision, or matches only one
     of another kind: relative against absolute change, or points.
-  - `overgeneralisation`: a restriction of the evidence (population,
-    dataset, conditions) is missing from the claim.
-  - `metric_mismatch`: the claim names an outcome the evidence does not,
-    when the evidence names outcomes.
+  - `overgeneralisation`: the model relates the claim's population or
+    conditions to the passage's as `claim_broader`.
+  - `metric_mismatch`: the model relates the claim's outcome to the
+    passage's as `different`.
   - `certainty_escalation`: hedged evidence, stated as established.
   - `missing_comparator`: the evidence has a comparator and the claim drops
     it.
@@ -90,6 +93,19 @@ class StudyType(StrEnum):
     REVIEW = "review"
     OTHER = "other"
     NONE = "none"
+
+
+class Relation(StrEnum):
+    """How a claim's slot relates to the passage's, where their phrases differ."""
+
+    SAME = "same"
+    CLAIM_BROADER = "claim_broader"
+    CLAIM_NARROWER = "claim_narrower"
+    DIFFERENT = "different"
+
+
+RELATION_SLOTS = ("population", "conditions", "outcome")
+"""The phrase-list slots that need a relation wherever claim and passage differ."""
 
 
 class Number(BaseModel):
@@ -172,8 +188,33 @@ def _entry(flag: ScopeFlag, claim: str, evidence: str) -> ScopeFlagEntry:
     )
 
 
-def compare_slots(claim: Slots, evidence: Slots) -> tuple[ScopeFlagEntry, ...]:
-    """The scope flags of a claim against one passage, by fixed rules, in flag order."""
+def differing_slots(claim: Slots, evidence: Slots) -> tuple[str, ...]:
+    """The phrase-list slots whose phrases differ, after case and spaces are ignored."""
+    return tuple(
+        slot
+        for slot in RELATION_SLOTS
+        if {_phrase(x) for x in getattr(claim, slot)}
+        != {_phrase(x) for x in getattr(evidence, slot)}
+    )
+
+
+def compare_slots(
+    claim: Slots, evidence: Slots, relations: Mapping[str, str] | None = None
+) -> tuple[ScopeFlagEntry, ...]:
+    """The scope flags of a claim against one passage, by fixed rules, in flag order.
+
+    `relations` holds the model's relation for each phrase-list slot whose
+    phrases differ; a relation for a slot that does not differ is ignored.
+
+    Raises:
+        ValueError: A slot differs and has no relation, or a relation is unknown.
+    """
+    given = {slot: Relation(value) for slot, value in (relations or {}).items()}
+    differ = differing_slots(claim, evidence)
+    for slot in differ:
+        if slot not in given:
+            raise ValueError(f"{slot} differs and has no relation")
+    related = {slot: given[slot] for slot in differ}
     found: dict[ScopeFlag, ScopeFlagEntry] = {}
     opposite = {Direction.INCREASE, Direction.DECREASE}
     if {claim.direction, evidence.direction} == opposite:
@@ -194,18 +235,18 @@ def compare_slots(claim: Slots, evidence: Slots) -> tuple[ScopeFlagEntry, ...]:
                     _shown(evidence.magnitude),
                 )
                 break
-    claim_restrictions = [*claim.population, *claim.conditions]
-    have = {_phrase(p) for p in claim_restrictions}
-    missing = [p for p in (*evidence.population, *evidence.conditions) if _phrase(p) not in have]
-    if missing:
+    broader = [
+        slot for slot in ("population", "conditions") if related.get(slot) is Relation.CLAIM_BROADER
+    ]
+    if broader:
         found[ScopeFlag.OVERGENERALISATION] = _entry(
-            ScopeFlag.OVERGENERALISATION, "; ".join(claim_restrictions), "; ".join(missing)
+            ScopeFlag.OVERGENERALISATION,
+            "; ".join(p for slot in broader for p in getattr(claim, slot)),
+            "; ".join(p for slot in broader for p in getattr(evidence, slot)),
         )
-    named = {_phrase(o) for o in evidence.outcome}
-    other = [o for o in claim.outcome if _phrase(o) not in named]
-    if named and other:
+    if related.get("outcome") is Relation.DIFFERENT:
         found[ScopeFlag.METRIC_MISMATCH] = _entry(
-            ScopeFlag.METRIC_MISMATCH, "; ".join(other), "; ".join(evidence.outcome)
+            ScopeFlag.METRIC_MISMATCH, "; ".join(claim.outcome), "; ".join(evidence.outcome)
         )
     if evidence.certainty is Certainty.HEDGED and claim.certainty is Certainty.ESTABLISHED:
         found[ScopeFlag.CERTAINTY_ESCALATION] = _entry(
@@ -226,6 +267,7 @@ class ScopedPair:
     passage_id: str
     claim_slots: Slots
     evidence_slots: Slots
+    relations: Mapping[str, Relation]
     flags: tuple[ScopeFlagEntry, ...]
 
 
@@ -259,7 +301,26 @@ def _validated(document: object, where: str) -> Slots:
         ) from None
 
 
-def _check(claim: str, texts: list[str], content: str) -> tuple[Slots, list[Slots]]:
+def _relations(value: object, number: int) -> dict[str, Relation]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _Problem(f"pair {number}.relations: not an object")
+    relations: dict[str, Relation] = {}
+    for slot, relation in value.items():
+        if slot not in RELATION_SLOTS:
+            raise _Problem(f"pair {number}.relations: {slot} takes no relation")
+        try:
+            relations[slot] = Relation(relation)
+        except ValueError:
+            known = ", ".join(r.value for r in Relation)
+            raise _Problem(f"pair {number}.relations.{slot}: not one of {known}") from None
+    return relations
+
+
+def _check(
+    claim: str, texts: list[str], content: str
+) -> tuple[Slots, list[tuple[Slots, dict[str, Relation]]]]:
     text = content.strip()
     fenced = _FENCE.match(text)
     if fenced is not None:
@@ -272,7 +333,7 @@ def _check(claim: str, texts: list[str], content: str) -> tuple[Slots, list[Slot
         raise _Problem("the answer is not a JSON object with claim and evidence")
     claim_slots = _validated(document.get("claim"), "claim")
     _in_text(claim_slots.magnitude, claim, "the claim")
-    given: dict[int, Slots] = {}
+    given: dict[int, tuple[Slots, dict[str, Relation]]] = {}
     for entry in document["evidence"]:
         if not isinstance(entry, dict):
             raise _Problem("an evidence template is not an object")
@@ -282,15 +343,23 @@ def _check(claim: str, texts: list[str], content: str) -> tuple[Slots, list[Slot
             raise _Problem(f"there is no pair {pair}")
         if number in given:
             raise _Problem(f"pair {number} has two templates")
-        given[number] = _validated(
-            {k: v for k, v in entry.items() if k != "pair"}, f"pair {number}"
+        given[number] = (
+            _validated(
+                {k: v for k, v in entry.items() if k not in ("pair", "relations")},
+                f"pair {number}",
+            ),
+            _relations(entry.get("relations"), number),
         )
     evidence = []
     for number, passage in enumerate(texts, start=1):
         if number not in given:
             raise _Problem(f"pair {number} has no template")
-        _in_text(given[number].magnitude, passage, f"passage {number}")
-        evidence.append(given[number])
+        slots, relations = given[number]
+        _in_text(slots.magnitude, passage, f"passage {number}")
+        for slot in differing_slots(claim_slots, slots):
+            if slot not in relations:
+                raise _Problem(f"pair {number}: {slot} differs and has no relation")
+        evidence.append((slots, relations))
     return claim_slots, evidence
 
 
@@ -367,9 +436,10 @@ def assess_scope(
                     passage_id=pair.passage_id,
                     claim_slots=claim_slots,
                     evidence_slots=slots,
-                    flags=compare_slots(claim_slots, slots),
+                    relations=relations,
+                    flags=compare_slots(claim_slots, slots, relations),
                 )
-                for pair, slots in zip(chosen, evidence, strict=True)
+                for pair, (slots, relations) in zip(chosen, evidence, strict=True)
             )
         )
     raise ScopeAssessmentError(

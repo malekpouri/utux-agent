@@ -29,9 +29,19 @@ Fill the same template for the claim and for every passage:
 - causal: true if the text states that one thing causes another.
 
 When the claim and a passage state the same restriction, outcome or
-comparator, write it with exactly the same phrase in both, so that code can
-match them. Write phrases in lower case.
+comparator, write it with exactly the same phrase in both. Write phrases in
+lower case.
+
+For each passage, wherever its population, conditions or outcome differ
+from the claim's, add a relation for that slot in "relations":
+
+- same: they mean the same; only the wording differs.
+- claim_broader: the claim covers more than the passage, for example all
+  mammals where the passage has mice, or no dose where the passage has a
+  low dose.
+- claim_narrower: the claim covers less than the passage.
+- different: they are about different things.
 
 Answer with one JSON object and nothing else:
 
-{"claim": {template}, "evidence": [{"pair": "1", ...template}]}
+{"claim": {template}, "evidence": [{"pair": "1", ...template, "relations": {"population": "same"}}]}
