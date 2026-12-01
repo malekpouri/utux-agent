@@ -363,3 +363,54 @@ def test_valid_traces_round_trip(path: Path) -> None:
 def test_invalid_traces_are_refused(path: Path) -> None:
     with pytest.raises(ContractValidationError):
         VerificationTrace.from_json(path.read_text(encoding="utf-8"), path.name)
+
+
+# Unchecked sources in the ledger entry (maintainer, PR #76 review) ---------------------------
+
+
+def test_an_unchecked_source_appears_in_the_ledger_entry_with_its_reason() -> None:
+    from utux.verification.record import unchecked_evidence
+
+    verdict = ClaimVerdict(
+        status=ClaimStatus.VERIFIED,
+        confidence=Confidence.MEDIUM,
+        needs_human=False,
+        reasons=(Reason.NO_TEXT,),
+        unchecked_sources=(("doi:10.0000/unchecked", Reason.NO_TEXT),),
+    )
+    checked = source_evidence(
+        SOURCE,
+        SourceLabel.ENTAILS,
+        SourceLabel.ENTAILS,
+        [_candidate("p-a-0", 0, "Method A outperforms method B")],
+        [_pair("p-a-0", AgreementLabel.ENTAILS, 0, "Method A outperforms method B on X.")],
+        (),
+    )
+    assert checked is not None
+    entry = ledger_entry(
+        CLAIM,
+        verdict,
+        [checked, *unchecked_evidence(verdict)],
+        check_id="k-000221",
+        checked_at="2026-12-01T10:00:00Z",
+        sources=[SOURCE, "doi:10.0000/unchecked"],
+        audit_sample=False,
+    )
+    unchecked = entry.evidence[1]
+    assert unchecked.model_dump(mode="json") == {
+        "evidence_type": "unchecked_source",
+        "source_id": "doi:10.0000/unchecked",
+        "reason": "no_text",
+    }
+    ClaimLedgerEntry.validate_document(json.loads(entry.to_json()), "entry")
+
+
+@pytest.mark.parametrize("reason", ["citation_not_supporting", "overgeneralisation", "maybe"])
+def test_an_unchecked_source_takes_only_a_step_failure_as_its_reason(reason: str) -> None:
+    document = json.loads(
+        (Path(__file__).resolve().parents[1] / "fixtures" / "claim_ledger" / "valid"
+         / "literature_verified_with_an_unchecked_source.json").read_text(encoding="utf-8")
+    )  # fmt: skip
+    document["evidence"][1]["reason"] = reason
+    with pytest.raises(ContractValidationError):
+        ClaimLedgerEntry.validate_document(document, "entry")

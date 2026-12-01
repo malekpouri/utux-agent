@@ -222,10 +222,60 @@ def test_unsettled_sources_only_are_insufficient() -> None:
     assert verdict.reasons == (Reason.NO_TEXT, Reason.NO_EVIDENCE_FOUND)
 
 
-def test_an_unavailable_second_assessor_on_any_source_blocks_verified() -> None:
-    verdict = _combine(_v(V, sid="a"), _v(UV, Reason.SECOND_ASSESSOR_UNAVAILABLE, sid="b"))
-    assert verdict.status is UV
-    assert Reason.SECOND_ASSESSOR_UNAVAILABLE in verdict.reasons
+# Unchecked sources and failed references (maintainer, PR #76 review) ------------------------
+
+
+def _unchecked(reason: Reason, sid: str) -> tuple[SourceVerdict, SourceInput]:
+    source = _source(None, None, failure=reason, source_id=f"doi:10.0000/{sid}")
+    return decide_source(source), source
+
+
+@pytest.mark.parametrize(
+    "reason", [Reason.NO_TEXT, Reason.NO_EVIDENCE_FOUND, Reason.SECOND_ASSESSOR_UNAVAILABLE]
+)
+def test_an_unchecked_source_beside_a_verifying_one_keeps_verified_at_medium(
+    reason: Reason,
+) -> None:
+    # Before the review, an unavailable assessor on any source blocked verified.
+    verdict, source = _unchecked(reason, "b")
+    claim = combine(
+        ClaimKind.FINDING, (_v(V, sid="a"), verdict), (_source(source_id="doi:10.0000/a"), source)
+    )
+    assert (claim.status, claim.confidence) == (V, Confidence.MEDIUM)
+    assert claim.unchecked_sources == (("doi:10.0000/b", reason),)
+    assert reason in claim.reasons
+    # An unchecked source is not a citation that fails to support the claim.
+    assert Reason.CITATION_NOT_SUPPORTING not in claim.reasons
+    assert claim.citations_not_supporting == ()
+
+
+def test_an_unchecked_source_beside_partial_support_follows_the_support() -> None:
+    verdict, source = _unchecked(Reason.SECOND_ASSESSOR_UNAVAILABLE, "b")
+    claim = combine(
+        ClaimKind.FINDING, (_v(PS, sid="a"), verdict), (_source(source_id="doi:10.0000/a"), source)
+    )
+    assert (claim.status, claim.confidence) == (PS, Confidence.LOW)
+
+
+def test_without_a_supporting_source_an_unavailable_assessor_leaves_it_unverified() -> None:
+    verdict, source = _unchecked(Reason.SECOND_ASSESSOR_UNAVAILABLE, "b")
+    claim = combine(
+        ClaimKind.FINDING, (_v(CO, sid="a"), verdict), (_source(source_id="doi:10.0000/a"), source)
+    )
+    assert claim.status is UV
+    alone = combine(ClaimKind.FINDING, (verdict,), (source,))
+    assert alone.status is UV
+    assert alone.reasons == (Reason.SECOND_ASSESSOR_UNAVAILABLE,)
+
+
+def test_a_reference_that_failed_the_existence_check_makes_the_claim_unverified() -> None:
+    claim = combine(
+        ClaimKind.FINDING,
+        (_v(V, sid="a"), _v(V, sid="b")),
+        (_source(source_id="doi:10.0000/a"), _source(source_id="doi:10.0000/b")),
+        failed_references=("doi:10.0000/b",),
+    )
+    assert (claim.status, claim.confidence) == (UV, Confidence.LOW)
 
 
 def test_a_source_that_needs_a_human_makes_the_claim_need_one() -> None:
