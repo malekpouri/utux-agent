@@ -27,19 +27,30 @@ as data, and the request has temperature 0. A deterministic comparator,
 | `study_type` | `experimental`, `observational`, `review`, `other` or `none` |
 | `causal` | Whether the text states causation |
 
-The prompt asks for the same phrase in both templates where the claim and
-the passage state the same restriction, outcome or comparator. Code
-compares phrases without case or extra spaces.
+Where the phrases of `population`, `conditions` or `outcome` differ between
+the claim and a passage, ignoring case and extra spaces, the model picks a
+relation for that slot from a fixed set (maintainer, PR #74 review):
+
+| Relation | Meaning |
+| --- | --- |
+| `same` | They mean the same; only the wording differs ("adult mice" and "mice, adults") |
+| `claim_broader` | The claim covers more than the passage |
+| `claim_narrower` | The claim covers less than the passage |
+| `different` | They are about different things |
+
+A slot that differs without a relation, or with an unknown one, fails the
+check. A relation for a slot that does not differ is ignored. The model
+never names a flag.
 
 ## The flags
 
 | Flag | Severity | Raised when |
 | --- | --- | --- |
 | `direction_mismatch` | critical | One side increases and the other decreases |
-| `causal_overreach` | critical | The claim is causal and the evidence observational. Controlled experiments and ablations support causal language (RFC-002, Pending for v0.1) |
+| `causal_overreach` | critical | The claim is causal and the evidence observational. Controlled experiments and ablations support causal language (RFC-001 S4, amended 1 Dec 2026) |
 | `magnitude_mismatch` | critical | A claim number matches no evidence number of its unit at the claim's shown precision, or matches only one of another kind (relative against absolute change, or points) |
-| `overgeneralisation` | major | A restriction of the evidence (population, dataset or conditions) is missing from the claim |
-| `metric_mismatch` | major | The claim names an outcome the evidence does not, when the evidence names outcomes |
+| `overgeneralisation` | major | The relation of `population` or `conditions` is `claim_broader` |
+| `metric_mismatch` | major | The relation of `outcome` is `different` |
 | `certainty_escalation` | minor | Hedged evidence stated as established |
 | `missing_comparator` | minor | The evidence has a comparator and the claim drops it |
 
@@ -61,6 +72,7 @@ claim or the passage. Otherwise the answer fails the check.
 An answer is asked once more, with the problem named, if:
 - it is not valid JSON or does not fit the template;
 - a pair is missing or doubled;
+- a slot differs without a relation, or a relation is unknown;
 - a number is not in its text.
 
 A second failure raises `ScopeAssessmentError`.
