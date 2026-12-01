@@ -13,6 +13,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+
+from utux.errors import EvidenceLocalisationError
+from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
+from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
+from utux.schemas.claim_ledger import CheckedText, ExtractionQuality, Reason
+from utux.schemas.source_record import SourceRecord
+from utux.sources.passages import split_passages
+from utux.sources.store import StoredSource
 from utux.verification.evidence import (
     EVIDENCE_PROMPT,
     FULL_TEXT_K,
@@ -22,14 +30,6 @@ from utux.verification.evidence import (
     retrieve,
     tokens,
 )
-
-from utux.errors import EvidenceLocalisationError
-from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
-from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
-from utux.schemas.claim_ledger import CheckedText, ExtractionQuality, Reason
-from utux.schemas.source_record import SourceRecord
-from utux.sources.passages import split_passages
-from utux.sources.store import StoredSource
 
 MODEL = "synthetic/evidence"
 CLAIM = "Synthetic method A reached 81.0 percent accuracy on dataset X."
