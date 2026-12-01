@@ -102,7 +102,7 @@ uv run utux init ~/utux-data/biomcp-project --budget-usd 1 \
   --data-policy external_allowed --domain-pack bio-pilot
 uv run utux mcp approve ~/utux-data/biomcp-project biomcp --by a01
 uv run utux mcp record ~/utux-data/biomcp-project biomcp --out ~/utux-data/biomcp-recordings \
-  --call 'search={"entity": "article", "keyword": ["BRAF V600E melanoma vemurafenib"], "limit": 3, "json": true}' \
+  --call 'search={"entity": "article", "keyword": ["BRAF V600E melanoma vemurafenib"], "source": "pubmed", "sort": "relevance", "limit": 3, "json": true}' \
   --call 'get={"entity": "article", "id": "22663011", "json": true}' \
   --call 'get={"entity": "article", "id": "9990000009", "json": true}'
 ```
@@ -125,17 +125,21 @@ UTUX_MCP_LIVE_PROJECT=~/utux-data/biomcp-project \
 ```
 
 **What the recordings of 2026-11-30 settled.**
-- **Search's free-text field:** `keyword`, an array of strings. BioMCP
-  refuses `query` for articles.
-- **Get's answer:** its structure, with `abstract_text` for the abstract.
+- **Search:** sent as `{"entity": "article", "keyword": [<query>],
+  "source": "pubmed", "sort": "relevance", "limit": <n>, "json": true}`.
+  BioMCP refuses `query` for articles. With `source: pubmed` it searches
+  PubMed only, leaves out retracted articles and keeps Semantic Scholar off.
+  The schema allows `limit` up to 25 and a keyword of up to 256 characters,
+  so a search asks for at most 25 and a longer query is cut at a word.
+  Rows carry `pmid`, `title`, `journal`, `date`, `source` and
+  `is_retracted`, and no authors; a row marked retracted is left out.
+- **Get:** the structure of its answer, with `abstract_text` for the
+  abstract.
 - **A missing PMID:** BioMCP answers with `isError` and "Error: article
   '<pmid>' not found."
 
-A failure now quotes the first 200 characters of BioMCP's error text, with
-the manifest's key values scrubbed.
-
-**Still unconfirmed:** the shape of a successful article search, which the
-live test settles.
+A failure quotes the first 200 characters of BioMCP's error text, with the
+manifest's key values scrubbed.
 
 **BioMCP's own `biomcp` tool runs any of its commands.** No manifest allows
 it, so it is never listed or called through utux, and `utux mcp record`
