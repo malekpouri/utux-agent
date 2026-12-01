@@ -31,7 +31,7 @@ def _search(arguments: Mapping[str, JsonValue]) -> ToolResult:
 def _get(arguments: Mapping[str, JsonValue]) -> ToolResult:
     if arguments.get("id") == KNOWN.removeprefix("pmid:"):
         return ToolResult(text=_text("article_known.json"), is_error=False)
-    return ToolResult(text="Article not found: synthetic", is_error=True)
+    return ToolResult(text=_text("article_not_found.txt"), is_error=True)
 
 
 class TestPubMedSource(LiteratureSourceConformance):

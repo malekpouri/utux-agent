@@ -31,6 +31,7 @@ TOOLS = [
     {"name": "big", "description": "Return many characters.", "inputSchema": {"type": "object"}},
     {"name": "fail", "description": "Fail as a tool.", "inputSchema": {"type": "object"}},
     {"name": "hidden", "description": "Not in the manifest.", "inputSchema": {"type": "object"}},
+    {"name": "biomcp", "description": "Runs any command.", "inputSchema": {"type": "object"}},
 ]
 
 

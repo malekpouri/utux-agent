@@ -51,6 +51,8 @@ def test_the_bio_pilot_pack_defines_biomcp_pinned_and_with_two_tools() -> None:
     assert (manifest.name, manifest.command, manifest.args) == ("biomcp", "biomcp", ("serve",))
     assert manifest.version == "0.9.3"
     assert manifest.tools == ("search", "get")
+    # BioMCP's own "biomcp" tool runs any of its commands: never allowed.
+    assert "biomcp" not in manifest.tools
     # Optional keys, passed only when set; no other variable reaches the server.
     assert set(manifest.credentials) == {"NCBI_API_KEY", "S2_API_KEY"}
     assert manifest.hosts

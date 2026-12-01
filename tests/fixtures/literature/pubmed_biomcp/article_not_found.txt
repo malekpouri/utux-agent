@@ -1,0 +1,3 @@
+Error: article '9990000009' not found.
+
+Try searching: biomcp search article -q "9990000009"

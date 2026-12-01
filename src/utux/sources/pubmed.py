@@ -5,15 +5,21 @@ through its typed `search` and `get` tools with `entity: article`, and
 `json: true` asks for its JSON answer (its MCP reference). The source asks
 for PMIDs only, `pmid:<digits>`, and reads the abstract as the text.
 
-**Unconfirmed.** BioMCP's documentation names some fields but shows no
-example output, so the argument names below and the fields read from the
-answer are an assumption, held in this module's constants. The maintainer
-records real answers with `utux mcp record`; the live test
-(`tests/integration/test_biomcp_live.py`) checks them, and a mismatch is
-fixed here.
+**Against the recordings.** The maintainer recorded BioMCP 0.9.3's answers
+on 2026-11-30. Its `search` schema has `keyword`, an array of strings, as
+the free-text field; it refuses `query` for articles ("unknown article
+search field: query"). A `get` answer holds `pmid`, `title`, `journal`,
+`date` (`YYYY-MM-DD`), `authors` (names) and `abstract_text`. A missing
+PMID gives `isError` with "Error: article '<pmid>' not found." The shape
+of a successful search, asked as `keyword`, `source: pubmed` and `sort:
+relevance`, holds rows under `results` with `pmid`, `title`, `journal`,
+`date`, `source` and `is_retracted`, and no authors. The schema limits
+`limit` to 25 and a keyword to 256 characters: a search asks for at most
+25, and a longer query is cut at a word within 256 characters.
 """
 
 import json
+import os
 import re
 from collections.abc import Mapping
 
@@ -36,16 +42,36 @@ GET_TOOL = "get"
 ENTITY = "article"
 """Unconfirmed: the tools and their entity, from BioMCP's MCP reference."""
 
+QUERY_FIELD = "keyword"
+"""The recorded schema's free-text field of `search`, an array of strings."""
+
+SEARCH_OPTIONS: dict[str, JsonValue] = {"source": "pubmed", "sort": "relevance"}
+"""PubMed only, by relevance: BioMCP then leaves out retracted articles and
+keeps Semantic Scholar off (maintainer's recordings, 2026-11-30)."""
+
+MAX_LIMIT = 25
+MAX_KEYWORD_CHARACTERS = 256
+"""The recorded schema's limits: `limit` from 1 to 25, a keyword of 1 to 256 characters."""
+
 ROWS = "results"
+"""Where a recorded search answer holds its rows."""
+
 PMID, TITLE, JOURNAL, DATE, AUTHORS, ABSTRACT = (
     "pmid",
     "title",
     "journal",
     "date",
     "authors",
-    "abstract",
+    "abstract_text",
 )
-"""Unconfirmed: the keys read from BioMCP's JSON answers."""
+"""The keys read from a recorded `get` answer; search rows have the same, without authors."""
+
+RETRACTED = "is_retracted"
+
+SCRUBBED_VARIABLES = ("NCBI_API_KEY", "S2_API_KEY")
+"""The credentials BioMCP's manifest passes to it; their values are never quoted."""
+
+ERROR_CHARACTERS = 200
 
 _PMID = re.compile(r"^pmid:([0-9]+)$")
 _YEAR = re.compile(r"^([12][0-9]{3})")
@@ -77,12 +103,13 @@ class PubMedSource:
         except ToolProviderError as error:
             raise LiteratureUnavailableError(f"{NAME}: {error}") from None
         if result.is_error:
-            text = result.text[:200]
+            text = _scrub(result.text)[:ERROR_CHARACTERS]
+            quoted = " ".join(text.split())
             if _RATE_LIMIT.search(text):
-                raise LiteratureRateLimitError(f"{NAME}: BioMCP reported a rate limit")
+                raise LiteratureRateLimitError(f"{NAME}: BioMCP reported a rate limit: {quoted}")
             if _NOT_FOUND.search(text):
-                raise LiteratureNotFoundError(f"{NAME}: BioMCP found no such article")
-            raise LiteratureUnavailableError(f"{NAME}: BioMCP reported a failure")
+                raise LiteratureNotFoundError(f"{NAME}: BioMCP found no such article: {quoted}")
+            raise LiteratureUnavailableError(f"{NAME}: BioMCP reported a failure: {quoted}")
         try:
             return json.loads(result.text)
         except ValueError:
@@ -92,7 +119,14 @@ class PubMedSource:
         """Articles BioMCP finds for a query, at most `limit`."""
         check_search(query, limit)
         answer = self._answer(
-            SEARCH_TOOL, {"entity": ENTITY, "query": query, "limit": limit, "json": True}
+            SEARCH_TOOL,
+            {
+                "entity": ENTITY,
+                QUERY_FIELD: [_keyword(query)],
+                **SEARCH_OPTIONS,
+                "limit": min(limit, MAX_LIMIT),
+                "json": True,
+            },
         )
         rows = answer.get(ROWS) if isinstance(answer, dict) else None
         if not isinstance(rows, list):
@@ -101,6 +135,8 @@ class PubMedSource:
         for row in rows[:limit]:
             if not isinstance(row, dict):
                 raise LiteratureInvalidResponseError(f"{NAME}: a search row is not an object")
+            if row.get(RETRACTED) is True:
+                continue
             works.append(_metadata(row, None))
         return tuple(works)
 
@@ -131,6 +167,25 @@ class PubMedSource:
             licence=None,
             extraction_method=None if text is None else "biomcp_article",
         )
+
+
+def _keyword(query: str) -> str:
+    """The query as one keyword, cut at a word within the schema's 256 characters."""
+    text = " ".join(query.split())
+    if len(text) <= MAX_KEYWORD_CHARACTERS:
+        return text
+    head = text[: MAX_KEYWORD_CHARACTERS + 1]
+    # A word longer than the limit is cut inside the word.
+    return head.rsplit(" ", 1)[0] if " " in head else text[:MAX_KEYWORD_CHARACTERS]
+
+
+def _scrub(text: str) -> str:
+    """BioMCP's text without the values of the credentials it is given."""
+    for name in SCRUBBED_VARIABLES:
+        value = os.environ.get(name, "").strip()
+        if value:
+            text = text.replace(value, "[redacted]")
+    return text
 
 
 def _text(value: object) -> str | None:

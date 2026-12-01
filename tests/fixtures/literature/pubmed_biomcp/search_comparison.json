@@ -1,25 +1,59 @@
 {
+  "query": "synthetic method comparison",
+  "sort": "relevance",
+  "semantic_scholar_enabled": false,
+  "source_plan": {
+    "candidate_sources": [
+      "pubmed"
+    ],
+    "enrichment_sources": []
+  },
+  "ranking_policy": "synthetic",
+  "pagination": {
+    "offset": 0,
+    "limit": 3,
+    "returned": 3,
+    "total": 3,
+    "has_more": false,
+    "next_page_token": null
+  },
+  "complete": true,
+  "count": 3,
   "results": [
     {
       "pmid": "9990000001",
       "title": "A synthetic method comparison in cultured cells.",
       "journal": "Synthetic Journal of Methods",
       "date": "2021-03-04",
-      "authors": ["Jane Doe", "Ann Roe"]
+      "source": "pubmed",
+      "is_retracted": null
     },
     {
       "pmid": "9990000002",
       "title": "Another synthetic study of a method.",
       "journal": "Synthetic Reports",
-      "date": "2019",
-      "authors": ["Li Wu"]
+      "date": "2019-11-02",
+      "source": "pubmed",
+      "is_retracted": null
     },
     {
       "pmid": "9990000003",
       "title": "A third synthetic comparison.",
-      "journal": null,
-      "date": null,
-      "authors": []
+      "journal": "Synthetic Letters",
+      "date": "2018-01-15",
+      "source": "pubmed",
+      "is_retracted": null
     }
-  ]
+  ],
+  "_meta": {
+    "warnings": [
+      {
+        "code": "synthetic",
+        "message": "Synthetic warning."
+      }
+    ],
+    "next_commands": [
+      "synthetic next command"
+    ]
+  }
 }
