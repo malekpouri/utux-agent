@@ -23,11 +23,16 @@ PASSAGE = "In mice, synthetic drug D may lower blood pressure by 12 percent comp
 
 
 class _Direct:
+    """Calls the provider and keeps each raw answer, which is synthetic, for a failure."""
+
     def __init__(self) -> None:
         self._provider = openrouter()
+        self.answers: list[str] = []
 
     def call(self, request: ModelRequest, **options: object) -> ModelResponse:
-        return self._provider.complete(request)
+        response = self._provider.complete(request)
+        self.answers.append(response.content)
+        return response
 
 
 @pytest.mark.skipif(
@@ -54,8 +59,15 @@ def test_a_real_models_templates_raise_the_plain_flags(
         rationale="Synthetic.",
     )
     model = os.environ.get("UTUX_LIVE_SCOPE_MODEL", "openai/gpt-4o-mini")
-    result = assess_scope(
-        claim, {(pair.source_id, pair.passage_id): PASSAGE}, [pair], _Direct(), model=model
-    )
-    (scoped,) = result.pairs
-    assert expected <= {entry.flag for entry in scoped.flags}
+    caller = _Direct()
+    try:
+        result = assess_scope(
+            claim, {(pair.source_id, pair.passage_id): PASSAGE}, [pair], caller, model=model
+        )
+        (scoped,) = result.pairs
+        assert expected <= {entry.flag for entry in scoped.flags}, scoped
+    except BaseException:
+        # The texts are synthetic: print the model's raw answers to diagnose.
+        for number, answer in enumerate(caller.answers, start=1):
+            print(f"--- raw answer {number} ---\n{answer}")
+        raise

@@ -367,3 +367,83 @@ def test_the_relations_are_kept_with_the_pair() -> None:
         CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([GOOD]), model=MODEL
     )
     assert dict(result.pairs[0].relations) == {"population": "claim_broader"}
+
+
+# After the second live test (maintainer, PR #74) --------------------------------------------
+
+
+def test_a_restriction_the_claim_lacks_is_claim_broader_by_rule() -> None:
+    # (a) The evidence has "mice"; the claim has none: claim_broader in code,
+    # whatever the model says, and without asking it.
+    claim, evidence = _slots(population=[]), _slots(population=["mice"])
+    assert _flags(claim, evidence) == {ScopeFlag.OVERGENERALISATION}
+    assert _flags(claim, evidence, population="same") == {ScopeFlag.OVERGENERALISATION}
+    claim, evidence = _slots(conditions=[]), _slots(conditions=["at low dose"])
+    assert _flags(claim, evidence, conditions="claim_narrower") == {ScopeFlag.OVERGENERALISATION}
+
+
+def test_a_restriction_only_the_claim_has_needs_no_relation_and_raises_nothing() -> None:
+    assert _flags(_slots(population=["adult mice"]), _slots(population=[])) == set()
+
+
+def test_an_outcome_the_claim_does_not_name_needs_no_relation() -> None:
+    assert _flags(_slots(outcome=[]), _slots(outcome=["blood pressure"])) == set()
+
+
+def test_relations_never_change_the_fixed_comparisons() -> None:
+    # (b) Certainty, direction, study type and numbers are compared by fixed
+    # rules; relations for them, or any other, change nothing.
+    claim = _slots(certainty="established", causal=True, direction="increase")
+    evidence = _slots(certainty="hedged", study_type="observational", direction="decrease")
+    expected = {
+        ScopeFlag.CERTAINTY_ESCALATION,
+        ScopeFlag.CAUSAL_OVERREACH,
+        ScopeFlag.DIRECTION_MISMATCH,
+    }
+    assert _flags(claim, evidence) == expected
+    relations = {
+        "certainty": "same", "study_type": "same", "direction": "same", "magnitude": "same",
+    }  # fmt: skip
+    assert _flags(claim, evidence, **relations) == expected
+
+
+LIVE_CASE_ONE = {
+    # The shape of the first live failure: the claim drops "in mice" and "may".
+    "claim": _template(population=[], comparator="placebo", certainty="established"),
+    "evidence": [
+        {
+            "pair": "1",
+            **_template(population=["mice"], comparator="placebo", certainty="hedged"),
+            "relations": {"population": "same"},
+        }
+    ],
+}
+
+
+def test_the_first_live_case_raises_overgeneralisation_and_certainty_escalation() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([LIVE_CASE_ONE]), model=MODEL
+    )
+    assert {e.flag for e in result.pairs[0].flags} == {
+        ScopeFlag.OVERGENERALISATION,
+        ScopeFlag.CERTAINTY_ESCALATION,
+    }
+
+
+def test_a_relation_for_a_slot_that_takes_none_is_ignored_and_counted() -> None:
+    # (c) The second live failure: "magnitude takes no relation", twice.
+    answer = {
+        "claim": GOOD["claim"],
+        "evidence": [
+            {
+                **GOOD["evidence"][0],
+                "relations": {"population": "claim_broader", "magnitude": "same"},
+            }
+        ],
+    }
+    caller = _Caller([answer])
+    result = assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    assert len(caller.calls) == 1
+    (pair,) = result.pairs
+    assert pair.ignored_relations == ("magnitude",)
+    assert dict(pair.relations) == {"population": "claim_broader"}
