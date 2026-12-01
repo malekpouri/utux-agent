@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "run_id": "vr-000001",
+  "started_at": "2026-12-01T10:00:00Z",
+  "finished_at": "2026-12-01T10:01:00Z",
+  "routing": {
+    "verifier_s1": {
+      "tier": "light",
+      "model": "openai/gpt-4o-mini"
+    },
+    "verifier_s2": {
+      "tier": "light",
+      "model": "openai/gpt-4o-mini"
+    },
+    "verifier_s3": {
+      "tier": "standard",
+      "model": "openai/gpt-4.1-mini"
+    },
+    "verifier_s4": {
+      "tier": "standard",
+      "model": "openai/gpt-4.1-mini"
+    },
+    "verifier_s5": {
+      "tier": "strong",
+      "model": "anthropic/claude-haiku-5.5"
+    }
+  },
+  "independence": {
+    "s3_model": "openai/gpt-4.1-mini",
+    "s3_family": "openai",
+    "s3_family_source": "prefix",
+    "s5_model": "anthropic/claude-haiku-5.5",
+    "s5_family": "anthropic",
+    "s5_family_source": "prefix",
+    "same_model_baseline": false
+  },
+  "units_checked": 1,
+  "units_not_checked": [],
+  "claims": [
+    "C001"
+  ],
+  "claims_cached": [],
+  "claims_not_checked": [],
+  "result": "verified",
+  "stopped_by": null
+}

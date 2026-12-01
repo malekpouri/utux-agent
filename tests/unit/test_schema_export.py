@@ -35,6 +35,7 @@ EXPECTED = {
     "existence_item",
     "mcp_server_manifest",
     "verification_trace",
+    "verification_run",
 }
 
 
@@ -151,6 +152,7 @@ FIXTURE_DIRECTORY = {
     "existence_item": "existence_item",
     "mcp_server_manifest": "mcp/manifest",
     "verification_trace": "verification_trace",
+    "verification_run": "verification_run",
 }
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 NOTE = (
