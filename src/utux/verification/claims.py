@@ -1,0 +1,310 @@
+"""S1, atomic claim extraction (RFC-001, step S1; M2-08).
+
+A model splits a text unit into atomic claims, each with its cited keys, a
+kind and a verbatim excerpt of the unit. Code then checks the answer, as
+RFC-001 S1 asks:
+
+- **Every claim maps to a span of the input.** The span is where the
+  excerpt is found in the unit, after whitespace normalisation. Of several
+  places, the first at or after the previous claim's is taken whose
+  sentence carries all the claim's citations, else the first at or after it.
+- **Every citation key exists.** A key the unit cites that the bibliography
+  lacks refuses the unit before any call (`CitationKeyError`); a claim that
+  cites a key the unit does not cite fails the check.
+- **No citing sentence is left without a claim.** Sentences are those of
+  the shared splitter (`passages@1`, as for an abstract).
+
+An answer that fails a check is asked once more, with the problem named;
+a second failure raises `ClaimExtractionError`. A claim without a citation
+gets `insufficient_evidence` with `no_source` (RFC-001 S1, "Failure").
+
+Citations are Pandoc citations: `[@key]`, `[@key1; @key2, p. 3]`, and
+`@key` in the text. An address such as `x@example.org` is not a citation.
+"""
+
+import json
+import re
+from collections.abc import Collection
+from dataclasses import dataclass
+from importlib.resources import files
+from typing import Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from utux.errors import CitationKeyError, ClaimExtractionError
+from utux.interfaces.model_provider import Message, MessageRole, ModelRequest, ModelResponse
+from utux.schemas.claim_ledger import CheckedText, ClaimKind, ClaimStatus, Reason, Span
+from utux.schemas.common import ClaimId, NonEmptyText
+from utux.sources.passages import split_passages
+
+CLAIM_PROMPT = "claim-extraction@1"
+ACTOR = "verifier:s1"
+INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
+TIMEOUT_SECONDS = 120.0
+
+# A Pandoc citation key after `@`, not preceded by a letter, digit or `@`.
+_KEY = re.compile(r"(?<![\w@])@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*[\w])")
+_FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
+
+
+class ModelCaller(Protocol):
+    """What S1 needs to call a model; `LoggedModelCaller` is one."""
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        """Make one model call."""
+        ...
+
+
+@dataclass(frozen=True)
+class TextUnit:
+    """A sentence or paragraph of a document, where it starts in its file, in code points."""
+
+    file: str
+    start: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Prompt:
+    """A versioned prompt of S1."""
+
+    version: str
+    text: str
+
+
+def load_claim_prompt() -> Prompt:
+    """The prompt `CLAIM_PROMPT`, from the package."""
+    text = files("utux.verification").joinpath(f"prompts/{CLAIM_PROMPT}.md").read_text("utf-8")
+    return Prompt(CLAIM_PROMPT, text)
+
+
+class ExtractedClaim(BaseModel):
+    """A claim of S1: its id, text, span, cited sources and kind (RFC-001 S1, "Output")."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    claim_id: ClaimId
+    text: NonEmptyText
+    span: Span
+    cited_sources: tuple[NonEmptyText, ...]
+    kind: ClaimKind
+
+
+@dataclass(frozen=True)
+class NoSourceVerdict:
+    """A claim without a citation: `insufficient_evidence` with `no_source`."""
+
+    claim_id: str
+    status: ClaimStatus = ClaimStatus.INSUFFICIENT_EVIDENCE
+    reasons: tuple[Reason, ...] = (Reason.NO_SOURCE,)
+
+
+@dataclass(frozen=True)
+class Extraction:
+    """The claims of a text unit, and the verdicts of those without a citation."""
+
+    claims: tuple[ExtractedClaim, ...]
+    no_source: tuple[NoSourceVerdict, ...]
+
+
+class _Claim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: NonEmptyText
+    excerpt: NonEmptyText
+    citations: list[NonEmptyText] = Field(default_factory=list)
+    kind: ClaimKind
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claims: list[_Claim]
+
+
+class _Problem(Exception):  # noqa: N818 - an internal signal with the problem text
+    pass
+
+
+def citation_keys(text: str) -> tuple[tuple[str, int, int], ...]:
+    """The Pandoc citation keys of a text, each with the span of its `@key`."""
+    return tuple((m.group(1), m.start(), m.end()) for m in _KEY.finditer(text))
+
+
+def _normalised(text: str) -> tuple[str, list[int]]:
+    """The text with each run of whitespace as one space, and each character's origin."""
+    out: list[str] = []
+    origin: list[int] = []
+    for index, character in enumerate(text):
+        if character.isspace():
+            if out and out[-1] == " ":
+                continue
+            out.append(" ")
+        else:
+            out.append(character)
+        origin.append(index)
+    return "".join(out), origin
+
+
+def excerpt_places(text: str, excerpt: str) -> list[tuple[int, int]]:
+    """Every span of an excerpt in a text, after whitespace normalisation of both."""
+    haystack, origin = _normalised(text)
+    needle = " ".join(excerpt.split())
+    if not needle:
+        return []
+    return [
+        (origin[m.start()], origin[m.start() + len(needle) - 1] + 1)
+        for m in re.finditer(re.escape(needle), haystack)
+    ]
+
+
+def _place(
+    places: list[tuple[int, int]],
+    previous: int,
+    sentences: list[tuple[int, int, set[str]]],
+    cited: set[str],
+) -> tuple[int, int]:
+    """The place of a claim's excerpt among several.
+
+    It is the first at or after the previous claim's start whose sentence
+    carries all the claim's citations, else the first at or after it.
+    """
+    later = [p for p in places if p[0] >= previous] or places
+    for place in later:
+        keys = set().union(*(k for b, e, k in sentences if b <= place[0] < e))
+        if cited <= keys:
+            return place
+    return later[0]
+
+
+def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extraction:
+    markers = citation_keys(unit.text)
+    sentences = [
+        (b, e, {key for key, m, _ in markers if b <= m < e})
+        for b, e in (p.offsets for p in split_passages(unit.text, CheckedText.ABSTRACT))
+    ]
+    claims: list[ExtractedClaim] = []
+    previous = 0
+    for number, claim in enumerate(answer.claims, start=first):
+        places = excerpt_places(unit.text, claim.excerpt)
+        if not places:
+            raise _Problem(f"claim {number - first + 1}: its excerpt is not in the text unit")
+        unknown = sorted(set(claim.citations) - cited)
+        if unknown:
+            raise _Problem(
+                f"claim {number - first + 1} cites {', '.join(unknown)}, which the text unit "
+                "does not cite"
+            )
+        span = _place(places, previous, sentences, set(claim.citations))
+        previous = span[0]
+        claims.append(
+            ExtractedClaim(
+                claim_id=f"C{number:03d}",
+                text=" ".join(claim.text.split()),
+                span=Span(file=unit.file, start=unit.start + span[0], end=unit.start + span[1]),
+                cited_sources=tuple(dict.fromkeys(claim.citations)),
+                kind=claim.kind,
+            )
+        )
+    for index, (begin, end, keys) in enumerate(sentences, start=1):
+        if not keys:
+            continue
+        local = [(c.span.start - unit.start, c.span.end - unit.start) for c in claims]
+        if not any(s < end and e > begin for s, e in local):
+            raise _Problem(f"sentence {index} carries a citation but gives no claim")
+    return Extraction(
+        claims=tuple(claims),
+        no_source=tuple(NoSourceVerdict(c.claim_id) for c in claims if not c.cited_sources),
+    )
+
+
+def _parse(content: str) -> _Answer:
+    text = content.strip()
+    fenced = _FENCE.match(text)
+    if fenced is not None:
+        text = fenced.group(1)
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise _Problem("the answer is not a JSON object") from None
+    if not isinstance(document, dict):
+        raise _Problem("the answer is not a JSON object")
+    try:
+        return _Answer.model_validate(document)
+    except ValidationError as error:
+        raise _Problem(
+            "; ".join(
+                f"{'.'.join(str(p) for p in e['loc']) or 'answer'}: {e['msg']}"
+                for e in error.errors(include_url=False)
+            )
+        ) from None
+
+
+def extract_claims(
+    unit: TextUnit,
+    bibliography: Collection[str],
+    caller: ModelCaller,
+    *,
+    model: str,
+    first_number: int = 1,
+) -> Extraction:
+    """The atomic claims of a text unit, checked by the rules of RFC-001 S1.
+
+    Claims are numbered from `first_number`: `C001`, `C002` and so on.
+
+    Raises:
+        CitationKeyError: The unit cites a key the bibliography lacks;
+            nothing is sent.
+        ClaimExtractionError: The model's answer failed the checks twice.
+        ModelProviderError: The call failed, as the caller raises it.
+    """
+    keys = list(dict.fromkeys(key for key, _, _ in citation_keys(unit.text)))
+    missing = [key for key in keys if key not in set(bibliography)]
+    if missing:
+        raise CitationKeyError(
+            f"{unit.file}: the text cites {', '.join(missing)}, which the bibliography does not "
+            "have; nothing was checked"
+        )
+    prompt = load_claim_prompt()
+    asked = (
+        f"<text_unit>\n{unit.text}\n</text_unit>\n\n"
+        f"Citation keys in the text unit: {', '.join(keys) if keys else 'none'}"
+    )
+    problem = ""
+    for attempt in range(2):
+        user = (
+            asked
+            if attempt == 0
+            else asked
+            + "\n\nYour previous answer was not valid: "
+            + problem
+            + "\nAnswer again with a single JSON object and nothing else."
+        )
+        response = caller.call(
+            ModelRequest(
+                model=model,
+                messages=(
+                    Message(role=MessageRole.SYSTEM, content=prompt.text),
+                    Message(role=MessageRole.USER, content=user),
+                ),
+                timeout_seconds=TIMEOUT_SECONDS,
+                temperature=0.0,
+            ),
+            actor=ACTOR,
+            prompt_version=prompt.version,
+            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+        )
+        try:
+            return _check(unit, set(keys), _parse(response.content), first_number)
+        except _Problem as error:
+            problem = str(error)
+    raise ClaimExtractionError(
+        f"{unit.file}: the claims of the text unit failed the checks of RFC-001 S1 twice: {problem}"
+    )
