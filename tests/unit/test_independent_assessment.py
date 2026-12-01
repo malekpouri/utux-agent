@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from utux.errors import AssessorConfigError, ModelUnavailableError
+from utux.errors import AssessorConfigError, ModelRequestRejectedError, ModelUnavailableError
 from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
 from utux.providers.scripted import ScriptedFailure, ScriptedModelProvider, ScriptedReply
 from utux.schemas.claim_ledger import CheckedText, Reason, SourceLabel
@@ -238,3 +238,41 @@ def test_sources_without_text_are_not_assessed() -> None:
     caller = _Caller([])
     result = _assess(caller, [_source("doi:10.0000/no-text", text=None)])
     assert (result.sources, result.unavailable, caller.calls) == ((), False, [])  # type: ignore[attr-defined]
+
+
+# The cause of an unavailable assessor, for the trace (maintainer, PR #75) --------------------
+
+
+def test_an_unreachable_assessor_keeps_its_cause_scrubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNTHETIC_API_KEY", "sk-synthetic-0123")
+    error = ModelRequestRejectedError(
+        "openrouter: HTTP 404: no endpoints",
+        http_status=404,
+        provider_code="model_not_found",
+        provider_message="No endpoints found for anthropic/synthetic; key sk-synthetic-0123 "
+        + "x" * 400,
+    )
+    result = _assess(_Caller([ScriptedFailure(error)]))
+    failure = result.failure  # type: ignore[attr-defined]
+    assert result.reason is Reason.SECOND_ASSESSOR_UNAVAILABLE  # type: ignore[attr-defined]
+    assert (failure.kind, failure.error_type, failure.http_status, failure.provider_code) == (
+        "model_error",
+        "ModelRequestRejectedError",
+        404,
+        "model_not_found",
+    )
+    assert failure.provider_message is not None
+    assert failure.provider_message.startswith("No endpoints found for anthropic/synthetic")
+    assert "sk-synthetic-0123" not in failure.provider_message
+    assert "[redacted]" in failure.provider_message
+    assert len(failure.provider_message) <= 200
+
+
+def test_an_assessor_that_answers_invalidly_twice_says_so() -> None:
+    result = _assess(_Caller(["not json", "still not json"]))
+    failure = result.failure  # type: ignore[attr-defined]
+    assert (failure.kind, failure.error_type, failure.http_status) == ("invalid_answer", None, None)
+
+
+def test_an_available_assessor_has_no_failure() -> None:
+    assert _assess(_Caller([_answer("entails")])).failure is None  # type: ignore[attr-defined]

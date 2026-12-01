@@ -3,10 +3,12 @@
 The maintainer runs it before merge: `uv run pytest -m live
 tests/integration/test_independent_assessment_live.py`. It needs
 `OPENROUTER_API_KEY`. S5's model is `UTUX_LIVE_S5_MODEL` (default
-`anthropic/claude-3.5-haiku`); S3's, against which the family is checked,
-is `UTUX_LIVE_S3_MODEL` (default `openai/gpt-4o-mini`). It costs a fraction
-of a cent, and prints the model's raw answers, which are synthetic, when it
-fails.
+`anthropic/claude-haiku-5.5`); S3's, against which the family is checked,
+is `UTUX_LIVE_S3_MODEL` (default `openai/gpt-4o-mini`). Both defaults are
+in OpenRouter's list of models (`GET https://openrouter.ai/api/v1/models`,
+read 2026-12-01); `anthropic/claude-3.5-haiku` no longer is. It costs a
+fraction of a cent. When it fails, it prints the model's raw answers, which
+are synthetic, and the cause of an unavailable assessor.
 """
 
 import os
@@ -56,12 +58,13 @@ def test_a_real_model_assesses_two_plain_claims(claim: str, expected: SourceLabe
         (RECORD / "abstract_from_index.json").read_text(encoding="utf-8"), "record"
     )
     caller = _Direct()
+    result = None
     try:
         result = assess_independently(
             claim,
             [StoredSource(record=record, text=TEXT)],
             caller,
-            model=os.environ.get("UTUX_LIVE_S5_MODEL", "anthropic/claude-3.5-haiku"),
+            model=os.environ.get("UTUX_LIVE_S5_MODEL", "anthropic/claude-haiku-5.5"),
             s3_model=os.environ.get("UTUX_LIVE_S3_MODEL", "openai/gpt-4o-mini"),
             families={},
         )
@@ -73,4 +76,6 @@ def test_a_real_model_assesses_two_plain_claims(claim: str, expected: SourceLabe
     except BaseException:
         for number, answer in enumerate(caller.answers, start=1):
             print(f"--- raw answer {number} ---\n{answer}")
+        if result is not None and result.failure is not None:
+            print(f"--- why the assessor was unavailable ---\n{result.failure}")
         raise
