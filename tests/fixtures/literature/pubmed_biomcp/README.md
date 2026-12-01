@@ -17,7 +17,9 @@ only their structure:
 - `search_unknown_field.txt`: the error text of `search` when it is given
   the field `query`, which it refuses for articles. The recorded schema of
   `search` lists `keyword` (an array of strings) as the free-text field.
+- `search_comparison.json`: the field structure of a successful article
+  search (`biomcp-recordings-2`), sent as `{"entity": "article",
+  "keyword": [<query>], "source": "pubmed", "sort": "relevance", "limit":
+  <n>, "json": true}`: its rows under `results`, each with `pmid`,
+  `title`, `journal`, `date`, `source` and `is_retracted`, and no authors.
 
-**Still unconfirmed:** `search_comparison.json`, the shape of a successful
-article search (its rows under `results`); the recording had none, as its
-search used the refused field. The next recording settles it.
