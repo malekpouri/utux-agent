@@ -22,15 +22,21 @@ and the first rule that matches ends it:
 
 - **No source.** No cited source is `insufficient_evidence` with
   `no_source`.
-- **Unverified.** Any `unverified` source, for which the second assessor
-  was unavailable, makes the claim `unverified`: nothing defaults to
-  `verified`.
+- **A failed reference.** A cited reference that failed the citation
+  existence check (ADR-0016) makes the claim `unverified`, whatever else.
 - **Conflict across sources.** Support (`verified` or
   `partially_supported`) beside `contradicted` is `insufficient_evidence`
   with `conflict_across_sources`, for a human.
 - **Support only.** Support beside unsettled sources follows the weakest
   supporting status, and each unsettled source gives
   `citation_not_supporting`.
+- **Unchecked sources.** A source that could not be checked (`no_text`,
+  `no_evidence_found`, `second_assessor_unavailable`) beside a supporting
+  one leaves the claim its support, at confidence at most `medium`; it is
+  listed with its reason (`unchecked_sources`), not as a citation that
+  fails to support (RFC-001 section 5, amended 1 Dec 2026).
+- **Unverified.** With no supporting source, an `unverified` source, for
+  which the second assessor was unavailable, makes the claim `unverified`.
 - **Contradicted.** A contradiction beside unsettled sources is
   `contradicted`.
 - **Unsettled only.** Otherwise the claim is `insufficient_evidence`.
@@ -42,10 +48,11 @@ A quantitative claim with any `degraded` evidence goes to a human with
 `low` otherwise. The 5% audit sample is drawn in `utux.verification.record`.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from utux.schemas.claim_ledger import (
+    STEP_FAILURES,
     AgreementLabel,
     CheckedText,
     ClaimKind,
@@ -123,6 +130,7 @@ class ClaimVerdict:
     needs_human: bool
     reasons: tuple[Reason, ...]
     citations_not_supporting: tuple[str, ...] = field(default=())
+    unchecked_sources: tuple[tuple[str, Reason], ...] = field(default=())
 
 
 def _ordered(reasons: Iterable[Reason]) -> tuple[Reason, ...]:
@@ -181,26 +189,46 @@ def _confidence(
 
 
 def combine(
-    kind: ClaimKind, verdicts: Sequence[SourceVerdict], inputs: Sequence[SourceInput]
+    kind: ClaimKind,
+    verdicts: Sequence[SourceVerdict],
+    inputs: Sequence[SourceInput],
+    *,
+    failed_references: Collection[str] = (),
 ) -> ClaimVerdict:
-    """The claim's verdict from its sources' verdicts (RFC-001 section 5)."""
+    """The claim's verdict from its sources' verdicts (RFC-001 section 5, amended).
+
+    `failed_references` are the cited references that failed the citation
+    existence check (ADR-0016): any one makes the claim `unverified`.
+    """
     if not verdicts:
         return ClaimVerdict(_IE, Confidence.LOW, False, (Reason.NO_SOURCE,))
     by_id = {s.source_id: s for s in inputs}
     reasons = [r for v in verdicts for r in v.reasons]
     needs_human = any(v.needs_human for v in verdicts)
+    unchecked = tuple(
+        (v.source_id, by_id[v.source_id].failure)
+        for v in verdicts
+        if v.source_id in by_id and by_id[v.source_id].failure in STEP_FAILURES
+    )
+    unchecked_ids = {source_id for source_id, _ in unchecked}
     statuses = {v.status for v in verdicts}
     not_supporting: tuple[str, ...] = ()
-    if ClaimStatus.UNVERIFIED in statuses:
+    if any(v.source_id in set(failed_references) for v in verdicts):
         status = ClaimStatus.UNVERIFIED
     elif statuses & _SUPPORT and _CO in statuses:
         status, needs_human = _IE, True
         reasons.append(Reason.CONFLICT_ACROSS_SOURCES)
     elif statuses & _SUPPORT:
         status = _PS if _PS in statuses else _V
-        not_supporting = tuple(v.source_id for v in verdicts if v.status not in _SUPPORT)
+        not_supporting = tuple(
+            v.source_id
+            for v in verdicts
+            if v.status not in _SUPPORT and v.source_id not in unchecked_ids
+        )
         if not_supporting:
             reasons.append(Reason.CITATION_NOT_SUPPORTING)
+    elif ClaimStatus.UNVERIFIED in statuses:
+        status = ClaimStatus.UNVERIFIED
     elif _CO in statuses:
         status = _CO
     else:
@@ -210,10 +238,15 @@ def combine(
     ):
         needs_human = True
         reasons.append(Reason.DEGRADED_SOURCE_TEXT)
+    confidence = _confidence(status, verdicts, by_id)
+    if unchecked and confidence is Confidence.HIGH:
+        # An unchecked source caps the support at medium (amended 1 Dec 2026).
+        confidence = Confidence.MEDIUM
     return ClaimVerdict(
         status=status,
-        confidence=_confidence(status, verdicts, by_id),
+        confidence=confidence,
         needs_human=needs_human,
         reasons=tuple(dict.fromkeys(reasons)),
         citations_not_supporting=not_supporting,
+        unchecked_sources=tuple((sid, reason) for sid, reason in unchecked if reason is not None),
     )

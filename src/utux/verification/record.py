@@ -47,6 +47,7 @@ from utux.schemas.claim_ledger import (
     ScopeFlagEntry,
     SourceEvidence,
     SourceLabel,
+    UncheckedSourceEvidence,
 )
 from utux.schemas.common import ClaimId, NonEmptyText, Sha256Hash, UtcTimestamp
 from utux.schemas.event import EventStatus, EventType, NewEvent
@@ -250,10 +251,18 @@ def source_evidence(
     )
 
 
+def unchecked_evidence(verdict: ClaimVerdict) -> list[UncheckedSourceEvidence]:
+    """An evidence entry for each source the check could not check, with its reason."""
+    return [
+        UncheckedSourceEvidence(evidence_type="unchecked_source", source_id=sid, reason=reason)
+        for sid, reason in verdict.unchecked_sources
+    ]
+
+
 def ledger_entry(
     claim: ExtractedClaim,
     verdict: ClaimVerdict,
-    evidence: Sequence[SourceEvidence],
+    evidence: Sequence[SourceEvidence | UncheckedSourceEvidence],
     *,
     check_id: str,
     checked_at: str,
