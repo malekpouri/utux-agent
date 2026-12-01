@@ -12,12 +12,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from utux.verification.semantic import (
-    AGREEMENT_PROMPT,
-    assess_agreement,
-    load_agreement_prompt,
-    source_label,
-)
 
 from utux.errors import SemanticAgreementError
 from utux.interfaces.model_provider import MessageRole, ModelRequest, ModelResponse
@@ -32,6 +26,12 @@ from utux.schemas.source_record import SourceRecord
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
 from utux.verification.evidence import EvidenceCandidate
+from utux.verification.semantic import (
+    AGREEMENT_PROMPT,
+    assess_agreement,
+    load_agreement_prompt,
+    source_label,
+)
 
 MODEL = "synthetic/agreement"
 CLAIM = "Synthetic method A reached 81.0 percent accuracy on dataset X."

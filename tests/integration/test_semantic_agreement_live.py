@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 
 import pytest
-from utux.verification.semantic import assess_agreement
 
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.providers.openai_compatible import openrouter
@@ -21,6 +20,7 @@ from utux.schemas.source_record import SourceRecord
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
 from utux.verification.evidence import EvidenceCandidate
+from utux.verification.semantic import assess_agreement
 
 pytestmark = pytest.mark.live
 
