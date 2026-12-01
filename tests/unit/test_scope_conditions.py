@@ -81,8 +81,10 @@ def test_overgeneralisation_only_when_the_model_relates_the_claim_as_broader() -
     assert (entry.flag, entry.severity) == (ScopeFlag.OVERGENERALISATION, Severity.MAJOR)
     assert entry.claim_slot == "dataset x"
     assert entry.evidence_slot == "dataset x; mice; at low dose"
+    # With the condition kept, only the model's population relation decides.
+    kept = _slots(population=["dataset x"], conditions=["at low dose"])
     for relation in ("claim_narrower", "different", "same"):
-        assert _flags(claim, evidence, population=relation, conditions=relation) == set()
+        assert _flags(kept, evidence, population=relation) == set()
     # Phrases equal without case or extra spaces need no relation.
     assert _flags(_slots(population=["Dataset  X"]), _slots()) == set()
 
