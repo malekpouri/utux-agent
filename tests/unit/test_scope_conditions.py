@@ -45,8 +45,8 @@ def _slots(**change: object) -> Slots:
     return Slots.model_validate({**base, **change})
 
 
-def _flags(claim: Slots, evidence: Slots) -> set[ScopeFlag]:
-    return {entry.flag for entry in compare_slots(claim, evidence)}
+def _flags(claim: Slots, evidence: Slots, **relations: str) -> set[ScopeFlag]:
+    return {entry.flag for entry in compare_slots(claim, evidence, relations)}
 
 
 # The comparator, flag by flag ----------------------------------------------------------------
@@ -73,22 +73,42 @@ def test_causal_overreach_only_on_observational_evidence() -> None:
     assert _flags(_slots(causal=False), _slots(study_type="observational")) == set()
 
 
-def test_overgeneralisation_when_the_claim_drops_a_restriction() -> None:
+def test_overgeneralisation_only_when_the_model_relates_the_claim_as_broader() -> None:
     evidence = _slots(population=["dataset x", "mice"], conditions=["at low dose"])
     claim = _slots(population=["dataset x"], conditions=[])
-    (entry,) = compare_slots(claim, evidence)
+    relations = {"population": "claim_broader", "conditions": "claim_broader"}
+    (entry,) = compare_slots(claim, evidence, relations)
     assert (entry.flag, entry.severity) == (ScopeFlag.OVERGENERALISATION, Severity.MAJOR)
     assert entry.claim_slot == "dataset x"
-    assert entry.evidence_slot == "mice; at low dose"
-    # Phrases are compared without case or extra spaces.
+    assert entry.evidence_slot == "dataset x; mice; at low dose"
+    for relation in ("claim_narrower", "different", "same"):
+        assert _flags(claim, evidence, population=relation, conditions=relation) == set()
+    # Phrases equal without case or extra spaces need no relation.
     assert _flags(_slots(population=["Dataset  X"]), _slots()) == set()
 
 
-def test_metric_mismatch_when_the_claim_names_another_outcome() -> None:
-    assert _flags(_slots(outcome=["f1 score"]), _slots(outcome=["accuracy"])) == {
-        ScopeFlag.METRIC_MISMATCH
-    }
-    assert _flags(_slots(outcome=["accuracy"]), _slots(outcome=["accuracy", "f1 score"])) == set()
+def test_a_reworded_shared_restriction_raises_no_flag() -> None:
+    # Maintainer, PR #74 review: "same" means only the wording differs.
+    claim = _slots(population=["adult mice"])
+    evidence = _slots(population=["mice, adults"])
+    assert _flags(claim, evidence, population="same") == set()
+
+
+def test_a_slot_that_differs_needs_a_relation() -> None:
+    with pytest.raises(ValueError, match="population"):
+        compare_slots(_slots(population=["adult mice"]), _slots(population=["mice, adults"]))
+
+
+def test_a_relation_for_a_slot_that_does_not_differ_is_ignored() -> None:
+    assert _flags(_slots(), _slots(), population="claim_broader") == set()
+
+
+def test_metric_mismatch_only_when_the_model_relates_the_outcome_as_different() -> None:
+    claim, evidence = _slots(outcome=["f1 score"]), _slots(outcome=["accuracy"])
+    assert _flags(claim, evidence, outcome="different") == {ScopeFlag.METRIC_MISMATCH}
+    assert _flags(_slots(outcome=["f1"]), _slots(outcome=["f1 score"]), outcome="same") == set()
+    narrower = _slots(outcome=["accuracy"]), _slots(outcome=["accuracy", "f1 score"])
+    assert _flags(*narrower, outcome="claim_narrower") == set()
 
 
 def test_certainty_escalation_when_hedged_evidence_is_stated_as_fact() -> None:
@@ -119,7 +139,8 @@ def test_each_flag_has_its_rfc_severity() -> None:
         certainty="hedged",
         magnitude=[{"value": 81.0, "unit": "%", "kind": "absolute"}],
     )
-    entries = {e.flag: e.severity for e in compare_slots(claim, evidence)}
+    relations = {"population": "claim_broader", "outcome": "different"}
+    entries = {e.flag: e.severity for e in compare_slots(claim, evidence, relations)}
     assert entries == {
         ScopeFlag.DIRECTION_MISMATCH: Severity.CRITICAL,
         ScopeFlag.CAUSAL_OVERREACH: Severity.CRITICAL,
@@ -221,6 +242,7 @@ GOOD = {
         {
             "pair": "1",
             **_template(population=["dataset x", "mice"], certainty="hedged", magnitude=[NUMBER]),
+            "relations": {"population": "claim_broader"},
         }
     ],
 }
@@ -322,3 +344,26 @@ def test_a_second_failing_answer_is_an_error() -> None:
     caller = _Caller(["not json", "still not json"])
     with pytest.raises(ScopeAssessmentError):
         assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+
+
+@pytest.mark.parametrize(
+    ("relations", "problem"),
+    [
+        ({}, "pair 1: population differs and has no relation"),
+        ({"population": "wider"}, "relations"),
+    ],
+)
+def test_a_missing_or_unknown_relation_is_asked_once_more(
+    relations: dict[str, str], problem: str
+) -> None:
+    bad = {"claim": GOOD["claim"], "evidence": [{**GOOD["evidence"][0], "relations": relations}]}
+    caller = _Caller([bad, GOOD])
+    assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    assert problem in caller.calls[1]["request"].messages[-1].content  # type: ignore[attr-defined]
+
+
+def test_the_relations_are_kept_with_the_pair() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([GOOD]), model=MODEL
+    )
+    assert dict(result.pairs[0].relations) == {"population": "claim_broader"}
