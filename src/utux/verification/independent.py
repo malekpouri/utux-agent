@@ -22,13 +22,16 @@ again.
   valid twice, the result is unavailable with
   `second_assessor_unavailable`, and the claim cannot become `verified`
   (RFC-001 S5, "Failure"). S5 does not raise for it, so S6 always receives
-  the reason.
+  the reason. The result keeps the cause for the trace (`AssessorFailure`):
+  the error type, the HTTP status and the provider's code and message, with
+  any key in the environment scrubbed and the text cut to 200 characters.
 
 The prefix rule sees the vendor, not the base model: a fine-tune or a
 distill published by another vendor should have its family declared.
 """
 
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -148,6 +151,35 @@ class SourceAssessment(BaseModel):
     quote: NonEmptyText
 
 
+FAILURE_CHARACTERS = 200
+
+
+@dataclass(frozen=True)
+class AssessorFailure:
+    """Why S5 was unavailable, for the trace: never a key, at most 200 characters of text.
+
+    `kind` is `model_error` (the call failed) or `invalid_answer` (the
+    answer was not valid twice).
+    """
+
+    kind: str
+    error_type: str | None = None
+    http_status: int | None = None
+    provider_code: str | None = None
+    provider_message: str | None = None
+
+
+def _scrub(text: str | None) -> str | None:
+    """A provider's text without the value of any key in the environment, cut short."""
+    if text is None:
+        return None
+    for name, value in os.environ.items():
+        if value.strip() and name.endswith(("_API_KEY", "_TOKEN", "_SECRET")):
+            text = text.replace(value.strip(), "[redacted]")
+    text = " ".join(text.split())
+    return text[:FAILURE_CHARACTERS]
+
+
 @dataclass(frozen=True)
 class IndependentAssessment:
     """S5's labels, what it discarded, and whether it was unavailable."""
@@ -157,6 +189,7 @@ class IndependentAssessment:
     discarded: Mapping[str, int] = field(default_factory=dict)
     unavailable: bool = False
     reason: Reason | None = None
+    failure: AssessorFailure | None = None
 
 
 class _Entry(BaseModel):
@@ -220,6 +253,7 @@ def assess_independently(
         blocks.append(f'<source id="{source_id}">\n{lines}\n</source>')
     asked = "\n\n".join(blocks)
     answer: _Answer | None = None
+    failure = AssessorFailure(kind="invalid_answer")
     for attempt in range(2):
         user = (
             asked
@@ -243,14 +277,24 @@ def assess_independently(
                 prompt_version=prompt.version,
                 retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
             )
-        except ModelProviderError:
+        except ModelProviderError as error:
+            failure = AssessorFailure(
+                kind="model_error",
+                error_type=type(error).__name__,
+                http_status=error.http_status,
+                provider_code=_scrub(error.provider_code),
+                provider_message=_scrub(error.provider_message),
+            )
             break
         answer = _parse(response.content)
         if answer is not None:
             break
     if answer is None:
         return IndependentAssessment(
-            independence, unavailable=True, reason=Reason.SECOND_ASSESSOR_UNAVAILABLE
+            independence,
+            unavailable=True,
+            reason=Reason.SECOND_ASSESSOR_UNAVAILABLE,
+            failure=failure,
         )
     discarded: Counter[str] = Counter()
     kept: dict[str, SourceAssessment] = {}
