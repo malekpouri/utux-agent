@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1146" height="230" viewBox="0 0 1146 230" role="img" aria-labelledby="title">
+<title id="title">The six pipeline stages of a utux project</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#4b5563"/></marker></defs>
+<rect width="1146" height="230" fill="#ffffff"/>
+<text x="20" y="34" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1f2937">A project&#x27;s six stages (specification, section 4)</text>
+<rect x="20" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="32" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">1. Ideation</text>
+<text x="32" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">idea.md</text>
+<rect x="32" y="118" width="88" height="14" rx="7" fill="#0f766e"/>
+<text x="40" y="129" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#ffffff">approval gate</text>
+<path d="M188 99 H205" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="208" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="220" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">2. Literature</text>
+<text x="220" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">literature.md</text>
+<path d="M376 99 H393" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="396" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="408" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">3. Methodology</text>
+<text x="408" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">method.md</text>
+<rect x="408" y="118" width="88" height="14" rx="7" fill="#0f766e"/>
+<text x="416" y="129" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#ffffff">approval gate</text>
+<path d="M564 99 H581" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="584" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="596" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">4. Implementation</text>
+<text x="596" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">code/</text>
+<path d="M752 99 H769" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="772" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="784" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">5. Experiment</text>
+<text x="784" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">results.md</text>
+<rect x="784" y="118" width="88" height="14" rx="7" fill="#0f766e"/>
+<text x="792" y="129" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#ffffff">approval gate</text>
+<path d="M940 99 H957" stroke="#4b5563" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="960" y="60" width="166" height="78" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<text x="972" y="84" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2937">6. Writing and review</text>
+<text x="972" y="110" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">paper/</text>
+<rect x="972" y="118" width="88" height="14" rx="7" fill="#0f766e"/>
+<text x="980" y="129" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#ffffff">approval gate</text>
+<path d="M1043.0 142 V180 H103.0 V146" fill="none" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+<text x="50" y="202" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#4b5563">Review findings route back to the stage that caused them, within a retry cap and a budget cap.</text>
+</svg>
