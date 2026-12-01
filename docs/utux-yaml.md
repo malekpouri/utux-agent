@@ -43,6 +43,7 @@ These three values are required. Everything else has a default.
 | `resources.output_mb` | integer above 0 | not set | Size limit of a run's output directory, in MiB; the executor's default is 1024. See [The sandbox](sandbox.md) |
 | `models.tiers` | mapping of `light`, `standard`, `strong` to a model id | empty | Model for each tier. What is not set comes from the profile |
 | `models.roles` | mapping of role name to tier | empty | Tier for each agent role |
+| `models.families` | mapping of model id to a family name | empty | The family of a model, for S5's independence from S3 (ADR-0021). A declared family wins over the id's vendor prefix; declare fine-tunes and distills as their base model's family. See [S5](independent-assessment.md) |
 | `workflow.retry_cap` | integer, 0 or more | `2` | How many times a run may be routed back to one stage before it pauses and asks; the same cap for every loop. See [How a run works](run.md) |
 | `literature.contact_email` | an email address, or null | null | The address some literature APIs ask for. utux never requires it, and sends it only to a service whose current documentation says it helps; OpenAlex and arXiv get it never. An API key is never read from `utux.yaml`. See [The data policy](data-policy.md) |
 | `mcp.binaries` | mapping of server name to an absolute path | empty | The executable of a server of the domain pack, for one installed outside `PATH`. The only MCP setting of a project: servers are defined only in domain packs. See [MCP servers](mcp.md) |
