@@ -19,16 +19,20 @@ For each cited source, the first rule that matches ends it:
 | 5. A minor flag | No change | | The flags |
 
 Flags never upgrade a status. A source with no second label, because S5
-discarded its quote, is `second_assessor_unavailable`.
+discarded its quote, is `second_assessor_unavailable`. RFC-001 section 5
+was amended on 1 Dec 2026 for unchecked sources and failed references
+(maintainer, PR #76 review).
 
 ## The claim: combining sources (RFC-001 section 5)
 
 | Sources | Claim |
 | --- | --- |
 | None cited | `insufficient_evidence`, `no_source` |
-| Any `unverified` | `unverified`: nothing defaults to `verified` |
+| A cited reference failed the existence check (ADR-0016) | `unverified`, whatever else |
 | Support (`verified` or `partially_supported`) beside `contradicted` | `insufficient_evidence`, `conflict_across_sources`, for a human |
+| Support beside sources that could not be checked (`no_text`, `no_evidence_found`, `second_assessor_unavailable`) | The weakest supporting status, confidence at most `medium`; each unchecked source is listed with its reason, not as `citation_not_supporting` |
 | Support beside unsettled sources | The weakest supporting status; each unsettled source gives `citation_not_supporting` |
+| No support, and the second assessor was unavailable for a source | `unverified` |
 | `contradicted` beside unsettled sources | `contradicted` |
 | Unsettled only | `insufficient_evidence` |
 
@@ -46,7 +50,9 @@ A quantitative claim with any `degraded` evidence goes to a human with
 
 **The ledger entry** has the fields of RFC-001 section 6.
 - **Evidence:** each cited source with checked evidence gives one entry,
-  carrying the quote that decides its primary label. For a `conflicting`
+  carrying the quote that decides its primary label. Each source that could
+  not be checked gives an `unchecked_source` entry with its source id and
+  its step failure as `reason` (`unchecked_evidence`). For a `conflicting`
   source that is the contradicting passage. The quote is S2's checked
   quote in that passage, or else S3's checked sentence.
 - **`verified_by`:** `support_check@1`.
