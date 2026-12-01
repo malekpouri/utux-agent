@@ -1,0 +1,726 @@
+"""The support check end to end: S1 to S6 for text units and their sources (M2-14).
+
+`verify_units` runs RFC-001's six steps on each text unit of a project and
+records the result. It is the function `utux verify` (M2-16) and the pilot
+call; it writes under the caller's project lock.
+
+- **Routing.** Each step is a role, `verifier_s1` to `verifier_s5`, whose
+  tier is `models.roles.<role>` in `utux.yaml` or else its default: light
+  for S1 and S2, standard for S3 and S4, strong for S5. The tier's model
+  comes from `models.tiers`. The family check of ADR-0021 runs on the
+  models resolved for S3 and S5, and the run refuses to start when they
+  share a family (maintainer, 2026-12-01).
+- **Logged calls.** Every model call goes through the caller given, the
+  project's `LoggedModelCaller` in a run, with the step's actor, prompt
+  version and the run's id, so the data policy and the budget stop apply.
+- **Early exit and the cache (RFC-001 section 7).** After S2, a claim
+  without stored text or candidate passages goes straight to S6. A claim
+  whose inputs (text, sources, stored texts, prompt versions) are those of
+  its stored verdict is not checked again; a change of model id alone does
+  not discard the verdict.
+- **Nothing partial.** Each unit's traces are written to
+  `.utux/staging/verify/` and moved into `verification/` only when the
+  whole unit is done; the ledger is then rewritten at once, atomically, and
+  the events follow. A crash or a budget stop in the middle of a unit
+  leaves no trace and no ledger entry of it, and the next run starts from
+  an empty staging area.
+- **Units and claims not checked.** A unit S1 cannot read twice, or one
+  that cites a key the bibliography lacks, is listed in the run's record
+  with its reason, with an `error` event; a claim whose step failed stays
+  `unverified`. Either makes the run `incomplete`, and the summary says
+  first how many units and claims were not checked (maintainer,
+  2026-12-01).
+- **The run's record** is `verification/runs/<run_id>.json`
+  (`VerificationRun`): the routing, S5's families and how each was found,
+  what was checked, cached and not checked, and the result.
+"""
+
+import dataclasses
+import enum
+import json
+import os
+import re
+import shutil
+from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import ClassVar, Literal, Protocol
+
+from pydantic import BaseModel, Field
+
+from utux.errors import (
+    BudgetExhaustedError,
+    CitationKeyError,
+    ClaimExtractionError,
+    EvidenceLocalisationError,
+    ModelCallRefusedError,
+    ModelProviderConfigError,
+    ModelProviderError,
+    ScopeAssessmentError,
+    SemanticAgreementError,
+)
+from utux.events.log import EventLog
+from utux.interfaces.model_provider import ModelRequest, ModelResponse
+from utux.interfaces.tool_provider import JsonValue
+from utux.schemas.base import ContractDocument, ContractPart
+from utux.schemas.claim_ledger import (
+    ClaimLedgerEntry,
+    ClaimStatus,
+    Confidence,
+    Reason,
+    ScopeFlagEntry,
+    SourceEvidence,
+    UncheckedSourceEvidence,
+)
+from utux.schemas.common import ClaimId, NonEmptyText, Tier, UtcTimestamp
+from utux.schemas.event import EventStatus, EventType, NewEvent
+from utux.schemas.project_config import ProjectConfig, load_project_config
+from utux.sources.passages import split_passages
+from utux.sources.store import StoredSource, read_source
+from utux.verification.claims import CLAIM_PROMPT, ExtractedClaim, TextUnit, extract_claims
+from utux.verification.decide import ClaimVerdict, SourceInput, combine, decide_source
+from utux.verification.evidence import EVIDENCE_PROMPT, localise_evidence, retrieve
+from utux.verification.independent import (
+    INDEPENDENT_PROMPT,
+    Independence,
+    assess_independently,
+    check_independence,
+)
+from utux.verification.record import (
+    CHECK,
+    TRACE_DIRECTORY,
+    RecordingCaller,
+    TraceInputs,
+    VerificationTrace,
+    claim_hash,
+    in_audit_sample,
+    ledger_entry,
+    reverification,
+    source_evidence,
+    support_event,
+    trace_path,
+    unchecked_evidence,
+)
+from utux.verification.scope import SCOPE_PROMPT, assess_scope
+from utux.verification.semantic import AGREEMENT_PROMPT, assess_agreement
+from utux.workspace.atomic import atomic_write_text
+from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
+
+ROLES = ("verifier_s1", "verifier_s2", "verifier_s3", "verifier_s4", "verifier_s5")
+DEFAULT_TIERS: Mapping[str, Tier] = {
+    "verifier_s1": Tier.LIGHT,
+    "verifier_s2": Tier.LIGHT,
+    "verifier_s3": Tier.STANDARD,
+    "verifier_s4": Tier.STANDARD,
+    "verifier_s5": Tier.STRONG,
+}
+"""The default tier of each step's role (maintainer, 2026-12-01)."""
+
+PROMPTS: Mapping[str, str] = {
+    "s1": CLAIM_PROMPT,
+    "s2": EVIDENCE_PROMPT,
+    "s3": AGREEMENT_PROMPT,
+    "s4": SCOPE_PROMPT,
+    "s5": INDEPENDENT_PROMPT,
+}
+RUN_DIRECTORY = f"{TRACE_DIRECTORY}/runs"
+STAGING = ".utux/staging/verify"
+SYSTEM_ACTOR = "system:utux"
+CLAIM_EXTRACTION_FAILED = "claim_extraction_failed"
+UNKNOWN_CITATION_KEY = "unknown_citation_key"
+
+_STEP_ERRORS = (
+    EvidenceLocalisationError,
+    SemanticAgreementError,
+    ScopeAssessmentError,
+    ModelProviderError,
+)
+
+
+class RunCaller(Protocol):
+    """The project's logged caller, as the support check uses it."""
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        run_id: str | None = None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        """Make one logged model call."""
+        ...
+
+
+@dataclasses.dataclass(frozen=True)
+class Routing:
+    """Each role's tier and model, and S3's and S5's families."""
+
+    tiers: Mapping[str, Tier]
+    models: Mapping[str, str]
+    independence: Independence
+
+
+def resolve_routing(config: ProjectConfig) -> Routing:
+    """Each role's tier and model, with the family check on the resolved models.
+
+    Raises:
+        ModelProviderConfigError: A role's tier has no model in `models.tiers`.
+        AssessorConfigError: S3's and S5's models share a family, or one's is
+            unknown (ADR-0021).
+    """
+    tiers = {role: config.models.roles.get(role, DEFAULT_TIERS[role]) for role in ROLES}
+    models: dict[str, str] = {}
+    for role, tier in tiers.items():
+        model = config.models.tiers.get(tier)
+        if model is None:
+            raise ModelProviderConfigError(
+                f"no model is configured for the tier {tier.value} of the role {role} in "
+                f"{CONFIG_FILE} (models.tiers)"
+            )
+        models[role] = model
+    independence = check_independence(
+        models["verifier_s3"], models["verifier_s5"], config.models.families
+    )
+    return Routing(tiers, models, independence)
+
+
+# The run's record --------------------------------------------------------------------------
+
+
+class UnitFailure(ContractPart):
+    """A text unit that was not checked, and why."""
+
+    file: NonEmptyText
+    start: int
+    end: int
+    reason: NonEmptyText
+
+
+class ClaimFailure(ContractPart):
+    """A claim left `unverified` because a step failed, and which."""
+
+    claim_id: ClaimId
+    step: NonEmptyText
+    error_type: NonEmptyText
+
+
+class VerificationRun(ContractDocument):
+    """The record of one run of the support check (M2-14)."""
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    run_id: str = Field(pattern=r"^vr-[0-9]{6,}$")
+    started_at: UtcTimestamp
+    finished_at: UtcTimestamp
+    routing: dict[str, dict[str, str]]
+    independence: dict[str, JsonValue]
+    units_checked: int = Field(ge=0)
+    units_not_checked: tuple[UnitFailure, ...]
+    claims: tuple[ClaimId, ...]
+    claims_cached: tuple[ClaimId, ...]
+    claims_not_checked: tuple[ClaimFailure, ...]
+    result: Literal["complete", "incomplete"]
+    stopped_by: NonEmptyText | None
+
+    @property
+    def path(self) -> str:
+        """Where the record is stored, in the project."""
+        return f"{RUN_DIRECTORY}/{self.run_id}.json"
+
+    def summary_lines(self) -> list[str]:
+        """The summary, which says first what was not checked."""
+        lines: list[str] = []
+        units = len(self.units_not_checked)
+        if units:
+            lines.append(
+                f"{units} text unit was not checked."
+                if units == 1
+                else f"{units} text units were not checked."
+            )
+        claims = len(self.claims_not_checked)
+        if claims:
+            lines.append(
+                f"{claims} claim was not checked."
+                if claims == 1
+                else f"{claims} claims were not checked."
+            )
+        if self.stopped_by is not None:
+            lines.append(f"The run stopped: {self.stopped_by}.")
+        if self.result == "incomplete":
+            lines.append("Result: incomplete. Some text was not checked; see the run's record.")
+        else:
+            lines.append("Result: complete. Every text unit and claim was checked.")
+        lines.append(
+            f"Claims checked: {len(self.claims) - len(self.claims_cached)}; "
+            f"from earlier checks: {len(self.claims_cached)}; text units: {self.units_checked}."
+        )
+        return lines
+
+
+# Helpers -------------------------------------------------------------------------------------
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _json(value: object) -> JsonValue:
+    """A plain JSON value of step outputs: models, dataclasses, enums, tuples."""
+    if isinstance(value, BaseModel):
+        return _json(value.model_dump(mode="json"))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return _json({f.name: getattr(value, f.name) for f in dataclasses.fields(value)})
+    if isinstance(value, enum.Enum):
+        return _json(value.value)
+    if isinstance(value, Mapping):
+        return {str(k): _json(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        return [_json(v) for v in value]
+    if value is None or isinstance(value, str | int | float | bool):
+        return value
+    return str(value)
+
+
+def _numbers(names: Collection[str], pattern: str) -> int:
+    found = [int(m.group(1)) for n in names if (m := re.match(pattern, n))]
+    return max(found, default=0)
+
+
+class _WithRun:
+    """Adds the run's id to every call of the steps."""
+
+    def __init__(self, caller: RunCaller, run_id: str) -> None:
+        self._caller = caller
+        self._run_id = run_id
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        return self._caller.call(
+            request,
+            actor=actor,
+            prompt_version=prompt_version,
+            run_id=self._run_id,
+            retry_reason=retry_reason,
+        )
+
+
+@dataclasses.dataclass
+class _State:
+    project: Path
+    config: ProjectConfig
+    routing: Routing
+    citations: Mapping[str, str]
+    failed_references: Collection[str]
+    caller: _WithRun
+    clock: Callable[[], datetime]
+    ledger: dict[str, ClaimLedgerEntry]
+    next_claim: int
+    next_check: int
+
+
+# One claim -------------------------------------------------------------------------------------
+
+
+def _check_claim(
+    state: _State, claim: ExtractedClaim, s1_calls: Sequence[object]
+) -> tuple[ClaimLedgerEntry, VerificationTrace, ClaimFailure | None]:
+    sources = [state.citations[key] for key in claim.cited_sources]
+    stored = [read_source(state.project, sid) for sid in dict.fromkeys(sources)]
+    models = state.routing.models
+    inputs = TraceInputs(
+        protocol=CHECK,
+        claim_hash=claim_hash(claim.text, sources),
+        source_text_hashes={
+            s.record.source_id: s.record.text_hash for s in stored if s.record.text_hash is not None
+        },
+        prompt_versions=dict(PROMPTS),
+        models={f"s{n}": models[f"verifier_s{n}"] for n in range(1, 6)},
+    )
+    check_id = f"k-{state.next_check:06d}"
+    state.next_check += 1
+    checked_at = _stamp(state.clock())
+    recorder = RecordingCaller(state.caller)
+    steps: dict[str, JsonValue] = {}
+    failure: ClaimFailure | None = None
+    evidence: list[SourceEvidence | UncheckedSourceEvidence] = []
+    try:
+        verdict, evidence = _run_steps(state, claim, stored, recorder, steps)
+    except _STEP_ERRORS as error:
+        step = str(steps.get("_step", "s2"))
+        failure = ClaimFailure(claim_id=claim.claim_id, step=step, error_type=type(error).__name__)
+        steps["failure"] = {"step": step, "error_type": type(error).__name__}
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
+        evidence = []
+    steps.pop("_step", None)
+    audit = in_audit_sample(inputs.claim_hash, check_id, state.config.verification.audit_share)
+    entry = ledger_entry(
+        claim,
+        verdict,
+        evidence,
+        check_id=check_id,
+        checked_at=checked_at,
+        sources=sources,
+        audit_sample=audit,
+    )
+    trace = VerificationTrace(
+        schema_version=VerificationTrace.SCHEMA_VERSION,
+        claim_id=claim.claim_id,
+        check_id=check_id,
+        checked_at=checked_at,
+        inputs=inputs,
+        calls=(*s1_calls, *recorder.calls),  # type: ignore[arg-type]
+        steps=steps,
+        audit_sample=audit and verdict.status is ClaimStatus.VERIFIED,
+    )
+    return entry, trace, failure
+
+
+def _run_steps(
+    state: _State,
+    claim: ExtractedClaim,
+    stored: Sequence[StoredSource],
+    caller: RecordingCaller,
+    steps: dict[str, JsonValue],
+) -> tuple[ClaimVerdict, list[SourceEvidence | UncheckedSourceEvidence]]:
+    models = state.routing.models
+    failed = set(state.failed_references)
+    if not stored:
+        verdict = combine(claim.kind, (), ())
+        steps["s6"] = _json({"claim": verdict})
+        return verdict, []
+    steps["_step"] = "s2"
+    retrieved = {
+        s.record.source_id: [
+            p.passage_id for p in retrieve(claim.text, s.text, s.record.stored_text)
+        ]
+        for s in stored
+        if s.text is not None and s.record.stored_text is not None
+    }
+    found = localise_evidence(claim.text, stored, caller, model=models["verifier_s2"])
+    steps["s2"] = _json({"retrieved": retrieved, "localisation": found})
+    with_evidence = {c.source_id for c in found.candidates}
+    labels: dict[str, object] = {}
+    flags: dict[str, tuple[ScopeFlagEntry, ...]] = {}
+    secondary: dict[str, object] = {}
+    pairs: Sequence[object] = ()
+    if with_evidence:
+        steps["_step"] = "s3"
+        agreement = assess_agreement(
+            claim.text, found.candidates, stored, caller, model=models["verifier_s3"]
+        )
+        steps["s3"] = _json(agreement)
+        labels = dict(agreement.sources)
+        pairs = agreement.pairs
+        steps["_step"] = "s4"
+        texts = {
+            (s.record.source_id, p.passage_id): p.text
+            for s in stored
+            if s.text is not None and s.record.stored_text is not None
+            for p in split_passages(s.text, s.record.stored_text)
+        }
+        scope = assess_scope(
+            claim.text, texts, agreement.pairs, caller, model=models["verifier_s4"]
+        )
+        steps["s4"] = _json(scope)
+        for scoped in scope.pairs:
+            current = {e.flag: e for e in flags.get(scoped.source_id, ())}
+            for flag_entry in scoped.flags:
+                current.setdefault(flag_entry.flag, flag_entry)
+            flags[scoped.source_id] = tuple(current.values())
+        steps["_step"] = "s5"
+        independent = assess_independently(
+            claim.text,
+            stored,
+            caller,
+            model=models["verifier_s5"],
+            s3_model=models["verifier_s3"],
+            families=state.config.models.families,
+        )
+        steps["s5"] = _json(independent)
+        secondary = {s.source_id: s.label for s in independent.sources}
+    inputs: list[SourceInput] = []
+    for source in stored:
+        sid = source.record.source_id
+        failure: Reason | None = None
+        if source.text is None:
+            failure = Reason.NO_TEXT
+        elif sid not in with_evidence or sid not in labels:
+            failure = Reason.NO_EVIDENCE_FOUND
+        elif sid not in secondary:
+            failure = Reason.SECOND_ASSESSOR_UNAVAILABLE
+        inputs.append(
+            SourceInput(
+                source_id=sid,
+                failure=failure,
+                primary=None if failure else labels.get(sid),  # type: ignore[arg-type]
+                secondary=None if failure else secondary.get(sid),  # type: ignore[arg-type]
+                flags=flags.get(sid, ()),
+                checked_text=source.record.stored_text,
+                extraction_quality=source.record.extraction_quality,
+            )
+        )
+    verdicts = [decide_source(i) for i in inputs]
+    verdict = combine(claim.kind, verdicts, inputs, failed_references=failed)
+    steps["s6"] = _json({"sources": verdicts, "claim": verdict})
+    evidence: list[SourceEvidence | UncheckedSourceEvidence] = []
+    for source_input in inputs:
+        if source_input.failure is None and source_input.primary is not None:
+            entry = source_evidence(
+                source_input.source_id,
+                source_input.primary,
+                source_input.secondary,
+                found.candidates,
+                pairs,  # type: ignore[arg-type]
+                source_input.flags,
+            )
+            if entry is not None:
+                evidence.append(entry)
+    evidence += unchecked_evidence(verdict)
+    return verdict, evidence
+
+
+# The run ---------------------------------------------------------------------------------------
+
+
+def _read_ledger(project: Path) -> dict[str, ClaimLedgerEntry]:
+    path = project / CLAIM_LEDGER_FILE
+    if not path.exists():
+        return {}
+    entries = (
+        ClaimLedgerEntry.from_json(line, CLAIM_LEDGER_FILE)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    )
+    return {entry.id: entry for entry in entries}
+
+
+def _write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
+    text = "".join(
+        json.dumps(entry.model_dump(mode="json"), ensure_ascii=False) + "\n"
+        for entry in ledger.values()
+    )
+    atomic_write_text(project / CLAIM_LEDGER_FILE, text)
+
+
+def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> ClaimLedgerEntry | None:
+    for entry in state.ledger.values():
+        if entry.claim_hash != current.claim_hash or entry.trace is None:
+            continue
+        path = state.project / entry.trace
+        if not path.is_file():
+            return None
+        stored = VerificationTrace.from_json(path.read_text(encoding="utf-8"), entry.trace)
+        return None if reverification(stored.inputs, current).discard else entry
+    return None
+
+
+def _inputs_of(state: _State, claim: ExtractedClaim) -> TraceInputs:
+    sources = [state.citations[key] for key in claim.cited_sources]
+    stored = [read_source(state.project, sid) for sid in dict.fromkeys(sources)]
+    models = state.routing.models
+    return TraceInputs(
+        protocol=CHECK,
+        claim_hash=claim_hash(claim.text, sources),
+        source_text_hashes={
+            s.record.source_id: s.record.text_hash for s in stored if s.record.text_hash
+        },
+        prompt_versions=dict(PROMPTS),
+        models={f"s{n}": models[f"verifier_s{n}"] for n in range(1, 6)},
+    )
+
+
+def verify_units(
+    project: Path,
+    units: Sequence[TextUnit],
+    citations: Mapping[str, str],
+    caller: RunCaller,
+    *,
+    failed_references: Collection[str] = (),
+    clock: Callable[[], datetime] = _now,
+) -> VerificationRun:
+    """Check every text unit's claims against their cited sources, and record the run.
+
+    `citations` maps each citation key of the bibliography to the stored
+    source id it resolved to; `failed_references` are the source ids of
+    references that failed the citation existence check (ADR-0016).
+
+    Raises:
+        ModelProviderConfigError: A role's tier has no model.
+        AssessorConfigError: S3's and S5's models share a family.
+        Exception: A crash in a unit is raised again; nothing of that unit
+            is written.
+    """
+    config = load_project_config(project / CONFIG_FILE)
+    routing = resolve_routing(config)
+    runs = project / RUN_DIRECTORY
+    run_number = _numbers([p.stem for p in runs.glob("vr-*.json")], r"^vr-(\d+)$") + 1
+    run_id = f"vr-{run_number:06d}"
+    started = clock()
+    staging = project / STAGING
+    shutil.rmtree(staging, ignore_errors=True)
+    ledger = _read_ledger(project)
+    traces = [p.stem for p in (project / TRACE_DIRECTORY).glob("C*/k-*.json")]
+    checks = [e.check_id for e in ledger.values() if e.check_id] + traces
+    state = _State(
+        project=project,
+        config=config,
+        routing=routing,
+        citations=citations,
+        failed_references=failed_references,
+        caller=_WithRun(caller, run_id),
+        clock=clock,
+        ledger=ledger,
+        next_claim=_numbers(list(ledger), r"^C(\d+)$") + 1,
+        next_check=_numbers(checks, r"^k-(\d+)$") + 1,
+    )
+    log = EventLog(project / EVENT_LOG_FILE)
+    units_checked = 0
+    failures: list[UnitFailure] = []
+    claims: list[str] = []
+    cached: list[str] = []
+    not_checked: list[ClaimFailure] = []
+    stopped_by: str | None = None
+    for index, unit in enumerate(units):
+        try:
+            entries, staged, unit_claims, unit_cached, unit_failures = _verify_unit(
+                state, unit, staging
+            )
+        except (ClaimExtractionError, CitationKeyError) as error:
+            reason = (
+                CLAIM_EXTRACTION_FAILED
+                if isinstance(error, ClaimExtractionError)
+                else UNKNOWN_CITATION_KEY
+            )
+            failures.append(
+                UnitFailure(
+                    file=unit.file,
+                    start=unit.start,
+                    end=unit.start + len(unit.text),
+                    reason=reason,
+                )
+            )
+            log.append(
+                NewEvent(
+                    actor=SYSTEM_ACTOR,
+                    type=EventType.ERROR,
+                    status=EventStatus.ERROR,
+                    status_reason=reason,
+                    run_id=run_id,
+                    data={"trace": None},
+                )
+            )
+            continue
+        except ModelCallRefusedError as error:
+            stopped_by = (
+                "budget_exhausted"
+                if isinstance(error, BudgetExhaustedError)
+                else "model_call_refused"
+            )
+            shutil.rmtree(staging, ignore_errors=True)
+            for rest in units[index:]:
+                failures.append(
+                    UnitFailure(
+                        file=rest.file,
+                        start=rest.start,
+                        end=rest.start + len(rest.text),
+                        reason=stopped_by,
+                    )
+                )
+            break
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        # The unit is done: traces into place, then the ledger at once, then events.
+        for relative in staged:
+            target = project / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staging / relative, target)
+        for entry in entries:
+            state.ledger[entry.id] = entry
+        _write_ledger(project, state.ledger)
+        for entry in entries:
+            log.append(
+                support_event(
+                    entry.id, entry.status, entry.reasons, str(entry.check_id)
+                ).model_copy(update={"run_id": run_id})
+            )
+        shutil.rmtree(staging, ignore_errors=True)
+        units_checked += 1
+        claims += unit_claims
+        cached += unit_cached
+        not_checked += unit_failures
+    incomplete = bool(failures or not_checked or stopped_by)
+    run = VerificationRun(
+        schema_version=VerificationRun.SCHEMA_VERSION,
+        run_id=run_id,
+        started_at=_stamp(started),
+        finished_at=_stamp(clock()),
+        routing={
+            role: {"tier": routing.tiers[role].value, "model": routing.models[role]}
+            for role in ROLES
+        },
+        independence=_json(routing.independence),  # type: ignore[arg-type]
+        units_checked=units_checked,
+        units_not_checked=tuple(failures),
+        claims=tuple(claims),
+        claims_cached=tuple(cached),
+        claims_not_checked=tuple(not_checked),
+        result="incomplete" if incomplete else "complete",
+        stopped_by=stopped_by,
+    )
+    runs.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(project / run.path, run.to_json())
+    return run
+
+
+def _verify_unit(
+    state: _State, unit: TextUnit, staging: Path
+) -> tuple[list[ClaimLedgerEntry], list[str], list[str], list[str], list[ClaimFailure]]:
+    s1 = RecordingCaller(state.caller)
+    extraction = extract_claims(
+        unit,
+        state.citations.keys(),
+        s1,
+        model=state.routing.models["verifier_s1"],
+        first_number=state.next_claim,
+    )
+    state.next_claim += len(extraction.claims)
+    entries: list[ClaimLedgerEntry] = []
+    staged: list[str] = []
+    claims: list[str] = []
+    cached: list[str] = []
+    failures: list[ClaimFailure] = []
+    for claim in extraction.claims:
+        current = _inputs_of(state, claim)
+        stored_entry = _cached(state, claim, current)
+        if stored_entry is not None:
+            claims.append(stored_entry.id)
+            cached.append(stored_entry.id)
+            continue
+        same = next((e for e in state.ledger.values() if e.claim_hash == current.claim_hash), None)
+        if same is not None:
+            # A re-check keeps the claim's id.
+            claim = claim.model_copy(update={"claim_id": same.id})
+        entry, trace, failure = _check_claim(state, claim, s1.calls)
+        relative = trace_path(trace.claim_id, trace.check_id)
+        path = staging / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, trace.to_json())
+        staged.append(relative)
+        entries.append(entry)
+        claims.append(entry.id)
+        if failure is not None:
+            failures.append(failure)
+    return entries, staged, claims, cached, failures
