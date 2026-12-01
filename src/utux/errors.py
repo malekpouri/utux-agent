@@ -427,3 +427,7 @@ class SemanticAgreementError(UtuxError):
 
 class ScopeAssessmentError(UtuxError):
     """The model's slot templates failed the checks of RFC-001 S4 twice."""
+
+
+class AssessorConfigError(UtuxError):
+    """S5's model is not shown to be of another family than S3's (ADR-0021)."""
