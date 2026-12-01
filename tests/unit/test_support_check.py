@@ -14,13 +14,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp_fakes import new_project
-from utux.verification.support import (
-    DEFAULT_TIERS,
-    ROLES,
-    VerificationRun,
-    resolve_routing,
-    verify_units,
-)
 
 from utux.errors import AssessorConfigError, BudgetExhaustedError, ModelProviderConfigError
 from utux.events.log import EventLog
@@ -34,6 +27,13 @@ from utux.schemas.source_record import SourceRecord
 from utux.sources.passages import split_passages
 from utux.sources.store import write_source
 from utux.verification.claims import TextUnit
+from utux.verification.support import (
+    DEFAULT_TIERS,
+    ROLES,
+    VerificationRun,
+    resolve_routing,
+    verify_units,
+)
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
 
@@ -288,8 +288,14 @@ def test_an_unchanged_claim_is_never_checked_twice(project: Path) -> None:
 
 def test_a_changed_source_text_checks_the_claim_again(project: Path) -> None:
     verify_units(project, [_unit()], CITATIONS, _Caller(ALL))
-    _store(project, TEXT + " The code is public.")
-    second = _Caller(ALL)
+    changed = TEXT + " The code is public."
+    _store(project, changed)
+    # Passage ids follow the text's hash, so the answers name the new ones.
+    new = next(
+        p for p in split_passages(changed, CheckedText.ABSTRACT) if "Method A" in p.text
+    ).passage_id
+    answers = json.loads(json.dumps(ALL).replace(PID, new))
+    second = _Caller(answers)
     verify_units(project, [_unit()], CITATIONS, second)
     assert len(second.calls) == 5
     (entry,) = _ledger(project)
@@ -351,3 +357,22 @@ def test_a_crash_in_the_middle_leaves_no_partial_ledger_entry(project: Path) -> 
     # The next run starts clean and checks the claim.
     verify_units(project, [_unit()], CITATIONS, _Caller(ALL))
     assert [e.status for e in _ledger(project)] == [ClaimStatus.VERIFIED]
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "verification_run"
+
+
+@pytest.mark.parametrize("path", sorted((FIXTURES / "valid").glob("*.json")), ids=lambda p: p.name)
+def test_valid_run_records_round_trip(path: Path) -> None:
+    run = VerificationRun.from_json(path.read_text(encoding="utf-8"), path.name)
+    assert json.loads(run.to_json()) == json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "path", sorted((FIXTURES / "invalid").glob("*.json")), ids=lambda p: p.name
+)
+def test_invalid_run_records_are_refused(path: Path) -> None:
+    from utux.errors import ContractValidationError
+
+    with pytest.raises(ContractValidationError):
+        VerificationRun.from_json(path.read_text(encoding="utf-8"), path.name)

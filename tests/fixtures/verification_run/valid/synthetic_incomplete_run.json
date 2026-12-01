@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "run_id": "vr-000002",
+  "started_at": "2026-12-01T10:00:00Z",
+  "finished_at": "2026-12-01T10:01:00Z",
+  "routing": {
+    "verifier_s1": {
+      "tier": "light",
+      "model": "openai/gpt-4o-mini"
+    },
+    "verifier_s2": {
+      "tier": "light",
+      "model": "openai/gpt-4o-mini"
+    },
+    "verifier_s3": {
+      "tier": "standard",
+      "model": "openai/gpt-4.1-mini"
+    },
+    "verifier_s4": {
+      "tier": "standard",
+      "model": "openai/gpt-4.1-mini"
+    },
+    "verifier_s5": {
+      "tier": "strong",
+      "model": "anthropic/claude-haiku-5.5"
+    }
+  },
+  "independence": {
+    "s3_model": "openai/gpt-4.1-mini",
+    "s3_family": "openai",
+    "s3_family_source": "prefix",
+    "s5_model": "anthropic/claude-haiku-5.5",
+    "s5_family": "anthropic",
+    "s5_family_source": "prefix",
+    "same_model_baseline": false
+  },
+  "units_checked": 0,
+  "units_not_checked": [
+    {
+      "file": "literature.md",
+      "start": 0,
+      "end": 60,
+      "reason": "claim_extraction_failed"
+    }
+  ],
+  "claims": [],
+  "claims_cached": [],
+  "claims_not_checked": [],
+  "result": "incomplete",
+  "stopped_by": null
+}
