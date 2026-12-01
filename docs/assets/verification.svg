@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="474" viewBox="0 0 760 474" role="img" aria-labelledby="title">
+<title id="title">The six steps of claim support verification, S1 to S6</title>
+<rect width="760" height="474" fill="#ffffff"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#0f766e"/></marker></defs>
+<text x="20" y="34" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="600" fill="#1f2937">Claim support verification (RFC-001)</text>
+<rect x="20" y="56" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="56" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="90" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S1</text>
+<text x="100" y="79" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Claims</text>
+<text x="100" y="99" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">Split the text into atomic claims, each tied to its words and citations.</text>
+<path d="M52 112 V122" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="20" y="124" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="124" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="158" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S2</text>
+<text x="100" y="147" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Evidence</text>
+<text x="100" y="167" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">Retrieve passages by keyword; keep only quotes found verbatim in the source.</text>
+<path d="M52 180 V190" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="20" y="192" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="192" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="226" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S3</text>
+<text x="100" y="215" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Agreement</text>
+<text x="100" y="235" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">Label each passage: entails, partial, neutral or contradicts.</text>
+<path d="M52 248 V258" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="20" y="260" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="260" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="294" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S4</text>
+<text x="100" y="283" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Scope</text>
+<text x="100" y="303" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">Compare claim and evidence slot by slot; code raises the scope flags.</text>
+<path d="M52 316 V326" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="20" y="328" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="328" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="362" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S5</text>
+<text x="100" y="351" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Second opinion</text>
+<text x="100" y="371" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">A model of another family labels each source on its own.</text>
+<path d="M52 384 V394" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="20" y="396" width="720" height="54" rx="8" fill="#f8fafc" stroke="#9ca3af"/>
+<rect x="20" y="396" width="64" height="54" rx="8" fill="#0f766e"/>
+<text x="36" y="430" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="700" fill="#ffffff">S6</text>
+<text x="100" y="419" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#1f2937">Decision</text>
+<text x="100" y="439" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#4b5563">Fixed rules set status, confidence and human review; ledger and trace.</text>
+</svg>

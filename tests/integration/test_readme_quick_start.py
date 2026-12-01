@@ -1,9 +1,11 @@
-"""M0-11 and M1-17: the README quick start, followed step by step.
+"""M0-11 and M1-17: the quick starts, followed step by step.
 
-The commands, the edit of `utux.yaml` and the toy task's input files are
-read from `README.md` itself, so the test fails when the README and the tool
-drift apart. The ping's provider is the scripted fake, put in place of the
-profile's provider; the run gets scripted services (`workflow_scripts`), and
+The README's quick start makes no model call and is run as written. The
+first run with a real model moved to `docs/toy-run.md`; its commands, the
+edit of `utux.yaml` and the toy task's input files are read from that
+page, so the test fails when the pages and the tool drift apart. The
+ping's provider is the scripted fake, put in place of the profile's
+provider; the run gets scripted services (`workflow_scripts`), and
 the image build is replaced by one that returns the scripted image. No test
 reaches the network or Docker.
 """
@@ -25,7 +27,9 @@ from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
 from utux.schemas.event import EventStatus, EventType
 from utux.workspace.validation import validate_project
 
-README = Path(__file__).resolve().parents[2] / "README.md"
+ROOT = Path(__file__).resolve().parents[2]
+README = ROOT / "README.md"
+TOY_RUN = ROOT / "docs" / "toy-run.md"
 # The module, not the Typer object that utux.cli re-exports under the same name.
 cli = importlib.import_module("utux.cli.app")
 runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
@@ -41,10 +45,10 @@ def git_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
-def _quick_start() -> str:
-    text = README.read_text(encoding="utf-8")
-    match = re.search(r"^## Quick start\n(.*?)^## ", text, re.MULTILINE | re.DOTALL)
-    assert match is not None, "README.md has no Quick start section"
+def _quick_start(path: Path = TOY_RUN) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"^## Quick start\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    assert match is not None, f"{path.name} has no Quick start section"
     return match.group(1)
 
 
@@ -148,20 +152,50 @@ def test_readme_quick_start_works_as_written(
     assert json.loads(cost_json)["total"]["known_cost_usd"] == 0.0000021
 
 
-def test_readme_says_what_works_today_and_what_is_planned() -> None:
+def test_readme_quick_start_runs_offline_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every command of the README's quick start, run as written, with no network."""
+    section = _quick_start(README)
+    commands = [c for block in _blocks(section, "bash") for c in _commands(block)]
+    assert commands[: len(INSTALL)] == INSTALL
+    utux = commands[len(INSTALL) :]
+    assert utux
+    assert all(command[:3] == ["uv", "run", "utux"] for command in utux), utux
+    assert [command[3] for command in utux] == [
+        "--help",
+        "init",
+        "validate",
+        "status",
+        "cost",
+        "schema",
+    ]
+    assert "local_only" in utux[1]
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the README quick start must make no model call")
+
+    monkeypatch.setattr(profiles, "provider_for_profile", refuse)
+    monkeypatch.chdir(tmp_path)
+    for command in utux:
+        result = runner.invoke(app, command[3:])
+        assert result.exit_code == 0, (command, result.output)
+    project = tmp_path / utux[1][4]
+    assert validate_project(project).problems == ()
+    assert any((tmp_path / utux[-1][-1]).glob("*.schema.json"))
+    assert all(e.type is not EventType.MODEL_CALL for e in EventLog(project / "events.jsonl"))
+
+
+def test_readme_has_an_honest_status_section() -> None:
     text = README.read_text(encoding="utf-8")
-    assert "## What works today" in text
-    assert "## What is planned" in text
-    for command in (
-        "utux init",
-        "utux validate",
-        "utux model ping",
-        "utux cost",
-        "utux run",
-        "utux approve",
-        "utux status",
-        "utux unlock",
-    ):
+    assert "## Status" in text
+    assert "**Works today:**" in text
+    assert "**In progress:**" in text
+    assert "](docs/toy-run.md)" in text
+    # No accuracy figures before the pilot evaluation.
+    status = text.split("## Status", 1)[1].split("\n## ", 1)[0]
+    assert "%" not in status
+    for command in ("utux init", "utux validate", "utux run", "utux approve", "utux status"):
         assert command in text
 
 
