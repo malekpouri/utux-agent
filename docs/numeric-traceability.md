@@ -41,7 +41,26 @@ a unit of the number's last decimal. For a record of 0.9512:
 - `0.95`, `0.951` and `1.0` match;
 - `0.9` and `0.952` do not.
 
-An integer is compared to the nearest unit. A minus sign is kept.
+An integer is compared to the nearest unit. A minus sign is kept. The record's tolerance is not used: a number
+in a manuscript reports the record, rounded, and tolerance is for comparing
+a rerun with the record (specification, section 8).
+
+### Which number a marker takes
+
+A marker attaches to the nearest number before it, if all of these hold:
+- the number is in the same clause: no `,` `;` `:` `.` `!` `?`, bracket or
+  table cell border lies between them;
+- at most three words lie between them, a unit such as `s` or `%` included;
+- no other number lies between them.
+
+Years and the excluded numbers listed under "Untraced numbers" are not
+candidates. Examples:
+- `0.95 overall [R0001]`: the marker takes 0.95.
+- `0.95 and 0.93 [R0001]`: the marker takes 0.93, and 0.95 is untraced.
+- `0.95 across all the folds [R0001]`: four words lie between, so the marker
+  takes nothing, and 0.95 is untraced.
+
+A marker that takes no number, as in "see [R0001]", is not a finding.
 
 ### Context
 
@@ -73,8 +92,7 @@ The sentence of a marked number is read for these words:
   regression".
 - **Units:** a percent sign needs a record whose unit is `%`, and a record
   in `%` needs the sign. Seconds, milliseconds, minutes and hours are
-  compared when written out. Any other word between a number and its
-  marker leaves the number unmarked.
+  compared when written right after the number.
 
 A sentence that names something of one kind passes when the record's is
 among the names. This is how "logistic regression reached 0.95 [R0001] and

@@ -31,7 +31,7 @@ exported as `metrics.schema.json` by `utux schema export`.
 | `dataset` | text | The dataset |
 | `model` | text or null | The model; null for a value that belongs to none |
 | `split` | text or null | The split of the dataset |
-| `tolerance` | number, 0 or more | How far a number in the manuscript may differ, in the unit of the value |
+| `tolerance` | number, 0 or more | How far a rerun's value may differ from this one, in the unit of the value. `results.md` shows the value to the decimals the tolerance implies; a number in a manuscript must equal the value at the precision it shows |
 
 Every field is required. `entries` may be empty. No two entries have the same
 metric, dataset, model and split (`duplicate_entry`, on the later one).
