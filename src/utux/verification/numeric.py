@@ -7,7 +7,10 @@ of S1 to S6. Every rule here is deterministic and works from fixed lists,
 documented in `docs/numeric-traceability.md` (maintainer, 2026-12-01).
 
 - **Marked numbers.** A computed number, a dataset statistic included,
-  stands before the id of its result record, as in `0.95 [R0042]`. It must
+  stands before the id of its result record, as in `0.95 [R0042]`. A
+  marker attaches to the nearest number before it in the same clause, with
+  at most three words and no other number between them; a marker with no
+  such number, as in "see [R0042]", is not a finding. It must
   equal the record's value at the precision shown: they may differ by at
   most half a unit of its last decimal (`value_mismatch`). A marker naming
   no record is `unknown_record`.
@@ -159,7 +162,11 @@ _SPLITS: tuple[tuple[str, str], ...] = (
 
 _MARKER = re.compile(r"\[(R[0-9]{3,})\]")
 _NUMBER = re.compile(r"(?<![\w.])(?<![A-Za-z]-)\d+(?:,\d{3})*(?:\.\d+)?(?!\.?\w)")
-_BEFORE_MARKER = re.compile(r"(?<![\w.])([-\u2212]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(%|[A-Za-z]+)?\s*$")
+_SIGNED = re.compile(r"(?<![\w.])(?<![A-Za-z]-)[-\u2212]?\d+(?:,\d{3})*(?:\.\d+)?(?!\.?\w)")
+_CLAUSE_END = re.compile(r"[;:!?|()\[\]]|,(?!\d)|\.(?!\d)")
+_WORD = re.compile(r"%|[^\W\d_]+")
+MAX_WORDS_BETWEEN = 3
+"""A marker attaches to a number at most this many words before it."""
 _NUMERIC_CITATION = re.compile(r"\[\d+(?:\s*[,\u2013-]\s*\d+)*\]")
 _KEY = re.compile(r"(?<![\w@])@[A-Za-z0-9_][\w:.#$%&\-+?<>~/]*\w")
 _CODE = re.compile(r"`[^`\n]*`")
@@ -430,6 +437,34 @@ def _context(
 # The check ---------------------------------------------------------------------------------
 
 
+def _attached(
+    visible: str, marker: int, excluded: Sequence[tuple[int, int]]
+) -> tuple[int, int, str, str | None] | None:
+    """The number a marker attaches to: start, end, the number and its unit token.
+
+    The nearest number before the marker in the same clause, with at most
+    three words and no other number between them (maintainer, 2026-12-01).
+    A unit right after the number counts as one of the words. Years and
+    the excluded numbers (section numbers, citations and the like) are not
+    numbers here.
+    """
+    ends = [m.end() for m in _CLAUSE_END.finditer(visible, 0, marker)]
+    clause = ends[-1] if ends else 0
+    numbers = [
+        m
+        for m in _SIGNED.finditer(visible, clause, marker)
+        if _within(m.start(), excluded) is None and not _YEAR.fullmatch(m.group(0))
+    ]
+    if not numbers:
+        return None
+    number = numbers[-1]
+    words = _WORD.findall(visible[number.end() : marker])
+    if len(words) > MAX_WORDS_BETWEEN:
+        return None
+    unit = words[0] if words and words[0].lower() in UNITS else None
+    return number.start(), number.end(), number.group(0), unit
+
+
 def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> NumericCheck:
     """Check every number of a Markdown text against the project's result records.
 
@@ -461,17 +496,24 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
             )
         )
 
+    base: list[tuple[int, int]] = []
+    base += [m.span() for m in _NUMERIC_CITATION.finditer(visible)]
+    base += [m.span() for m in _KEY.finditer(visible)]
+    base += [m.span() for m in _ORDINAL.finditer(visible)]
+    lowered = visible.lower()
+    for word in REFERENCE_WORDS:
+        pattern = rf"(?<![\w]){re.escape(word)}\s+\d+[a-z]?(?:\.\d+)*"
+        base += [m.span() for m in re.finditer(pattern, lowered)]
+    for pattern, _split in _SPLITS:
+        base += [m.span() for m in re.finditer(pattern, lowered)]
+
     for marker in _MARKER.finditer(visible):
         record_id = marker.group(1)
         taken.append(marker.span())
-        before = _BEFORE_MARKER.search(visible[: marker.start()])
-        if before is None:
+        attached = _attached(visible, marker.start(), base)
+        if attached is None:
             continue
-        unit = before.group(2)
-        if unit is not None and unit.lower() not in UNITS:
-            continue
-        start, end = before.span(1)
-        number = before.group(1)
+        start, end, number, unit = attached
         taken.append((start, marker.start()))
         record = by_id.get(record_id)
         if record is None:
@@ -533,21 +575,12 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
                 record_id=item.record_id,
             )
 
-    excluded = list(taken)
-    excluded += [m.span() for m in _NUMERIC_CITATION.finditer(visible)]
-    excluded += [m.span() for m in _KEY.finditer(visible)]
-    excluded += [m.span() for m in _ORDINAL.finditer(visible)]
-    lowered = visible.lower()
-    for word in REFERENCE_WORDS:
-        pattern = rf"(?<![\w]){re.escape(word)}\s+\d+[a-z]?(?:\.\d+)*"
-        excluded += [m.span() for m in re.finditer(pattern, lowered)]
-    for pattern, _split in _SPLITS:
-        excluded += [m.span() for m in re.finditer(pattern, lowered)]
+    excluded = list(taken) + base
     cited = [s for s in sentences if _KEY.search(visible[slice(*s)])]
     scope = _scoped(text, file)
-    for number in _NUMBER.finditer(visible):
-        start, end = number.span()
-        value = number.group(0)
+    for candidate in _NUMBER.finditer(visible):
+        start, end = candidate.span()
+        value = candidate.group(0)
         if _within(start, scope) is None or _within(start, excluded) is not None:
             continue
         if _YEAR.fullmatch(value) or _within(start, cited) is not None:
