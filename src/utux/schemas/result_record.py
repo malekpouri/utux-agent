@@ -32,9 +32,12 @@ class ResultRecord(ContractDocument):
         split: The split of the dataset, for example `test`, or null.
         run_id: The run that produced the value, as in its run manifest.
         source: The file inside the project that holds the value.
-        tolerance: How far a number in the manuscript may differ from the
-            value: an absolute difference, in the unit of the value. Zero
-            means it must match exactly.
+        tolerance: How far a rerun's value may differ from this one: an
+            absolute difference, in the unit of the value. Zero means it
+            must match exactly. `results.md` shows the value to the
+            decimals the tolerance implies; a number in a manuscript must
+            equal the value at the precision it shows (specification,
+            section 8).
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
