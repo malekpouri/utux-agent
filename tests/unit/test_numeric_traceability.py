@@ -330,3 +330,53 @@ def test_findings_are_in_text_order() -> None:
     starts = [f.start for f in check.findings]
     assert starts == sorted(starts)
     assert _codes(check) == ["value_mismatch", "untraced_number", "context_mismatch"]
+
+
+# How a marker attaches to its number (maintainer, 2026-12-01) ---------------------------------
+
+
+def test_a_marker_takes_the_nearest_number_within_three_words() -> None:
+    text = _results("It reached 0.95 overall [R0001].")
+    check = check_numbers(text, "results.md", [LR])
+    assert check.findings == ()
+    assert [(m.record_id, m.number) for m in check.marked] == [("R0001", "0.95")]
+
+
+def test_three_words_between_attach_and_four_do_not() -> None:
+    three = _results("It reached 0.95 across all folds [R0001].")
+    assert [m.number for m in check_numbers(three, "results.md", [LR]).marked] == ["0.95"]
+    four = _results("It reached 0.95 across all the folds [R0001].")
+    check = check_numbers(four, "results.md", [LR])
+    assert check.marked == ()
+    assert [(f.code, f.found) for f in check.findings] == [("untraced_number", "0.95")]
+
+
+def test_of_two_numbers_the_marker_takes_the_nearer() -> None:
+    # The record is 0.931, so 0.93 matches it, and 0.95 is left untraced.
+    record = _record("R0001", 0.931)
+    text = _results("It reached 0.95 and 0.93 [R0001].")
+    check = check_numbers(text, "results.md", [record])
+    assert [(m.record_id, m.number, m.matches) for m in check.marked] == [("R0001", "0.93", True)]
+    assert [(f.code, f.severity, f.found) for f in check.findings] == [
+        ("untraced_number", "warning", "0.95")
+    ]
+
+
+def test_a_marker_does_not_reach_into_another_clause() -> None:
+    text = _results("It reached 0.95; the tree [R0001].")
+    check = check_numbers(text, "results.md", [LR])
+    assert check.marked == ()
+    assert [(f.code, f.found) for f in check.findings] == [("untraced_number", "0.95")]
+
+
+def test_a_marker_with_no_number_is_not_a_finding() -> None:
+    check = check_numbers(_results("See [R0001] for the accuracy."), "results.md", [LR])
+    assert (check.marked, check.findings) == ((), ())
+
+
+def test_a_unit_after_the_number_still_counts_with_words_between() -> None:
+    seconds = _record("R0003", 12.4, metric="training time", unit="s", model=None, split=None)
+    text = _results("Training took 12 s in total [R0003].")
+    check = check_numbers(text, "results.md", [seconds])
+    assert check.findings == ()
+    assert [m.number for m in check.marked] == ["12"]
