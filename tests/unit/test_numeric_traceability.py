@@ -7,10 +7,10 @@ decimal.
 """
 
 import pytest
-from utux.verification.numeric import CHECK, NumericCheck, check_numbers
 
 from utux.core.agents import AnalysisOutput, render_results
 from utux.schemas.result_record import ResultRecord
+from utux.verification.numeric import CHECK, NumericCheck, check_numbers
 
 
 def _record(
@@ -58,7 +58,6 @@ def test_the_check_has_a_version() -> None:
 def test_results_md_as_utux_writes_it_has_no_finding() -> None:
     text = render_results(
         AnalysisOutput(
-            schema_version=1,
             text="Under 5-fold cross-validation, logistic regression reached [R0001] "
             "and the decision tree [R0002].",
         ),
