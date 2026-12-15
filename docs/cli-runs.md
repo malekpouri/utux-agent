@@ -109,6 +109,8 @@ it can be read while a run holds it. It shows:
   any. For exit status 137 with no reported limit, a note says that the
   process was killed and that this is often the memory limit. The note is
   only shown; the run manifest names no limit Docker did not report;
+- the claims of the ledger, counted per status, and the claims waiting for
+  human review, by id and text (M2-16, [utux verify](verify.md));
 - the known cost against the budget, as in `utux cost`;
 - the project lock: not held, held by the run, held by another command,
   left by a process that is no longer running, or held on another host.
@@ -122,6 +124,9 @@ Pending approvals:
     image: sha256:...
     read-only paths: code, inputs
     limits: cpus 2, memory 4096 MB, gpus 0, disk 1024 MB, processes 256, output 100 MB, timeout 3600 s
+Claims: 3 verified, 1 insufficient_evidence
+Waiting for human review: 1
+  C004: Method A reached 81.0 percent accuracy on dataset X.
 Known cost: 0.0042 USD of a budget of 5 USD (4.9958 USD left)
 Lock: not held
 ```

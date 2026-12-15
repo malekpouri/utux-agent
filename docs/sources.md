@@ -44,6 +44,27 @@ A source whose licence does not permit storing its text has
 no hash, no extraction fields (`text_not_permitted` otherwise). Its claims
 are checked against nothing, `no_text`.
 
+## What utux verify stores
+
+`utux verify` stores the sources it fetches by these terms (maintainer,
+2026-12-15; `storage_terms` and `record_for` in `utux.sources.store`):
+
+| Text fetched | Licence | Stored | `redistribution` |
+| --- | --- | --- | --- |
+| abstract | open | yes | `abstract` |
+| abstract | none stated, or another | yes | `none` |
+| full text | open | yes | `full_text` |
+| full text | none stated, or another | no: metadata only | `none` |
+
+The open licences are a fixed list: Creative Commons BY in any variant
+(CC BY-NC-ND included), CC0 and the public domain. Text from an API has
+`extraction_quality` `clean`. A record without a URL from its service takes
+the identifier's address (doi.org, arxiv.org/abs or PubMed).
+
+For a source whose `redistribution` is `none`, `verification.md` and other
+shareable outputs carry only the short evidence quote and its offsets, never
+the stored text.
+
 ## What `utux validate` checks
 
 | Problem | File | Code |
