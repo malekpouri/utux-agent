@@ -24,6 +24,9 @@ call; it writes under the caller's project lock.
   the events follow. A crash or a budget stop in the middle of a unit
   leaves no trace and no ledger entry of it, and the next run starts from
   an empty staging area.
+- **Failed references.** A claim that cites a reference which failed the
+  existence check, or could not be resolved or fetched, is `unverified`,
+  and no model is asked about it (spec section 8; maintainer, 2026-12-15).
 - **Units and claims not checked.** A unit S1 cannot read twice, or one
   that cites a key the bibliography lacks, is listed in the run's record
   with its reason, with an `error` event; a claim whose step failed stays
@@ -337,7 +340,12 @@ def _check_claim(
     state: _State, claim: ExtractedClaim, s1_calls: Sequence[object]
 ) -> tuple[ClaimLedgerEntry, VerificationTrace, ClaimFailure | None]:
     sources = [state.citations[key] for key in claim.cited_sources]
-    stored = [read_source(state.project, sid) for sid in dict.fromkeys(sources)]
+    # A reference that failed or could not be resolved has no stored source.
+    stored = [
+        read_source(state.project, sid)
+        for sid in dict.fromkeys(sources)
+        if sid not in state.failed_references
+    ]
     models = state.routing.models
     inputs = TraceInputs(
         protocol=CHECK,
@@ -396,6 +404,14 @@ def _run_steps(
 ) -> tuple[ClaimVerdict, list[SourceEvidence | UncheckedSourceEvidence]]:
     models = state.routing.models
     failed = set(state.failed_references)
+    cited = dict.fromkeys(state.citations[key] for key in claim.cited_sources)
+    failed_cited = [sid for sid in cited if sid in failed]
+    if failed_cited:
+        # Spec section 8: the claims of a reference that is not resolved are
+        # unverified. No model is asked (maintainer, 2026-12-15).
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
+        steps["s6"] = _json({"failed_references": failed_cited, "claim": verdict})
+        return verdict, []
     if not stored:
         verdict = combine(claim.kind, (), ())
         steps["s6"] = _json({"claim": verdict})
@@ -494,7 +510,8 @@ def _run_steps(
 # The run ---------------------------------------------------------------------------------------
 
 
-def _read_ledger(project: Path) -> dict[str, ClaimLedgerEntry]:
+def read_ledger(project: Path) -> dict[str, ClaimLedgerEntry]:
+    """The project's claim ledger by claim id; empty when there is none."""
     path = project / CLAIM_LEDGER_FILE
     if not path.exists():
         return {}
@@ -506,7 +523,8 @@ def _read_ledger(project: Path) -> dict[str, ClaimLedgerEntry]:
     return {entry.id: entry for entry in entries}
 
 
-def _write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
+def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
+    """Rewrite the claim ledger at once, atomically."""
     text = "".join(
         json.dumps(entry.model_dump(mode="json"), ensure_ascii=False) + "\n"
         for entry in ledger.values()
@@ -528,7 +546,12 @@ def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> Claim
 
 def _inputs_of(state: _State, claim: ExtractedClaim) -> TraceInputs:
     sources = [state.citations[key] for key in claim.cited_sources]
-    stored = [read_source(state.project, sid) for sid in dict.fromkeys(sources)]
+    # A reference that failed or could not be resolved has no stored source.
+    stored = [
+        read_source(state.project, sid)
+        for sid in dict.fromkeys(sources)
+        if sid not in state.failed_references
+    ]
     models = state.routing.models
     return TraceInputs(
         protocol=CHECK,
@@ -570,7 +593,7 @@ def verify_units(
     started = clock()
     staging = project / STAGING
     shutil.rmtree(staging, ignore_errors=True)
-    ledger = _read_ledger(project)
+    ledger = read_ledger(project)
     traces = [p.stem for p in (project / TRACE_DIRECTORY).glob("C*/k-*.json")]
     checks = [e.check_id for e in ledger.values() if e.check_id] + traces
     state = _State(
@@ -649,7 +672,7 @@ def verify_units(
             os.replace(staging / relative, target)
         for entry in entries:
             state.ledger[entry.id] = entry
-        _write_ledger(project, state.ledger)
+        write_ledger(project, state.ledger)
         for entry in entries:
             log.append(
                 support_event(

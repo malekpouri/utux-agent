@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp_fakes import new_project
-from test_support_check import ALL, UNIT_TEXT, _Caller, _configure, _ledger
+from test_support_check import ALL, _Caller, _configure, _ledger
 from test_verify import BIB, DOCUMENT, RESULTS, _budget, _record, _sources, _work
 
 from utux.cli import app
@@ -31,6 +31,38 @@ def project(tmp_path: Path) -> Path:
 def _services(monkeypatch: pytest.MonkeyPatch, caller: _Caller, *works: object) -> None:
     monkeypatch.setattr(
         verify_module, "verify_services", lambda project: (caller, _sources(*works))
+    )
+
+
+from utux.events.log import EventLog  # noqa: E402
+from utux.schemas.event import EventStatus, EventType, NewEvent  # noqa: E402
+
+VALID_RUN = Path(__file__).parents[1] / "fixtures" / "projects" / "valid_full" / "runs" / "r012"
+
+
+def _manifest_for(project: Path, run_id: str) -> None:
+    """Copy the valid fixture's run manifest, renamed, so that results.jsonl validates."""
+    import json
+
+    document = json.loads((VALID_RUN / "manifest.json").read_text(encoding="utf-8"))
+    document["run_id"] = run_id
+    target = project / "runs" / run_id / "manifest.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(document), encoding="utf-8")
+    EventLog(project / "events.jsonl").append(
+        NewEvent(
+            actor="system:utux",
+            type=EventType.CODE_EXECUTION,
+            status=EventStatus.OK,
+            input_hash="sha256:" + "1" * 64,
+            duration_ms=1000,
+            data={
+                "execution_run_id": run_id,
+                "image_digest": document["container"]["image_digest"],
+                "exit_status": 0,
+                "stopped_by": None,
+            },
+        )
     )
 
 
@@ -64,6 +96,8 @@ def test_verify_results_review_and_status(project: Path, monkeypatch: pytest.Mon
         encoding="utf-8",
     )
     (project / "results.md").write_text(RESULTS, encoding="utf-8")
+    # utux verify acts only on a valid project: the records' run needs its manifest.
+    _manifest_for(project, "r001")
     _services(monkeypatch, _Caller([]))
     result = runner.invoke(app, ["verify", str(project)])
     # A contradicted number blocks the manuscript: the command says so and exits 1.
@@ -99,9 +133,13 @@ def test_status_lists_claims_waiting_for_review(
     runner.invoke(app, ["verify", str(project), "--document", str(paper), "--bib", str(bib)])
     status = runner.invoke(app, ["status", str(project)])
     assert "Waiting for human review: 1" in status.output
-    assert f"  C001: {UNIT_TEXT[:40]}" in status.output
+    # The claim's text is S1's, as the ledger holds it.
+    claim_text = contradicting[0]["claims"][0]["text"]
+    assert f"  C001: {claim_text}" in status.output
 
 
-def test_review_refuses_an_unknown_status(project: Path) -> None:
-    result = runner.invoke(app, ["review", str(project), "C001", "probably"])
+@pytest.mark.parametrize("decision", ["probably", "unverified"])
+def test_review_refuses_an_unknown_status(project: Path, decision: str) -> None:
+    # The plan names four verdicts; unverified is the machine's, not a person's.
+    result = runner.invoke(app, ["review", str(project), "C001", decision])
     assert result.exit_code == 2

@@ -58,6 +58,7 @@ class EventType(StrEnum):
     LOCK_REMOVED = "lock_removed"
     LITERATURE_CALL = "literature_call"
     MCP_SERVER_APPROVED = "mcp_server_approved"
+    COST_ESTIMATE = "cost_estimate"
 
 
 class EventStatus(StrEnum):
@@ -102,6 +103,13 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.LITERATURE_CALL: ("source", "operation", "identifier", "query_hash", "cache_hit"),
     EventType.VERIFICATION_RESULT: ("check", "reference", "outcome", "reasons", "resolved_by"),
     EventType.TOOL_CALL: ("server", "tool"),
+    EventType.COST_ESTIMATE: (
+        "command",
+        "calls",
+        "estimated_cost_usd",
+        "remaining_usd",
+        "unknown_models",
+    ),
     EventType.MCP_SERVER_APPROVED: (
         "server",
         "manifest_hash",
@@ -153,6 +161,7 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.CODE_EXECUTION: ("execution_run_id", "image_digest"),
     EventType.LITERATURE_CALL: ("source",),
     EventType.VERIFICATION_RESULT: ("reference",),
+    EventType.COST_ESTIMATE: ("command",),
 }
 
 # Keys of `data` whose value must be true or false.
@@ -199,6 +208,7 @@ _OPTIONAL_TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("identifier",),
     EventType.VERIFICATION_RESULT: ("reasons", "resolved_by"),
+    EventType.COST_ESTIMATE: ("unknown_models",),
     EventType.MODEL_CALL: (
         "provider_error_code",
         "provider_error_message",
@@ -223,6 +233,7 @@ _COUNT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.LOG_REPAIRED: ("fragment_bytes",),
     EventType.ROUTE_BACK: ("attempt", "cap"),
     EventType.LOCK_REMOVED: ("pid",),
+    EventType.COST_ESTIMATE: ("calls",),
 }
 
 # Keys of `data` whose value must be a stable code: lower-case letters, digits and _.
@@ -236,11 +247,13 @@ _CODE_KEYS: dict[EventType, tuple[str, ...]] = {
 _USD_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.MODEL_CALL: ("estimated_cost_usd",),
+    EventType.COST_ESTIMATE: ("estimated_cost_usd", "remaining_usd"),
 }
 
 # Keys of `_USD_KEYS` that may also be null.
 _NULLABLE_USD_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MODEL_CALL: ("estimated_cost_usd",),
+    EventType.COST_ESTIMATE: ("estimated_cost_usd",),
 }
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -280,6 +293,11 @@ def _problem(code: str, message: str, key: str) -> InitErrorDetails:
 
 
 SUPPORT_CHECK = "claim_support"
+NUMERIC_CHECK = "numeric_traceability"
+HUMAN_REVIEW = "human_review"
+_CLAIM_CHECKS = (SUPPORT_CHECK, NUMERIC_CHECK, HUMAN_REVIEW)
+"""Checks whose result is a claim status: the support check, numeric traceability (M2-16)
+and a person's review (M2-16)."""
 _CLAIM_STATUSES = frozenset(
     {"verified", "partially_supported", "contradicted", "insufficient_evidence", "unverified"}
 )
@@ -289,7 +307,8 @@ _CLAIM_REASONS = frozenset(
         "metric_mismatch", "certainty_escalation", "missing_comparator", "no_source", "no_text",
         "no_evidence_found", "assessor_disagreement", "conflict_within_source",
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
-        "degraded_source_text",
+        "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
+        "unknown_record",
     }
 )  # fmt: skip
 
@@ -511,7 +530,7 @@ def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str
         errors += _verification_problems(
             value, info.data.get("status"), info.data.get("status_reason")
         )
-    elif kind is EventType.VERIFICATION_RESULT and value.get("check") == SUPPORT_CHECK:
+    elif kind is EventType.VERIFICATION_RESULT and value.get("check") in _CLAIM_CHECKS:
         errors += _support_problems(value)
     for key in _BOOLEAN_KEYS.get(kind, ()):
         if key in value and not isinstance(value[key], bool):

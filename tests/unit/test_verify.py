@@ -26,8 +26,6 @@ from test_support_check import (
     _events,
     _ledger,
 )
-from utux.verification.review import review_claim
-from utux.verification.verify import REPORT_FILE, estimate_cost, verify_project
 
 from utux.errors import ClaimReviewError, CostEstimateError
 from utux.events.log import EventLog
@@ -39,7 +37,9 @@ from utux.schemas.result_record import ResultRecord
 from utux.schemas.source_record import Author, Redistribution, SourceVersion
 from utux.sources.scripted import ScriptedLiteratureSource
 from utux.sources.store import read_source, record_for, storage_terms
+from utux.verification.review import review_claim
 from utux.verification.support import resolve_routing
+from utux.verification.verify import REPORT_FILE, estimate_cost, verify_project
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)

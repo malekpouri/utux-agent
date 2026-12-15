@@ -1,0 +1,759 @@
+"""`utux verify`: check a project's results.md, or a Markdown document, and report (M2-16).
+
+Two modes:
+
+- **The project** (`utux verify [DIR]`): the numbers of `results.md` are
+  checked against `results.jsonl` (numeric traceability, M2-15), and its
+  paragraphs that cite a key of `references.bib` go through S1 to S6.
+- **A document** (`utux verify --document FILE.md --bib FILE.bib [DIR]`):
+  the first part of the review-only mode. Both files are copied into the
+  project's `paper/` directory, so the ledger's spans name project files;
+  every paragraph and list item goes through S1 to S6, and its numbers
+  through numeric traceability.
+
+In both, the bibliography is read first (`utux.verification.bibtex`) and
+each reference goes through the citation existence check (ADR-0016). A
+reference that exists is fetched through its routes and stored
+(`utux.sources.store`, with the storage terms of 2026-12-15). A claim that
+cites a reference that failed, or that could not be resolved or fetched, is
+`unverified` with no model call (spec section 8).
+
+**The estimate.** In the document mode, before the first model call, the
+number of calls is estimated (one S1 call per unit, and one call of each of
+S2 to S5 per citation of a stored source) and priced at the mean cost of
+each model's past `model_call` events in the project. A model with no past
+call has an unknown price, and `budget.allow_unknown_cost` decides. The run
+is refused when the estimate exceeds what is left of the budget. The
+estimate is logged as a `cost_estimate` event and printed; it is never a
+cost (ADR-0007; maintainer, 2026-12-15).
+
+**Numbers into the ledger** (maintainer, 2026-12-15). Each marked number is
+a `result` claim, `quantitative`, whose text is its sentence and whose
+evidence is its result record: `verified`, confidence `high`, when it has no
+finding; `contradicted`, confidence `low`, with the finding's code as its
+reason, on a value, context or consistency finding (spec section 8, RFC-001
+section 6); `unverified`, `low`, for an unknown record. An untraced number
+is a warning in `verification.md`, not a claim.
+
+**The report**, `verification.md` (spec section 8), never holds a source's
+text beyond the short evidence quote and its offsets (maintainer,
+2026-12-15).
+"""
+
+import re
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Protocol
+
+from utux.budget.accounting import project_cost_report, remaining, usd
+from utux.core.status import CLAIM_STATUS_ORDER
+from utux.errors import (
+    CostEstimateError,
+    LiteratureNotFoundError,
+    LiteratureSourceError,
+    SourceStoreError,
+    ToolUnavailableError,
+    VerifyInputError,
+)
+from utux.events.log import EventLog
+from utux.interfaces.literature_source import FetchedSource, WorkMetadata
+from utux.providers import profiles
+from utux.schemas.claim_ledger import (
+    ClaimKind,
+    ClaimLedgerEntry,
+    ClaimStatus,
+    ClaimType,
+    Confidence,
+    Reason,
+    ResultRecordEvidence,
+    SourceEvidence,
+    Span,
+)
+from utux.schemas.event import NUMERIC_CHECK, EventStatus, EventType, NewEvent
+from utux.schemas.project_config import ProjectConfig, load_project_config
+from utux.schemas.result_record import ResultRecord
+from utux.schemas.source_record import Redistribution
+from utux.sources.cache import ContentCache, cache_directory
+from utux.sources.calls import LoggedLiteratureSource
+from utux.sources.store import read_source, record_for, write_source
+from utux.verification.bibtex import BibEntry, parse_bibtex, reference_of
+from utux.verification.claims import citation_keys
+from utux.verification.document import UnitScan, text_units
+from utux.verification.existence import (
+    ROUTES,
+    BibliographyCheck,
+    check_bibliography,
+    record_bibliography_check,
+)
+from utux.verification.numeric import CHECK as NUMERIC_VERSION
+from utux.verification.numeric import NumericCheck, check_numbers, sentence_span
+from utux.verification.record import ACTOR, TRACE_DIRECTORY, claim_hash
+from utux.verification.support import (
+    ROLES,
+    Routing,
+    RunCaller,
+    VerificationRun,
+    read_ledger,
+    resolve_routing,
+    verify_units,
+    write_ledger,
+)
+from utux.workspace.atomic import atomic_write_text
+from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
+from utux.workspace.model_calls import LoggedModelCaller
+from utux.workspace.writer import writing_command
+
+REPORT_FILE = "verification.md"
+PAPER_DIRECTORY = "paper"
+RESULTS_TEXT = "results.md"
+REFERENCES_FILE = "references.bib"
+COMMAND = "verify"
+QUOTE_LIMIT = 200
+"""The most characters of an evidence quote shown for a source that may not be redistributed."""
+STEPS_PER_CLAIM = 4
+"""S2 to S5: one call each per claim that reaches them."""
+
+_ERROR_CODES = {
+    "value_mismatch": Reason.VALUE_MISMATCH,
+    "context_mismatch": Reason.CONTEXT_MISMATCH,
+    "inconsistent_number": Reason.INCONSISTENT_NUMBER,
+}
+
+
+class LiteratureService(Protocol):
+    """A literature source as verify uses it: resolve and fetch by identifier."""
+
+    def resolve(self, identifier: str) -> WorkMetadata:
+        """The work's metadata."""
+        ...
+
+    def fetch(self, identifier: str) -> FetchedSource:
+        """The work's metadata and text."""
+        ...
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# The services of a real run ------------------------------------------------------------------
+
+
+def verify_services(project: Path) -> tuple[RunCaller, Mapping[str, LiteratureService]]:
+    """The logged model caller and the logged literature sources of a project.
+
+    PubMed, through BioMCP, is used only when the project's pack defines
+    BioMCP and the project has approved it (M2-07).
+    """
+    from utux.sources.arxiv import ArxivSource
+    from utux.sources.crossref import CrossrefSource
+    from utux.sources.openalex import OpenAlexSource
+    from utux.sources.pubmed import PubMedSource
+    from utux.tools.approval import approval_problem
+    from utux.tools.servers import open_server, server_binding
+
+    config = load_project_config(project / CONFIG_FILE)
+    log = EventLog(project / EVENT_LOG_FILE)
+    provider = profiles.provider_for_profile(
+        config.profile, local_base_url=config.local_server.base_url
+    )
+    caller = LoggedModelCaller(log, provider, config.data_policy, config.budget)
+    cache = ContentCache(cache_directory())
+    raw: dict[str, object] = {
+        "crossref": CrossrefSource(contact_email=config.literature.contact_email),
+        "openalex": OpenAlexSource(),
+        "arxiv": ArxivSource(),
+    }
+    try:
+        _, binding = server_binding(project, "biomcp")
+    except ToolUnavailableError:
+        binding = None
+    if binding is not None and approval_problem(project, binding) is None:
+        raw["pubmed"] = PubMedSource(open_server(project, "biomcp"))
+    sources = {
+        name: LoggedLiteratureSource(log, source, cache, policy=config.data_policy)  # type: ignore[arg-type]
+        for name, source in raw.items()
+    }
+    return caller, sources
+
+
+# The bibliography and its sources ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Bibliography:
+    """The references, their existence check, and the sources stored for them."""
+
+    entries: tuple[BibEntry, ...] = ()
+    check: BibliographyCheck | None = None
+    citations: Mapping[str, str] = field(default_factory=dict)
+    failed: frozenset[str] = frozenset()
+    not_fetched: tuple[str, ...] = ()
+    metadata_only: tuple[str, ...] = ()
+
+
+def _read_bibliography(path: Path, name: str) -> tuple[BibEntry, ...]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise VerifyInputError(f"cannot read the bibliography {path}: {error}") from error
+    return parse_bibtex(text, name)
+
+
+def _fetch(
+    project: Path,
+    source_id: str,
+    sources: Mapping[str, LiteratureService],
+    retrieved_at: str,
+) -> bool:
+    """Fetch and store a source through its routes; whether it is stored."""
+    try:
+        read_source(project, source_id)
+        return True
+    except SourceStoreError:
+        pass
+    scheme = source_id.partition(":")[0]
+    for name in ROUTES.get(scheme, ()):
+        source = sources.get(name)
+        if source is None:
+            continue
+        try:
+            fetched = source.fetch(source_id)
+        except (LiteratureNotFoundError, LiteratureSourceError):
+            continue
+        record, text = record_for(source_id, fetched, route=name, retrieved_at=retrieved_at)
+        write_source(project, record, text)
+        return True
+    return False
+
+
+def gather_sources(
+    project: Path,
+    entries: Sequence[BibEntry],
+    sources: Mapping[str, LiteratureService],
+    *,
+    log: EventLog,
+    clock: Callable[[], datetime] = _now,
+) -> Bibliography:
+    """Check every reference's existence, then fetch and store those that exist."""
+    if not entries:
+        return Bibliography()
+    references = [reference_of(entry) for entry in entries]
+    check = check_bibliography(references, sources)
+    record_bibliography_check(log, check)
+    citations: dict[str, str] = {}
+    failed: set[str] = set()
+    not_fetched: list[str] = []
+    metadata_only: list[str] = []
+    retrieved_at = _stamp(clock())
+    for reference in references:
+        source_id = reference.identifier or f"bibtex:{reference.key}"
+        citations[reference.key] = source_id
+        if reference.key in check.removed or reference.key in check.incomplete:
+            failed.add(source_id)
+            continue
+        if not _fetch(project, source_id, sources, retrieved_at):
+            failed.add(source_id)
+            not_fetched.append(reference.key)
+            continue
+        if read_source(project, source_id).text is None:
+            metadata_only.append(reference.key)
+    return Bibliography(
+        tuple(entries),
+        check,
+        citations,
+        frozenset(failed),
+        tuple(not_fetched),
+        tuple(metadata_only),
+    )
+
+
+# The estimate ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CostEstimate:
+    """The model calls a run is expected to make, and their price from past calls.
+
+    `usd` is None when a model's price is unknown: it has no past call with
+    a known cost in the project.
+    """
+
+    calls: int
+    per_model: Mapping[str, int]
+    usd: Decimal | None
+    unknown_models: tuple[str, ...]
+    remaining_usd: Decimal
+
+
+def estimate_cost(project: Path, routing: Routing, *, units: int, claims: int) -> CostEstimate:
+    """Estimate a run: S1 once per unit, S2 to S5 once each per claim, at past mean prices."""
+    per_model: Counter[str] = Counter()
+    per_model[routing.models["verifier_s1"]] += units
+    for role in ROLES[1:]:
+        per_model[routing.models[role]] += claims
+    costs: dict[str, list[Decimal]] = {}
+    for event in EventLog(project / EVENT_LOG_FILE):
+        if event.type is EventType.MODEL_CALL and event.model and event.cost_usd is not None:
+            costs.setdefault(event.model, []).append(usd(event.cost_usd))
+    unknown = tuple(sorted(m for m, n in per_model.items() if n and m not in costs))
+    total: Decimal | None = None
+    if not unknown:
+        total = Decimal(0)
+        for model, calls in per_model.items():
+            if calls:
+                total += calls * sum(costs[model], Decimal(0)) / len(costs[model])
+    report = project_cost_report(project)
+    left = remaining(report.summary.total, usd(report.budget.total_usd))
+    return CostEstimate(sum(per_model.values()), dict(per_model), total, unknown, left)
+
+
+def _check_estimate(log: EventLog, estimate: CostEstimate, config: ProjectConfig) -> None:
+    reason: str | None = None
+    message = ""
+    if estimate.unknown_models and not config.budget.allow_unknown_cost:
+        reason = "unknown_cost"
+        message = (
+            f"utux verify did not start: the price of {', '.join(estimate.unknown_models)} is "
+            "unknown, as the project has no past call of it with a known cost. Set "
+            "budget.allow_unknown_cost to true in utux.yaml to go on without an estimate"
+        )
+    elif estimate.usd is not None and estimate.usd > estimate.remaining_usd:
+        reason = "estimate_exceeds_budget"
+        message = (
+            f"utux verify did not start: it estimates {estimate.usd.normalize()} USD for "
+            f"{estimate.calls} model calls, more than the {estimate.remaining_usd} USD left of "
+            "the budget. The estimate is the mean cost of past calls, not a price"
+        )
+    log.append(
+        NewEvent(
+            actor=ACTOR,
+            type=EventType.COST_ESTIMATE,
+            status=EventStatus.OK if reason is None else EventStatus.REFUSED,
+            status_reason=reason,
+            data={
+                "command": COMMAND,
+                "calls": estimate.calls,
+                "estimated_cost_usd": None if estimate.usd is None else float(estimate.usd),
+                "remaining_usd": float(estimate.remaining_usd),
+                "unknown_models": " ".join(estimate.unknown_models) or None,
+            },
+        )
+    )
+    if reason is not None:
+        raise CostEstimateError(message)
+
+
+# Numbers into the ledger -------------------------------------------------------------------
+
+
+def _read_records(project: Path) -> list[ResultRecord]:
+    path = project / RESULTS_FILE
+    if not path.is_file():
+        return []
+    return [
+        ResultRecord.from_json(line, RESULTS_FILE)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def _next_number(names: Sequence[str], pattern: str) -> int:
+    found = [int(m.group(1)) for n in names if (m := re.match(pattern, n))]
+    return max(found, default=0) + 1
+
+
+def _next_check(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> int:
+    traces = [p.stem for p in (project / TRACE_DIRECTORY).glob("C*/k-*.json")]
+    checks = [e.check_id for e in ledger.values() if e.check_id] + traces
+    return _next_number(checks, r"^k-(\d+)$")
+
+
+def _numeric_ledger(
+    project: Path, file: str, text: str, check: NumericCheck, log: EventLog, checked_at: str
+) -> list[ClaimLedgerEntry]:
+    """Write the result claims of a file's marked numbers; return those of this file."""
+    ledger = read_ledger(project)
+    previous = {
+        e.claim_hash: e
+        for e in ledger.values()
+        if e.type is ClaimType.RESULT and e.span.file == file
+    }
+    next_claim = _next_number(list(ledger), r"^C(\d+)$")
+    next_check = _next_check(project, ledger)
+    by_start: dict[int, list[str]] = {}
+    for finding in check.findings:
+        if finding.code in _ERROR_CODES or finding.code == "unknown_record":
+            by_start.setdefault(finding.start, []).append(finding.code)
+    numbers = [(m.start, m.record_id, m.number) for m in check.marked]
+    numbers += [
+        (f.start, str(f.record_id), str(f.found))
+        for f in check.findings
+        if f.code == "unknown_record"
+    ]
+    seen: Counter[tuple[int, int, str]] = Counter()
+    entries: list[ClaimLedgerEntry] = []
+    for start, record_id, number in sorted(numbers):
+        span = sentence_span(text, start)
+        sentence = text[span[0] : span[1]]
+        claim_text = sentence.strip()
+        offset = span[0] + (len(sentence) - len(sentence.lstrip()))
+        occurrence = seen[(*span, record_id)]
+        seen[(*span, record_id)] += 1
+        hashed = claim_hash(claim_text, [record_id, number, str(occurrence)])
+        codes = by_start.get(start, [])
+        if "unknown_record" in codes:
+            status, reasons, evidence = ClaimStatus.UNVERIFIED, [Reason.UNKNOWN_RECORD], []
+        elif any(code in _ERROR_CODES for code in codes):
+            status = ClaimStatus.CONTRADICTED
+            reasons = list(dict.fromkeys(_ERROR_CODES[c] for c in codes if c in _ERROR_CODES))
+            evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
+        else:
+            status, reasons = ClaimStatus.VERIFIED, []
+            evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
+        confidence = Confidence.HIGH if status is ClaimStatus.VERIFIED else Confidence.LOW
+        place = Span(file=file, start=offset, end=offset + len(claim_text))
+        old = previous.pop(hashed, None)
+        if (
+            old is not None
+            and old.human is None
+            and (old.status, old.reasons, old.evidence) == (status, tuple(reasons), tuple(evidence))
+        ):
+            kept = old.model_copy(update={"span": place})
+            ledger[kept.id] = kept
+            entries.append(kept)
+            continue
+        claim_id = old.id if old is not None else f"C{next_claim:03d}"
+        if old is None:
+            next_claim += 1
+        check_id = f"k-{next_check:06d}"
+        next_check += 1
+        entry = ClaimLedgerEntry(
+            schema_version=ClaimLedgerEntry.SCHEMA_VERSION,
+            id=claim_id,
+            type=ClaimType.RESULT,
+            kind=ClaimKind.QUANTITATIVE,
+            text=claim_text,
+            span=place,
+            status=status,
+            confidence=confidence,
+            needs_human=False,
+            reasons=tuple(reasons),
+            evidence=tuple(evidence),
+            verified_by=(NUMERIC_VERSION,),
+            check_id=check_id,
+            trace=None,
+            claim_hash=hashed,
+            checked_at=checked_at,
+            human=None,
+        )
+        ledger[claim_id] = entry
+        entries.append(entry)
+        log.append(
+            NewEvent(
+                actor=ACTOR,
+                type=EventType.VERIFICATION_RESULT,
+                status=EventStatus.OK,
+                data={
+                    "check": NUMERIC_CHECK,
+                    "reference": claim_id,
+                    "outcome": status.value,
+                    "reasons": " ".join(r.value for r in reasons) or None,
+                    "resolved_by": check_id,
+                },
+            )
+        )
+    # A number that is no longer in the file is no longer a claim.
+    for gone in previous.values():
+        ledger.pop(gone.id, None)
+    write_ledger(project, ledger)
+    return entries
+
+
+# The report --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    """What one `utux verify` did."""
+
+    document: str | None
+    run: VerificationRun | None
+    numeric: tuple[NumericCheck, ...]
+    estimate: CostEstimate | None
+    bibliography: Bibliography
+    counts: Mapping[ClaimStatus, int]
+    waiting: tuple[ClaimLedgerEntry, ...]
+    scans: tuple[UnitScan, ...]
+    disabled: bool = False
+
+    @property
+    def blocked(self) -> bool:
+        """Whether a number does not match its record: the manuscript is blocked (spec 8)."""
+        return any(
+            f.severity == "error" and f.code != "unknown_record"
+            for check in self.numeric
+            for f in check.findings
+        )
+
+
+def claim_counts(ledger: Mapping[str, ClaimLedgerEntry]) -> dict[ClaimStatus, int]:
+    """The number of claims of each status, in the order of RFC-001."""
+    counts = Counter(entry.status for entry in ledger.values())
+    return {status: counts.get(status, 0) for status in CLAIM_STATUS_ORDER}
+
+
+def waiting_for_review(ledger: Mapping[str, ClaimLedgerEntry]) -> tuple[ClaimLedgerEntry, ...]:
+    """The claims whose human review is pending: `needs_human` and no review yet."""
+    return tuple(e for e in ledger.values() if e.needs_human and e.human is None)
+
+
+def _quote(project: Path, evidence: SourceEvidence) -> str:
+    quote = " ".join(evidence.quote.split())
+    try:
+        redistribution = read_source(project, evidence.source_id).record.redistribution
+    except SourceStoreError:
+        redistribution = Redistribution.NONE
+    if redistribution is Redistribution.NONE and len(quote) > QUOTE_LIMIT:
+        quote = quote[:QUOTE_LIMIT].rstrip() + " [...]"
+    start, end = evidence.offsets
+    return f'"{quote}" ({evidence.checked_text.value}, characters {start} to {end})'
+
+
+def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> str:
+    """`verification.md`: what was checked, the verdicts, and the limits of the check."""
+    ledger = read_ledger(project)
+    lines = ["# Verification", ""]
+    if result.disabled:
+        lines += [
+            "**Verification disabled.** `verification.enabled` is false in utux.yaml, so no",
+            "claim was checked. The switch is recorded as a `setting_changed` event.",
+            "",
+        ]
+        return "\n".join(lines)
+    what = result.document or RESULTS_TEXT
+    run = f" (run {result.run.run_id})" if result.run is not None else ""
+    lines += [
+        f"Checked {what} on {checked_at} with utux verify{run}.",
+        "",
+        "Verified means supported by the text that was checked. It does not mean that the",
+        "claim has been proven true.",
+        "",
+        "## Summary",
+        "",
+    ]
+    if result.run is not None:
+        lines += [f"- {line}" for line in result.run.summary_lines()]
+    lines.append("- Claims: " + ", ".join(f"{s.value}: {n}" for s, n in result.counts.items()))
+    lines.append(f"- Waiting for human review: {len(result.waiting)}")
+    if result.blocked:
+        lines.append("- A number does not match its result record: the text is blocked.")
+    lines.append("")
+    bibliography = result.bibliography
+    if bibliography.check is not None:
+        lines += ["## References", ""]
+        for existence in bibliography.check.results:
+            if existence.incomplete:
+                state = "kept, not checked: existence_check_incomplete; its claims are unverified"
+            elif existence.exists:
+                state = f"exists ({existence.resolved_by})"
+            else:
+                codes = " ".join(r.value for r in existence.reasons)
+                state = f"removed: {codes}; its claims are unverified"
+            lines.append(f"- `{existence.key}`: {state}")
+        for key in bibliography.not_fetched:
+            lines.append(f"- `{key}`: could not be fetched; its claims are unverified")
+        for key in bibliography.metadata_only:
+            lines.append(f"- `{key}`: metadata only, no text may be stored (no_text)")
+        lines.append("")
+    literature = [e for e in ledger.values() if e.type is ClaimType.LITERATURE]
+    if literature:
+        lines += ["## Literature claims", ""]
+        for entry in literature:
+            lines.append(
+                f"### {entry.id}: {entry.status.value}, confidence {entry.confidence.value}"
+            )
+            lines.append("")
+            lines.append(f"> {entry.text}")
+            lines.append("")
+            lines.append(
+                f"- In {entry.span.file}, characters {entry.span.start} to {entry.span.end}"
+            )
+            if entry.reasons:
+                lines.append("- Reasons: " + ", ".join(r.value for r in entry.reasons))
+            if entry.needs_human and entry.human is None:
+                lines.append("- Waiting for human review")
+            if entry.human is not None:
+                lines.append(
+                    f"- Reviewed by {entry.human.reviewer}: {entry.human.decision.value} "
+                    f"(the machine said {entry.human.machine_status.value})"
+                )
+            for evidence in entry.evidence:
+                if isinstance(evidence, SourceEvidence):
+                    lines.append(f"- `{evidence.source_id}`: {_quote(project, evidence)}")
+            lines.append("")
+    results = [e for e in ledger.values() if e.type is ClaimType.RESULT]
+    warnings = [f for c in result.numeric for f in c.findings if f.code == "untraced_number"]
+    if results or warnings:
+        lines += ["## Numbers", ""]
+        for entry in results:
+            records = ", ".join(e.id for e in entry.evidence if isinstance(e, ResultRecordEvidence))
+            reasons = f" ({', '.join(r.value for r in entry.reasons)})" if entry.reasons else ""
+            lines.append(
+                f"- {entry.id}: {entry.status.value}{reasons}, record {records or 'none'}: "
+                f"{entry.text}"
+            )
+        if warnings:
+            lines += ["", "Warnings, `untraced_number`: numbers with no record and no citation."]
+            for warning in warnings:
+                lines.append(f"- {warning.found} in {warning.file}, character {warning.start}")
+        lines.append("")
+    if result.waiting:
+        lines += ["## Waiting for human review", ""]
+        lines += [f"- {e.id}: {e.text}" for e in result.waiting]
+        lines.append("")
+    stored = []
+    for source_id in set(bibliography.citations.values()) - bibliography.failed:
+        try:
+            stored.append(read_source(project, source_id).record)
+        except SourceStoreError:
+            continue
+    abstracts = sum(
+        1 for r in stored if r.stored_text is not None and r.stored_text.value == "abstract"
+    )
+    lines += [
+        "## Limitations",
+        "",
+        f"- {abstracts} of {len(stored)} stored sources are abstracts only. An abstract can "
+        "leave out conditions, limits and results that the full text states; a claim checked "
+        "against an abstract has confidence at most medium (RFC-001).",
+        "- Figure and table captions are not read by S1, nor are tables, headings and code. "
+        "Numbers in them are checked only against their result records.",
+        "- Each step that reads a claim or a source is a model, which can be wrong; the "
+        "decision rules are fixed and deterministic (RFC-001).",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+# The command -------------------------------------------------------------------------------
+
+
+def _bring_in(project: Path, path: Path) -> str:
+    """The document's path in the project; a file outside it is copied into `paper/`."""
+    if not path.is_file():
+        raise VerifyInputError(f"there is no file {path}")
+    try:
+        return path.resolve().relative_to(project.resolve()).as_posix()
+    except ValueError:
+        pass
+    target = project / PAPER_DIRECTORY / path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise VerifyInputError(f"cannot read {path}: {error}") from error
+    atomic_write_text(target, text)
+    return f"{PAPER_DIRECTORY}/{path.name}"
+
+
+def verify_project(
+    project: Path,
+    caller: RunCaller,
+    sources: Mapping[str, LiteratureService],
+    *,
+    document: Path | None = None,
+    bib: Path | None = None,
+    clock: Callable[[], datetime] = _now,
+) -> VerifyResult:
+    """Check a project's results.md, or a document against its bibliography, under the lock.
+
+    Raises:
+        BibTeXError: The bibliography has malformed entries. Nothing is checked.
+        CostEstimateError: The estimate exceeds the budget, or a price is
+            unknown and `budget.allow_unknown_cost` is false. No model was called.
+        VerifyInputError: A file cannot be read.
+        ModelProviderConfigError, AssessorConfigError: The routing is not valid.
+    """
+    if (document is None) != (bib is None):
+        raise VerifyInputError("--document and --bib go together")
+    with writing_command(project, COMMAND):
+        return _verify(project, caller, sources, document, bib, clock)
+
+
+def _verify(
+    project: Path,
+    caller: RunCaller,
+    sources: Mapping[str, LiteratureService],
+    document: Path | None,
+    bib: Path | None,
+    clock: Callable[[], datetime],
+) -> VerifyResult:
+    config = load_project_config(project / CONFIG_FILE)
+    log = EventLog(project / EVENT_LOG_FILE)
+    checked_at = _stamp(clock())
+    if not config.verification.enabled:
+        result = VerifyResult(None, None, (), None, Bibliography(), {}, (), (), disabled=True)
+        atomic_write_text(
+            project / REPORT_FILE, render_report(project, result, checked_at=checked_at)
+        )
+        return result
+    if document is not None and bib is not None:
+        file = _bring_in(project, document)
+        bib_file = _bring_in(project, bib)
+        entries = _read_bibliography(project / bib_file, bib.name)
+        cited_only = False
+    else:
+        file = RESULTS_TEXT
+        references = project / REFERENCES_FILE
+        entries = _read_bibliography(references, REFERENCES_FILE) if references.is_file() else ()
+        cited_only = True
+    path = project / file
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    scan = text_units(text, file, cited_only=cited_only)
+    routing = resolve_routing(config) if scan.units else None
+    bibliography = gather_sources(project, entries, sources, log=log, clock=clock)
+    estimate: CostEstimate | None = None
+    if document is not None and routing is not None:
+        usable = set(bibliography.citations) - {
+            k for k, s in bibliography.citations.items() if s in bibliography.failed
+        }
+        claims = sum(
+            len({key for key, _, _ in citation_keys(unit.text)} & usable) for unit in scan.units
+        )
+        estimate = estimate_cost(project, routing, units=len(scan.units), claims=claims)
+        _check_estimate(log, estimate, config)
+    run: VerificationRun | None = None
+    if scan.units:
+        run = verify_units(
+            project,
+            scan.units,
+            bibliography.citations,
+            caller,
+            failed_references=bibliography.failed,
+            clock=clock,
+        )
+    numeric = check_numbers(text, file, _read_records(project)) if text else None
+    if numeric is not None:
+        _numeric_ledger(project, file, text, numeric, log, checked_at)
+    ledger = read_ledger(project)
+    result = VerifyResult(
+        document=file if document is not None else None,
+        run=run,
+        numeric=(numeric,) if numeric is not None else (),
+        estimate=estimate,
+        bibliography=bibliography,
+        counts=claim_counts(ledger),
+        waiting=waiting_for_review(ledger),
+        scans=(scan,),
+    )
+    atomic_write_text(project / REPORT_FILE, render_report(project, result, checked_at=checked_at))
+    return result

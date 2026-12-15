@@ -3,9 +3,9 @@
 from pathlib import Path
 
 import pytest
-from utux.verification.bibtex import BibName, decode_latex, parse_bibtex, parse_names, reference_of
 
 from utux.errors import BibTeXError, UtuxError
+from utux.verification.bibtex import BibName, decode_latex, parse_bibtex, parse_names, reference_of
 from utux.verification.existence import Reference
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "bibtex"

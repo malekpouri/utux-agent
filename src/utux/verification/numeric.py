@@ -309,6 +309,19 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def sentence_span(text: str, position: int) -> tuple[int, int]:
+    """The span of the sentence, table row or caption that holds `position`.
+
+    The sentence is the claim text of a marked number in the ledger (M2-16).
+    """
+    for start, end in _sentences(text):
+        if start <= position < end:
+            return start, end
+    line_start = text.rfind("\n", 0, position) + 1
+    line_end = text.find("\n", position)
+    return line_start, len(text) if line_end < 0 else line_end
+
+
 def _place(text: str, position: int) -> Place:
     line_start = text.rfind("\n", 0, position) + 1
     line = text[line_start : text.find("\n", position) if "\n" in text[position:] else len(text)]

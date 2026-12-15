@@ -431,3 +431,23 @@ class ScopeAssessmentError(UtuxError):
 
 class AssessorConfigError(UtuxError):
     """S5's model is not shown to be of another family than S3's (ADR-0021)."""
+
+
+class BibTeXError(UtuxError):
+    """A BibTeX file has malformed entries; the message names each by file and line."""
+
+
+class CostEstimateError(ModelCallRefusedError):
+    """utux verify did not start: its estimate exceeds the remaining budget, or a price is unknown.
+
+    No model was called. The estimate is the mean cost of past calls, never a
+    cost (ADR-0007).
+    """
+
+
+class ClaimReviewError(UtuxError):
+    """A human review could not be recorded, for example for a claim not in the ledger."""
+
+
+class VerifyInputError(UtuxError):
+    """`utux verify` was given a document or bibliography it cannot read."""

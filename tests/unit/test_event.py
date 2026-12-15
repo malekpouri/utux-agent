@@ -245,6 +245,8 @@ def test_event_types_are_the_ones_named_in_the_specification_and_the_plan() -> N
         "literature_call",
         # ADR-0020 (M2-07): the approval of an MCP server.
         "mcp_server_approved",
+        # M2-16: the cost estimate of utux verify, logged as an estimate (ADR-0007).
+        "cost_estimate",
     }
 
 
@@ -531,6 +533,8 @@ def test_types_without_defined_keys_accept_only_an_empty_object() -> None:
             EventType.APPROVAL_REQUESTED,
             EventType.APPROVAL_ANSWERED,
             EventType.ROUTE_BACK,
+            # M2-16; tested in test_cost_estimate_event below.
+            EventType.COST_ESTIMATE,
         ):
             continue
         document = _with(type=kind.value, data={})
@@ -953,3 +957,38 @@ def test_a_resolve_or_fetch_names_its_identifier_and_no_query() -> None:
     fields = [name for name, _ in _problems(_of("literature_call.json", **data))]
     assert "data.identifier" in fields
     assert "data.query_hash" in fields
+
+
+def test_cost_estimate_event() -> None:
+    data = {
+        "command": "verify",
+        "calls": 5,
+        "estimated_cost_usd": None,
+        "remaining_usd": 1.0,
+        "unknown_models": "openai/gpt-4o-mini",
+    }
+    assert Event.from_json(json.dumps(_with(type="cost_estimate", data=data))).data == data
+    assert [f for f, _ in _problems(_with(type="cost_estimate", data={**data, "calls": -1}))] == [
+        "data.calls"
+    ]
+    nothing_left = _with(type="cost_estimate", data={**data, "remaining_usd": None})
+    assert [f for f, _ in _problems(nothing_left)] == ["data.remaining_usd"]
+    assert _problems(_with(type="cost_estimate", data={**data, "extra": 1})) == [
+        ("data.extra", "unknown_key")
+    ]
+
+
+@pytest.mark.parametrize("check", ["numeric_traceability", "human_review"])
+def test_numeric_and_human_results_follow_the_claim_rules(check: str) -> None:
+    data = {
+        "check": check,
+        "reference": "C001",
+        "outcome": "contradicted",
+        "reasons": "value_mismatch",
+        "resolved_by": "k-000001",
+    }
+    assert Event.from_json(json.dumps(_with(type="verification_result", data=data))).data == data
+    wrong = _with(type="verification_result", data={**data, "outcome": "wrong"})
+    assert _problems(wrong) == [("data.outcome", "unknown_outcome")]
+    made_up = _with(type="verification_result", data={**data, "reasons": "made_up"})
+    assert _problems(made_up) == [("data.reasons", "unknown_reason")]
