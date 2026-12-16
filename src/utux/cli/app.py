@@ -708,6 +708,15 @@ def verify(
             else f"about {estimate.usd.normalize()} USD from the mean cost of past calls"
         )
         typer.echo(f"Estimated model calls: {estimate.calls} ({price}). This is an estimate.")
+        upper = (
+            " (unknown price)"
+            if estimate.upper_usd is None
+            else f", about {estimate.upper_usd.normalize()} USD"
+        )
+        typer.echo(
+            f"Upper bound, assuming one re-ask per step: {estimate.upper_calls} model calls"
+            f"{upper}. The budget check uses the estimate."
+        )
     if result.run is not None:
         for line in result.run.summary_lines():
             typer.echo(line)

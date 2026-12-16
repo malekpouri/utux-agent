@@ -20,7 +20,8 @@ cites a reference that failed, or that could not be resolved or fetched, is
 
 **The estimate.** In the document mode, before the first model call, the
 number of calls is estimated (one S1 call per unit, and one call of each of
-S2 to S5 per citation of a stored source) and priced at the mean cost of
+S2 to S5 per citation of a stored source), with an upper bound that assumes
+one re-ask per step (twice the estimate), printed beside it and priced at the mean cost of
 each model's past `model_call` events in the project. A model with no past
 call has an unknown price, and `budget.allow_unknown_cost` decides. The run
 is refused when the estimate exceeds what is left of the budget. The
@@ -114,6 +115,8 @@ REFERENCES_FILE = "references.bib"
 COMMAND = "verify"
 QUOTE_LIMIT = 200
 """The most characters of an evidence quote shown for a source that may not be redistributed."""
+RE_ASK_FACTOR = 2
+"""The upper bound assumes one re-ask per step, so twice the estimated calls."""
 STEPS_PER_CLAIM = 4
 """S2 to S5: one call each per claim that reaches them."""
 
@@ -292,6 +295,20 @@ class CostEstimate:
     usd: Decimal | None
     unknown_models: tuple[str, ...]
     remaining_usd: Decimal
+
+    @property
+    def upper_calls(self) -> int:
+        """The upper bound of the calls, assuming one re-ask per step: twice the estimate."""
+        return RE_ASK_FACTOR * self.calls
+
+    @property
+    def upper_usd(self) -> Decimal | None:
+        """The upper bound of the price, twice the estimate; None when a price is unknown.
+
+        Printed beside the estimate, labelled as such; the budget check uses
+        the estimate (maintainer, 2026-12-15).
+        """
+        return None if self.usd is None else RE_ASK_FACTOR * self.usd
 
 
 def estimate_cost(project: Path, routing: Routing, *, units: int, claims: int) -> CostEstimate:
