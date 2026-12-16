@@ -27,6 +27,10 @@ from eval_fakes import COST_PER_CALL, DEV_SPECS, TEST_SPECS, FakeProvider, Spec,
 from eval_fakes import write_release as _write_release
 from mcp_fakes import new_project, synthetic_git_identity
 from test_support_check import MODELS, _configure
+
+from utux.errors import BudgetExhaustedError, EvaluationRefusedError, GoldSetError
+from utux.evalkit.gold import GoldSplit
+from utux.evalkit.intervals import exact_binomial_interval
 from utux.evalkit.scoring import (
     LOCK_TAG,
     Configuration,
@@ -34,10 +38,6 @@ from utux.evalkit.scoring import (
     evaluate_release,
     protocol_lock_problem,
 )
-
-from utux.errors import BudgetExhaustedError, EvaluationRefusedError, GoldSetError
-from utux.evalkit.gold import GoldSplit
-from utux.evalkit.intervals import exact_binomial_interval
 from utux.workspace.hashing import hash_file
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
@@ -135,8 +135,11 @@ def test_the_full_protocol_on_dev(
     assert (claims.verified_coverage.numerator, claims.verified_coverage.denominator) == (1, 2)
     assert (claims.review_load.numerator, claims.review_load.denominator) == (1, 4)
     assert claims.failure_rate.numerator == 0
-    # Only the dev items were sent, each through S2 to S5 once; no S1.
-    assert steps_by_item(provider) == {s.item_id: ["s2", "s3", "s4", "s5"] for s in DEV_SPECS}
+    # Only the dev items were sent, each through S2 to S5 once; no S1. S4 reads only
+    # the pairs S3 labelled entails or partial, so G9102 (neutral) skips it.
+    expected = {s.item_id: ["s2", "s3", "s4", "s5"] for s in DEV_SPECS}
+    expected["G9102"] = ["s2", "s3", "s5"]
+    assert steps_by_item(provider) == expected
 
 
 def test_pair_labels_of_s3_and_s5_and_their_kappa(
@@ -257,11 +260,12 @@ def test_cost_per_configuration_and_per_claim(
 ) -> None:
     result = _evaluate(project, release, tmp_path / "out", _provider(), configurations=ALL)
     per_call = Decimal(repr(COST_PER_CALL))
+    # S2 to S5 on four claims, less S4 for G9102, whose pair S3 labels neutral: 15.
     expected = {
-        Configuration.FULL: 16,
+        Configuration.FULL: 15,
         Configuration.SINGLE_MODEL: 4,
         Configuration.S1_S3: 8,
-        Configuration.SAME_MODEL: 16,
+        Configuration.SAME_MODEL: 15,
     }
     for configuration, calls in expected.items():
         cost = result.summaries[configuration].runs[0].cost
@@ -357,7 +361,7 @@ def test_the_estimate_comes_from_past_runs_and_is_refused_over_the_budget(
 ) -> None:
     out = tmp_path / "out"
     first = _evaluate(project, release, out, _provider())
-    # No past run: every price is unknown.
+    # No past run: every price is unknown. The estimate counts S4 for every claim.
     assert first.estimate.calls == 16
     assert first.estimate.usd is None
     provider = _provider()

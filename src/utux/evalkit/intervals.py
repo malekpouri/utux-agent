@@ -10,6 +10,7 @@ import math
 import random
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 
 from utux.errors import GoldSetError
 from utux.evalkit.gold import GoldItem
@@ -156,3 +157,24 @@ def claim_clusters(items: Sequence[GoldItem]) -> dict[str, str]:
     return {
         claim.claim_id: cluster_of_item[item.item_id] for item in items for claim in item.claims
     }
+
+
+def exact_mcnemar(b: int, c: int) -> float:
+    """The two-sided exact McNemar test of paired binary errors (RFC-002 section 8, step 6).
+
+    `b` counts the units the first configuration got right and the second
+    wrong, `c` the reverse. Under no difference each discordant unit goes
+    either way with probability 1/2, so the p-value is
+    min(1, 2 P(X <= min(b, c))) with X ~ Binomial(b + c, 1/2), and 1 when
+    there is no discordant unit.
+
+    Raises:
+        GoldSetError: A count is negative.
+    """
+    if b < 0 or c < 0:
+        raise GoldSetError(f"McNemar counts must not be negative; got b={b}, c={c}")
+    n = b + c
+    if n == 0:
+        return 1.0
+    tail = sum(math.comb(n, k) for k in range(min(b, c) + 1))
+    return min(1.0, float(Fraction(2 * tail, 2**n)))

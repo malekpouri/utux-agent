@@ -433,6 +433,23 @@ def _run_steps(
     return outcome.verdict, outcome.evidence
 
 
+class ProtocolVariant(enum.StrEnum):
+    """The steps run for a claim: the protocol, or a variant for a gold-set baseline.
+
+    `S1_S3` and `SAME_MODEL` exist only for scoring on the gold set (RFC-002
+    section 8, "Baselines for the protocol itself"; M2-17). The support check
+    always runs `FULL`.
+    """
+
+    FULL = "full"
+    S1_S3 = "s1_s3"
+    """S2 and S3 only, no scope check and no second assessor. S6's rules take
+    S3's label in place of S5's, with no flags (maintainer, 2026-12-16)."""
+    SAME_MODEL = "same_model"
+    """The full protocol with S3's model in S5, the one place the family check
+    allows it (ADR-0021)."""
+
+
 @dataclasses.dataclass(frozen=True)
 class ProtocolOutcome:
     """What S2 to S6 gave for one claim, kept for scoring on the gold set (M2-17).
@@ -466,11 +483,13 @@ def run_protocol(
     families: Mapping[str, str],
     steps: dict[str, JsonValue],
     failed_references: Collection[str] = frozenset(),
+    variant: ProtocolVariant = ProtocolVariant.FULL,
 ) -> ProtocolOutcome:
     """Run S2 to S6 for one claim against its stored sources, writing each step into `steps`.
 
     `steps["_step"]` names the step running, so that a caller that catches a
-    step's error can say which step failed.
+    step's error can say which step failed. `variant` is for the gold-set
+    baselines only (`ProtocolVariant`).
 
     Raises:
         EvidenceLocalisationError, SemanticAgreementError, ScopeAssessmentError,
@@ -504,33 +523,35 @@ def run_protocol(
         steps["s3"] = _json(agreement)
         labels = dict(agreement.sources)
         pairs = agreement.pairs
-        steps["_step"] = "s4"
-        texts = {
-            (s.record.source_id, p.passage_id): p.text
-            for s in stored
-            if s.text is not None and s.record.stored_text is not None
-            for p in split_passages(s.text, s.record.stored_text)
-        }
-        scope = assess_scope(
-            claim_text, texts, agreement.pairs, caller, model=models["verifier_s4"]
-        )
-        steps["s4"] = _json(scope)
-        for scoped in scope.pairs:
-            current = {e.flag: e for e in flags.get(scoped.source_id, ())}
-            for flag_entry in scoped.flags:
-                current.setdefault(flag_entry.flag, flag_entry)
-            flags[scoped.source_id] = tuple(current.values())
-        steps["_step"] = "s5"
-        independent = assess_independently(
-            claim_text,
-            stored,
-            caller,
-            model=models["verifier_s5"],
-            s3_model=models["verifier_s3"],
-            families=families,
-        )
-        steps["s5"] = _json(independent)
-        secondary = {s.source_id: s.label for s in independent.sources}
+        if variant is not ProtocolVariant.S1_S3:
+            steps["_step"] = "s4"
+            texts = {
+                (s.record.source_id, p.passage_id): p.text
+                for s in stored
+                if s.text is not None and s.record.stored_text is not None
+                for p in split_passages(s.text, s.record.stored_text)
+            }
+            scope = assess_scope(
+                claim_text, texts, agreement.pairs, caller, model=models["verifier_s4"]
+            )
+            steps["s4"] = _json(scope)
+            for scoped in scope.pairs:
+                current = {e.flag: e for e in flags.get(scoped.source_id, ())}
+                for flag_entry in scoped.flags:
+                    current.setdefault(flag_entry.flag, flag_entry)
+                flags[scoped.source_id] = tuple(current.values())
+            steps["_step"] = "s5"
+            independent = assess_independently(
+                claim_text,
+                stored,
+                caller,
+                model=models["verifier_s5"],
+                s3_model=models["verifier_s3"],
+                families=families,
+                same_model_baseline=variant is ProtocolVariant.SAME_MODEL,
+            )
+            steps["s5"] = _json(independent)
+            secondary = {s.source_id: s.label for s in independent.sources}
     inputs: list[SourceInput] = []
     for source in stored:
         sid = source.record.source_id
@@ -539,14 +560,19 @@ def run_protocol(
             failure = Reason.NO_TEXT
         elif sid not in with_evidence or sid not in labels:
             failure = Reason.NO_EVIDENCE_FOUND
-        elif sid not in secondary:
+        elif variant is not ProtocolVariant.S1_S3 and sid not in secondary:
             failure = Reason.SECOND_ASSESSOR_UNAVAILABLE
         inputs.append(
             SourceInput(
                 source_id=sid,
                 failure=failure,
                 primary=None if failure else labels.get(sid),
-                secondary=None if failure else secondary.get(sid),
+                # The S1-to-S3 baseline puts S3's label in S5's place.
+                secondary=None
+                if failure
+                else labels.get(sid)
+                if variant is ProtocolVariant.S1_S3
+                else secondary.get(sid),
                 flags=flags.get(sid, ()),
                 checked_text=source.record.stored_text,
                 extraction_quality=source.record.extraction_quality,

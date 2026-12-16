@@ -1,0 +1,1247 @@
+"""Scoring the protocol on a frozen gold release: `utux eval verify` (M2-17).
+
+RFC-002 sections 7 and 8, with the maintainer's decisions of 2026-12-16:
+
+- **Entry at S2.** Each gold claim enters the protocol at S2, with the
+  sources of its pairs read from the release's `sources/` directory by
+  their text hashes. This is RFC-002's score "with reference inputs from
+  the earlier steps". S1 and end-to-end scoring wait for gold v1, whose
+  items carry claim lists; the run record says so.
+- **Configurations.** The full protocol and the three baselines of RFC-002
+  section 8: `single_model` (one label per pair under `baseline-single@1`
+  on S3's model, turned into a status by a fixed table; never a status
+  named by a model), `s1_s3` (S2 and S3 only, S6's rules with S3's label
+  and no flags), and `same_model` (S3's model in S5, allowed only here and
+  recorded in the run record).
+- **Runs.** Three runs per configuration, as RFC-002 section 8 requires.
+  `runs` may be lowered on the dev split only.
+- **Budget.** Before the first call, the calls are estimated per model and
+  priced at the mean cost of the same model's calls in earlier evaluations
+  under `out`. A model with no such call has an unknown price, which is
+  refused unless `allow_unknown_cost`. The estimate is refused over the
+  budget; an upper bound, twice the estimate, is reported beside it. Each
+  run's caller holds the budget left.
+- **The test split.** A test run needs `test_look`; it is refused unless
+  the repository has the tag `eval-protocol-v0.1` and the protocol file at
+  that tag defines the H3 thresholds (`protocol_lock_problem`). It writes
+  numbers only: no item id, label or text is printed or written. Every
+  test look is recorded in `out/test-looks.jsonl`, and the number of
+  earlier looks is reported.
+
+Every run is recorded in `out/<evaluation id>/evaluation.json` with the
+protocol version, prompt versions, model ids and the release's hash, its
+metrics with intervals, breakdowns, the McNemar tests against the full
+protocol, and its cost. On the dev split each run also writes its
+per-claim predictions, for error analysis.
+"""
+
+import json
+import re
+import statistics
+import subprocess
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from enum import StrEnum
+from pathlib import Path
+
+from utux.budget.accounting import CostTotals, summarize_costs, usd
+from utux.errors import (
+    BaselineAnswerError,
+    BudgetExhaustedError,
+    EvaluationRefusedError,
+    EvidenceLocalisationError,
+    GoldSetError,
+    ModelProviderError,
+    ScopeAssessmentError,
+    SemanticAgreementError,
+)
+from utux.evalkit.agreement import cohens_kappa
+from utux.evalkit.baseline import BASELINE_PROMPT, BASELINE_STATUS, label_claim
+from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldSplit, NotScored, read_gold_release
+from utux.evalkit.intervals import (
+    BinomialInterval,
+    BootstrapInterval,
+    claim_clusters,
+    cluster_bootstrap,
+    exact_binomial_interval,
+    exact_mcnemar,
+)
+from utux.evalkit.metrics import (
+    ClaimMetrics,
+    ClaimPrediction,
+    Evaluation,
+    PairMetrics,
+    PairPrediction,
+    Predictions,
+    Rate,
+    claim_metrics,
+    evaluate,
+    not_scored_pairs,
+    pair_metrics,
+)
+from utux.evalkit.public import ensure_outside_git
+from utux.events.log import EventLog
+from utux.interfaces.model_provider import ModelProvider
+from utux.providers import profiles
+from utux.schemas.claim_ledger import (
+    ClaimKind,
+    ClaimStatus,
+    ScopeFlag,
+    SourceLabel,
+)
+from utux.schemas.event import EventType
+from utux.schemas.project_config import Budget, ProjectConfig, load_project_config
+from utux.schemas.source_record import Redistribution, SourceRecord, SourceVersion
+from utux.sources.passages import split_passages
+from utux.sources.store import StoredSource
+from utux.verification.decide import SourceInput, SourceVerdict, combine
+from utux.verification.evidence import FULL_TEXT_K
+from utux.verification.record import CHECK
+from utux.verification.support import (
+    PROMPTS,
+    ProtocolOutcome,
+    ProtocolVariant,
+    resolve_routing,
+    run_protocol,
+)
+from utux.workspace.atomic import atomic_write_text
+from utux.workspace.hashing import hash_bytes, hash_file
+from utux.workspace.layout import CONFIG_FILE
+
+LOCK_TAG = "eval-protocol-v0.1"
+"""The tag that locks the H3 thresholds after the v0 pilot (docs/eval/protocol.md, section 6)."""
+PROTOCOL_FILE = "docs/eval/protocol.md"
+H3_METRICS = (
+    "False-verified rate",
+    "Critical miss rate",
+    "Verified coverage",
+    "Macro-F1 of status",
+    "Review load",
+)
+"""The rows the protocol's H3 table must have, each with a number, for a test look."""
+RUNS = 3
+"""Runs per configuration (RFC-002 section 8, step 2)."""
+DEFAULT_SEED = 20261216
+DEFAULT_REPLICATES = 1000
+RE_ASK_FACTOR = 2
+"""The upper bound of the estimate assumes one re-ask per step: twice the estimate."""
+EVALUATION_FILE = "evaluation.json"
+LOOKS_FILE = "test-looks.jsonl"
+PREDICTIONS_FILE = "predictions.jsonl"
+SCHEMA_VERSION = 1
+
+NOTES = (
+    "Gold claims enter the protocol at S2, with their sources from the release: the score "
+    "with reference inputs from the earlier steps (RFC-002 section 7). S1 and end-to-end "
+    "scoring wait for gold v1, whose items carry claim lists (maintainer, 2026-12-16).",
+    "A claim whose kind is null in the release is checked as a finding.",
+    "This command applies no threshold. The H3 thresholds are locked after the v0 pilot "
+    "(tag eval-protocol-v0.1) and judged on the v1 test split.",
+    "Agreement labels are scored per pair for S3 and, apart, for S5; scope flags per pair "
+    "on items scored on S4; S2 on items scored on S2 (RFC-002 section 7, not_scored).",
+)
+HEADLINE = (
+    "false_verified_rate",
+    "critical_miss_rate",
+    "verified_coverage",
+    "review_load",
+    "failure_rate",
+    "status_macro_f1",
+)
+_STEP_ERRORS = (
+    EvidenceLocalisationError,
+    SemanticAgreementError,
+    ScopeAssessmentError,
+    ModelProviderError,
+)
+
+
+class Configuration(StrEnum):
+    """The configurations scored: the protocol and its baselines (RFC-002 section 8)."""
+
+    FULL = "full"
+    SINGLE_MODEL = "single_model"
+    S1_S3 = "s1_s3"
+    SAME_MODEL = "same_model"
+
+
+_VARIANTS = {
+    Configuration.FULL: ProtocolVariant.FULL,
+    Configuration.S1_S3: ProtocolVariant.S1_S3,
+    Configuration.SAME_MODEL: ProtocolVariant.SAME_MODEL,
+}
+_CALLS_PER_CLAIM = {
+    Configuration.FULL: ("s2", "s3", "s4", "s5"),
+    Configuration.S1_S3: ("s2", "s3"),
+    Configuration.SAME_MODEL: ("s2", "s3", "s4", "s5"),
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# The protocol lock ----------------------------------------------------------------------------
+
+
+def default_repository() -> Path:
+    """The git work tree this package was loaded from; a test look needs its tags."""
+    return Path(__file__).resolve().parents[3]
+
+
+def _git(repository: Path, *arguments: str) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repository), *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def protocol_lock_problem(repository: Path) -> str | None:
+    """Why no test look is possible yet, or None when the protocol is locked.
+
+    A test look needs the tag `LOCK_TAG` in `repository`, and the protocol
+    file at that tag must have a section on hypothesis H3 whose table gives a
+    number for each metric of `H3_METRICS` (maintainer, 2026-12-16).
+    """
+    if (
+        _git(repository, "rev-parse", "--verify", "--quiet", f"refs/tags/{LOCK_TAG}^{{commit}}")
+        is None
+    ):
+        return (
+            f"the tag {LOCK_TAG} does not exist in {repository}: no test look is possible "
+            "until the v0 pilot is done and the H3 thresholds are locked"
+        )
+    text = _git(repository, "show", f"{LOCK_TAG}:{PROTOCOL_FILE}")
+    if text is None:
+        return f"{PROTOCOL_FILE} is not in the tag {LOCK_TAG}"
+    lines = text.splitlines()
+    heading = next(
+        (n for n, line in enumerate(lines) if re.match(r"^#+\s.*\bHypothesis H3\b", line)), None
+    )
+    if heading is None:
+        return f"the protocol at {LOCK_TAG} has no section on hypothesis H3"
+    level = len(lines[heading]) - len(lines[heading].lstrip("#"))
+    section: list[str] = []
+    for line in lines[heading + 1 :]:
+        found = re.match(r"^(#+)\s", line)
+        if found is not None and len(found.group(1)) <= level:
+            break
+        section.append(line)
+    missing = [
+        metric
+        for metric in H3_METRICS
+        if not any(re.match(rf"^\|\s*{re.escape(metric)}\s*\|.*\d", line) for line in section)
+    ]
+    if missing:
+        return f"the protocol at {LOCK_TAG} does not define the H3 threshold of " + ", ".join(
+            missing
+        )
+    return None
+
+
+# Results --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """The calls an evaluation is expected to make, and their price from earlier evaluations.
+
+    `usd` is None when a model's price is unknown: no earlier evaluation under
+    `out` has a call of it with a known cost.
+    """
+
+    calls: int
+    per_model: Mapping[str, int]
+    usd: Decimal | None
+    unknown_models: tuple[str, ...]
+
+    @property
+    def upper_calls(self) -> int:
+        """The upper bound of the calls, assuming one re-ask per step."""
+        return RE_ASK_FACTOR * self.calls
+
+    @property
+    def upper_usd(self) -> Decimal | None:
+        """The upper bound of the price, or None when a price is unknown."""
+        return None if self.usd is None else RE_ASK_FACTOR * self.usd
+
+    def lines(self) -> list[str]:
+        """The estimate and its upper bound, as `utux verify` prints them."""
+        price = (
+            "unknown price for " + ", ".join(self.unknown_models)
+            if self.usd is None
+            else f"about {self.usd.normalize()} USD from the mean cost of past calls"
+        )
+        upper = (
+            " (unknown price)"
+            if self.upper_usd is None
+            else f", about {self.upper_usd.normalize()} USD"
+        )
+        return [
+            f"Estimated model calls: {self.calls} ({price}). This is an estimate.",
+            f"Upper bound, assuming one re-ask per step: {self.upper_calls} model calls{upper}. "
+            "The budget check uses the estimate.",
+        ]
+
+    def to_json(self) -> dict[str, object]:
+        """The estimate as JSON."""
+        return {
+            "calls": self.calls,
+            "per_model": dict(sorted(self.per_model.items())),
+            "estimated_cost_usd": None if self.usd is None else str(self.usd),
+            "unknown_models": list(self.unknown_models),
+            "upper_calls": self.upper_calls,
+            "upper_cost_usd": None if self.upper_usd is None else str(self.upper_usd),
+        }
+
+
+@dataclass(frozen=True)
+class S2Metrics:
+    """S2 on pairs (RFC-002 section 7): retrieval and selection of passages.
+
+    Attributes:
+        retrieval_recall: Reference spans contained in a retrieved passage.
+        selection_precision: Selected passages that overlap a reference span.
+        selection_recall: Reference spans overlapped by a selected passage.
+        quotes_passed: Quotes that passed the string check, of all quotes given.
+    """
+
+    retrieval_recall: Rate
+    selection_precision: Rate
+    selection_recall: Rate
+    quotes_passed: Rate
+
+    def to_json(self) -> dict[str, object]:
+        """The metrics as JSON."""
+        return {
+            "k_full_text": FULL_TEXT_K,
+            "retrieval_recall": self.retrieval_recall.to_json(),
+            "selection_precision": self.selection_precision.to_json(),
+            "selection_recall": self.selection_recall.to_json(),
+            "quotes_passed": self.quotes_passed.to_json(),
+        }
+
+
+@dataclass(frozen=True)
+class RunCost:
+    """The cost of one run, from its own `model_call` events."""
+
+    calls: int
+    known_usd: Decimal
+    unknown_cost_calls: int
+    per_claim_usd: Decimal | None
+
+    def to_json(self) -> dict[str, object]:
+        """The cost as JSON; amounts as decimal text."""
+        return {
+            "calls": self.calls,
+            "known_usd": str(self.known_usd),
+            "unknown_cost_calls": self.unknown_cost_calls,
+            "per_claim_usd": None if self.per_claim_usd is None else str(self.per_claim_usd),
+        }
+
+
+Interval = BinomialInterval | BootstrapInterval
+
+
+@dataclass(frozen=True)
+class RunScore:
+    """The scores of one run of one configuration."""
+
+    configuration: Configuration
+    run: int
+    evaluation: Evaluation
+    s5_pairs: PairMetrics | None
+    s3_s5_kappa: float | None
+    s2: S2Metrics | None
+    intervals: Mapping[str, Mapping[str, Interval]]
+    breakdowns: Mapping[str, Mapping[str, ClaimMetrics]]
+    cost: RunCost
+    statuses: Mapping[str, ClaimStatus] = field(default_factory=dict, repr=False)
+    """Each claim's status, in memory only, for the paired test; never written."""
+
+    def value(self, name: str) -> float | None:
+        """A headline metric's value: one of `HEADLINE`."""
+        claims = self.evaluation.claims
+        if name == "status_macro_f1":
+            return claims.status.macro_f1
+        rate = getattr(claims, name)
+        assert isinstance(rate, Rate)
+        return rate.value
+
+    def to_json(self) -> dict[str, object]:
+        """The run's numbers as JSON. It holds no item id, label or text."""
+        return {
+            "run": self.run,
+            "metrics": self.evaluation.to_json(),
+            "s5_pairs": None if self.s5_pairs is None else self.s5_pairs.to_json(),
+            "s3_s5_kappa": self.s3_s5_kappa,
+            "s2": None if self.s2 is None else self.s2.to_json(),
+            "intervals": {
+                name: {kind: asdict(interval) for kind, interval in found.items()}
+                for name, found in self.intervals.items()
+            },
+            "breakdowns": {
+                view: {value: metrics.to_json() for value, metrics in groups.items()}
+                for view, groups in self.breakdowns.items()
+            },
+            "cost": self.cost.to_json(),
+        }
+
+
+@dataclass
+class ConfigurationSummary:
+    """A configuration's models and its runs."""
+
+    configuration: Configuration
+    models: Mapping[str, str]
+    same_model_baseline: bool
+    runs: list[RunScore] = field(default_factory=list)
+
+    def _values(self, name: str) -> list[float]:
+        return [v for run in self.runs if (v := run.value(name)) is not None]
+
+    def mean(self, name: str) -> float | None:
+        """The mean of a headline metric over the runs where it is defined."""
+        values = self._values(name)
+        return statistics.fmean(values) if values else None
+
+    def range(self, name: str) -> tuple[float, float] | None:
+        """The lowest and highest value of a headline metric over the runs."""
+        values = self._values(name)
+        return (min(values), max(values)) if values else None
+
+    def to_json(self) -> dict[str, object]:
+        """The configuration as JSON."""
+        known = [run.cost.known_usd for run in self.runs]
+        return {
+            "models": dict(self.models),
+            "same_model_baseline": self.same_model_baseline,
+            "runs": [run.to_json() for run in self.runs],
+            "summary": {
+                name: {"mean": self.mean(name), "range": self.range(name)} for name in HEADLINE
+            },
+            "mean_cost_usd": str(sum(known, Decimal(0)) / len(known)) if known else None,
+        }
+
+
+@dataclass(frozen=True)
+class McNemar:
+    """The exact McNemar test of a baseline against the full protocol, for one run index.
+
+    `b` counts the claims the full protocol got right and the baseline wrong,
+    `c` the reverse; a claim left unverified is not right.
+    """
+
+    run: int
+    b: int
+    c: int
+    p_value: float
+
+
+@dataclass
+class EvaluationResult:
+    """What one `utux eval verify` did."""
+
+    evaluation_id: str
+    directory: Path
+    split: GoldSplit
+    estimate: Estimate
+    summaries: dict[Configuration, ConfigurationSummary]
+    mcnemar: dict[Configuration, tuple[McNemar, ...]]
+    earlier_looks: int
+    record: dict[str, object]
+
+    def lines(self) -> list[str]:
+        """The results as printed: numbers only, never an item, a label or a text."""
+        found: list[str] = []
+        for summary in self.summaries.values():
+            for run in summary.runs:
+                found += _run_lines(run)
+            if len(summary.runs) > 1:
+                found.append(f"{summary.configuration.value}, over {len(summary.runs)} runs:")
+                for name in HEADLINE:
+                    mean, spread = summary.mean(name), summary.range(name)
+                    shown = (
+                        "undefined"
+                        if mean is None or spread is None
+                        else f"mean {mean:.4g}, range {spread[0]:.4g} to {spread[1]:.4g}"
+                    )
+                    found.append(f"  {_TITLES[name]}: {shown}")
+        for configuration, tests in self.mcnemar.items():
+            for test in tests:
+                found.append(
+                    f"McNemar, full against {configuration.value}, run {test.run}: "
+                    f"b={test.b}, c={test.c}, p={test.p_value:.4g}"
+                )
+        found.append(
+            "Re-weighted false-verified rate: not computable ("
+            + str(_reweighting_reason(self.record))
+            + ")"
+        )
+        if self.split is GoldSplit.TEST:
+            found.append(f"Earlier test looks: {self.earlier_looks}")
+        found += [f"Note: {note}" for note in NOTES]
+        found.append(f"Wrote {self.directory / EVALUATION_FILE}")
+        return found
+
+
+_TITLES = {
+    "false_verified_rate": "False-verified rate",
+    "critical_miss_rate": "Critical miss rate",
+    "verified_coverage": "Verified coverage",
+    "review_load": "Review load",
+    "failure_rate": "Failure rate",
+    "status_macro_f1": "Macro-F1 of status",
+}
+
+
+def _reweighting_reason(record: Mapping[str, object]) -> object:
+    found = record.get("reweighted_false_verified_rate")
+    return found.get("reason") if isinstance(found, dict) else None
+
+
+def _number(value: float | None) -> str:
+    return "undefined" if value is None else f"{value:.4g}"
+
+
+def _interval_text(interval: Interval) -> str:
+    if isinstance(interval, BinomialInterval):
+        return f"exact 95% [{interval.lower:.4g}, {interval.upper:.4g}]"
+    if interval.lower is None or interval.upper is None:
+        return "bootstrap undefined"
+    return f"bootstrap [{interval.lower:.4g}, {interval.upper:.4g}]"
+
+
+def _run_lines(run: RunScore) -> list[str]:
+    claims = run.evaluation.claims
+    per_claim = run.cost.per_claim_usd
+    lines = [
+        f"{run.configuration.value}, run {run.run}: {claims.claims} claims, "
+        f"cost {run.cost.known_usd.normalize()} USD"
+        + ("" if per_claim is None else f" ({per_claim.normalize()} per claim)")
+        + (
+            f", {run.cost.unknown_cost_calls} calls of unknown cost"
+            if run.cost.unknown_cost_calls
+            else ""
+        )
+    ]
+    for name in HEADLINE:
+        if name == "status_macro_f1":
+            text = _number(claims.status.macro_f1)
+        else:
+            rate = getattr(claims, name)
+            text = f"{_number(rate.value)} ({rate.numerator}/{rate.denominator})"
+        shown = [_interval_text(i) for i in run.intervals.get(name, {}).values()]
+        lines.append(f"  {_TITLES[name]}: {text}" + (", " + ", ".join(shown) if shown else ""))
+    if run.s3_s5_kappa is not None or run.s5_pairs is not None:
+        lines.append(f"  Kappa, S3 against S5: {_number(run.s3_s5_kappa)}")
+    lines.append(
+        f"  Macro-F1 of the agreement label, S3: "
+        f"{_number(run.evaluation.pairs.agreement_label.macro_f1)}"
+        + (
+            ""
+            if run.s5_pairs is None
+            else f", S5: {_number(run.s5_pairs.agreement_label.macro_f1)}"
+        )
+    )
+    if run.s2 is not None:
+        s2 = run.s2
+        lines.append(
+            "  S2: retrieval recall "
+            f"{_number(s2.retrieval_recall.value)}, selection precision "
+            f"{_number(s2.selection_precision.value)}, selection recall "
+            f"{_number(s2.selection_recall.value)}"
+        )
+    return lines
+
+
+# Reading the release ---------------------------------------------------------------------------
+
+
+def _source_texts(items: Sequence[GoldItem], sources: Path) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for pair in (p for item in items for claim in item.claims for p in claim.pairs):
+        if pair.text_hash in texts:
+            continue
+        path = sources / f"{pair.text_hash.removeprefix('sha256:')}.txt"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise GoldSetError(
+                f"the source text {pair.text_hash} cannot be read: {error}"
+            ) from error
+        if hash_bytes(text.encode("utf-8")) != pair.text_hash:
+            raise GoldSetError(f"{path.name} does not hash to {pair.text_hash}")
+        texts[pair.text_hash] = text
+    return texts
+
+
+def _stored(pair: GoldPair, text: str, retrieved_at: str) -> StoredSource:
+    """A source in memory, as the steps read it; it is never written to a project."""
+    record = SourceRecord(
+        schema_version=SourceRecord.SCHEMA_VERSION,
+        source_id=pair.source_id,
+        url="https://gold.invalid/source",
+        licence="gold release",
+        redistribution=Redistribution.NONE,
+        source_version=SourceVersion.INDEX_ABSTRACT,
+        retrieval_route="gold_release",
+        retrieved_at=retrieved_at,
+        stored_text=pair.checked_text,
+        text_hash=pair.text_hash,
+        extraction_method="gold_release",
+        extraction_tool_version=None,
+        extraction_quality=pair.extraction_quality,
+        storage_permitted=True,
+        title=None,
+        authors=(),
+        year=None,
+        venue=None,
+    )
+    return StoredSource(record, text)
+
+
+# The estimate -----------------------------------------------------------------------------------
+
+
+def _models(configuration: Configuration, roles: Mapping[str, str]) -> dict[str, str]:
+    if configuration is Configuration.SINGLE_MODEL:
+        return {"baseline": roles["verifier_s3"]}
+    steps = _CALLS_PER_CLAIM[configuration]
+    found = {step: roles[f"verifier_{step}"] for step in steps}
+    if configuration is Configuration.SAME_MODEL:
+        found["s5"] = roles["verifier_s3"]
+    return found
+
+
+def _past_costs(out: Path) -> dict[str, list[Decimal]]:
+    costs: dict[str, list[Decimal]] = {}
+    for path in sorted(out.glob("ev-*/runs/*/events.jsonl")):
+        for event in EventLog(path):
+            if event.type is EventType.MODEL_CALL and event.model and event.cost_usd is not None:
+                costs.setdefault(event.model, []).append(usd(event.cost_usd))
+    return costs
+
+
+def estimate_evaluation(
+    out: Path,
+    items: Sequence[GoldItem],
+    roles: Mapping[str, str],
+    configurations: Sequence[Configuration],
+    runs: int,
+) -> Estimate:
+    """Estimate the calls of an evaluation, priced at the mean cost of earlier ones.
+
+    One call per step per claim for the protocol and its variants, and one
+    per pair for the single-model baseline.
+    """
+    claims = [claim for item in items for claim in item.claims]
+    pairs = sum(len(claim.pairs) for claim in claims)
+    per_model: Counter[str] = Counter()
+    for configuration in configurations:
+        models = _models(configuration, roles)
+        for model in models.values():
+            count = pairs if configuration is Configuration.SINGLE_MODEL else len(claims)
+            per_model[model] += count * runs
+    costs = _past_costs(out)
+    unknown = tuple(sorted(m for m, n in per_model.items() if n and m not in costs))
+    total: Decimal | None = None
+    if not unknown:
+        total = Decimal(0)
+        for model, calls in per_model.items():
+            if calls:
+                total += calls * sum(costs[model], Decimal(0)) / len(costs[model])
+    return Estimate(sum(per_model.values()), dict(per_model), total, unknown)
+
+
+# One run ---------------------------------------------------------------------------------------
+
+
+@dataclass
+class _ClaimOutput:
+    prediction: ClaimPrediction
+    s3: dict[str, PairPrediction] = field(default_factory=dict)
+    s5: dict[str, PairPrediction] = field(default_factory=dict)
+    outcome: ProtocolOutcome | None = None
+
+
+def _flags(outcome: ProtocolOutcome, source_id: str) -> frozenset[ScopeFlag]:
+    return frozenset(entry.flag for entry in outcome.flags.get(source_id, ()))
+
+
+def _protocol_claim(
+    claim: GoldClaim,
+    stored: Sequence[StoredSource],
+    caller: object,
+    roles: Mapping[str, str],
+    families: Mapping[str, str],
+    variant: ProtocolVariant,
+) -> _ClaimOutput:
+    try:
+        outcome = run_protocol(
+            claim.text,
+            claim.kind or ClaimKind.FINDING,
+            stored,
+            caller,  # type: ignore[arg-type]
+            models=roles,
+            families=families,
+            steps={},
+            variant=variant,
+        )
+    except _STEP_ERRORS as error:
+        failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
+        empty = {pair.pair_id: PairPrediction(None) for pair in claim.pairs}
+        return _ClaimOutput(failed, empty, dict(empty))
+    verdict = outcome.verdict
+    reason = None
+    if verdict.status is ClaimStatus.UNVERIFIED:
+        reason = " ".join(r.value for r in verdict.reasons) or "unverified"
+    output = _ClaimOutput(
+        ClaimPrediction(verdict.status, verdict.needs_human, reason), outcome=outcome
+    )
+    for pair in claim.pairs:
+        flags = _flags(outcome, pair.source_id)
+        output.s3[pair.pair_id] = PairPrediction(outcome.primary.get(pair.source_id), flags)
+        output.s5[pair.pair_id] = PairPrediction(outcome.secondary.get(pair.source_id), flags)
+    return output
+
+
+def _baseline_claim(
+    claim: GoldClaim, stored: Sequence[StoredSource], caller: object, model: str
+) -> _ClaimOutput:
+    verdicts: list[SourceVerdict] = []
+    inputs: list[SourceInput] = []
+    labels: dict[str, PairPrediction] = {}
+    for pair, source in zip(claim.pairs, stored, strict=True):
+        assert source.text is not None
+        try:
+            answer = label_claim(claim.text, source.text, caller, model=model)  # type: ignore[arg-type]
+        except (BaselineAnswerError, ModelProviderError) as error:
+            failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
+            return _ClaimOutput(failed, {p.pair_id: PairPrediction(None) for p in claim.pairs})
+        label = SourceLabel(answer.label.value)
+        labels[pair.pair_id] = PairPrediction(label)
+        # The fixed table gives each source's status; RFC-001 section 5 combines sources.
+        verdicts.append(SourceVerdict(pair.source_id, BASELINE_STATUS[answer.label], False, ()))
+        inputs.append(
+            SourceInput(
+                source_id=pair.source_id,
+                failure=None,
+                primary=label,
+                secondary=label,
+                flags=(),
+                checked_text=pair.checked_text,
+                extraction_quality=pair.extraction_quality,
+            )
+        )
+    if not claim.pairs:
+        verdict = combine(claim.kind or ClaimKind.FINDING, (), ())
+    else:
+        verdict = combine(claim.kind or ClaimKind.FINDING, verdicts, inputs)
+    reason = None
+    if verdict.status is ClaimStatus.UNVERIFIED:
+        reason = " ".join(r.value for r in verdict.reasons) or "unverified"
+    return _ClaimOutput(ClaimPrediction(verdict.status, verdict.needs_human, reason), labels)
+
+
+def _overlaps(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _s2_metrics(
+    items: Sequence[GoldItem], outputs: Mapping[str, _ClaimOutput], texts: Mapping[str, str]
+) -> S2Metrics:
+    skipped = not_scored_pairs(items, NotScored.S2)
+    spans_found = spans = selected_right = selected = spans_selected = 0
+    quotes = quotes_given = 0
+    for item in items:
+        for claim in item.claims:
+            if claim.ambiguous:
+                continue
+            outcome = outputs[claim.claim_id].outcome
+            scored = [p for p in claim.pairs if p.pair_id not in skipped]
+            if not scored:
+                continue
+            if outcome is not None and outcome.localisation is not None:
+                quotes += len(outcome.localisation.candidates)
+                quotes_given += len(outcome.localisation.candidates) + sum(
+                    outcome.localisation.discarded.values()
+                )
+            for pair in scored:
+                passages = {
+                    p.passage_id: p.offsets
+                    for p in split_passages(texts[pair.text_hash], pair.checked_text)
+                }
+                references = [span.offsets for span in pair.evidence_spans]
+                retrieved: list[tuple[int, int]] = []
+                chosen: list[tuple[int, int]] = []
+                if outcome is not None:
+                    retrieved = [
+                        passages[p]
+                        for p in outcome.retrieved.get(pair.source_id, ())
+                        if p in passages
+                    ]
+                    if outcome.localisation is not None:
+                        chosen = [
+                            passages[c.passage_id]
+                            for c in outcome.localisation.candidates
+                            if c.source_id == pair.source_id and c.passage_id in passages
+                        ]
+                spans += len(references)
+                spans_found += sum(
+                    any(p[0] <= s[0] and s[1] <= p[1] for p in retrieved) for s in references
+                )
+                spans_selected += sum(any(_overlaps(p, s) for p in chosen) for s in references)
+                selected += len(chosen)
+                selected_right += sum(any(_overlaps(p, s) for s in references) for p in chosen)
+    return S2Metrics(
+        retrieval_recall=Rate(spans_found, spans),
+        selection_precision=Rate(selected_right, selected),
+        selection_recall=Rate(spans_selected, spans),
+        quotes_passed=Rate(quotes, quotes_given),
+    )
+
+
+def _intervals(
+    items: Sequence[GoldItem], predictions: Predictions, *, seed: int, replicates: int
+) -> dict[str, dict[str, Interval]]:
+    primary = [claim for item in items for claim in item.claims if not claim.ambiguous]
+    cluster_of = claim_clusters(items)
+    clusters: dict[str, list[GoldClaim]] = {}
+    for claim in primary:
+        clusters.setdefault(cluster_of[claim.claim_id], []).append(claim)
+    whole = claim_metrics(primary, predictions)
+    found: dict[str, dict[str, Interval]] = {}
+    for name in ("false_verified_rate", "critical_miss_rate", "verified_coverage", "review_load"):
+        rate = getattr(whole, name)
+        entry: dict[str, Interval] = {}
+        if name in ("false_verified_rate", "critical_miss_rate") and rate.denominator:
+            entry["exact"] = exact_binomial_interval(rate.numerator, rate.denominator)
+
+        def statistic(claims: list[GoldClaim], name: str = name) -> float | None:
+            value: float | None = getattr(claim_metrics(claims, predictions), name).value
+            return value
+
+        entry["bootstrap"] = cluster_bootstrap(
+            clusters, statistic, replicates=replicates, seed=seed
+        )
+        found[name] = entry
+
+    def macro(claims: list[GoldClaim]) -> float | None:
+        return claim_metrics(claims, predictions).status.macro_f1
+
+    found["status_macro_f1"] = {
+        "bootstrap": cluster_bootstrap(clusters, macro, replicates=replicates, seed=seed)
+    }
+    return found
+
+
+def _evidence_text(claim: GoldClaim) -> str:
+    kinds = {pair.checked_text.value for pair in claim.pairs}
+    return kinds.pop() if len(kinds) == 1 else ("none" if not kinds else "mixed")
+
+
+def _breakdowns(
+    items: Sequence[GoldItem], predictions: Predictions
+) -> dict[str, dict[str, ClaimMetrics]]:
+    views: dict[str, dict[str, list[GoldClaim]]] = {
+        "domain": {},
+        "origin": {},
+        "evidence_text": {},
+        "hard_case": {},
+        "error_class": {},
+    }
+    for item in items:
+        error_class = getattr(item.hidden, "error_class", None)
+        for claim in item.claims:
+            if claim.ambiguous:
+                continue
+            keys = {
+                "domain": item.domain.value,
+                "origin": item.origin.value,
+                "evidence_text": _evidence_text(claim),
+                "hard_case": item.hard_case.value if item.hard_case is not None else "none",
+                "error_class": error_class.value if error_class is not None else "none",
+            }
+            for view, key in keys.items():
+                views[view].setdefault(key, []).append(claim)
+    return {
+        view: {key: claim_metrics(groups[key], predictions) for key in sorted(groups)}
+        for view, groups in views.items()
+    }
+
+
+def _cost(log_path: Path, claims: int) -> RunCost:
+    totals: CostTotals = (
+        summarize_costs(EventLog(log_path)).total if log_path.exists() else CostTotals()
+    )
+    per_claim = totals.known_cost_usd / claims if claims else None
+    return RunCost(totals.calls, totals.known_cost_usd, totals.unknown_cost_calls, per_claim)
+
+
+def _run(
+    configuration: Configuration,
+    number: int,
+    *,
+    items: Sequence[GoldItem],
+    texts: Mapping[str, str],
+    models: Mapping[str, str],
+    roles: Mapping[str, str],
+    config: ProjectConfig,
+    provider: ModelProvider,
+    directory: Path,
+    budget_left: Decimal,
+    allow_unknown_cost: bool,
+    write_predictions: bool,
+    seed: int,
+    replicates: int,
+    retrieved_at: str,
+) -> RunScore:
+    from utux.workspace.model_calls import LoggedModelCaller
+
+    if budget_left <= 0:
+        raise BudgetExhaustedError("the evaluation's budget is spent; no further run starts")
+    directory.mkdir(parents=True, exist_ok=True)
+    log_path = directory / "events.jsonl"
+    budget = Budget(total_usd=float(budget_left), allow_unknown_cost=allow_unknown_cost)
+    caller = LoggedModelCaller(EventLog(log_path), provider, config.data_policy, budget)
+    run_roles = dict(roles)
+    if configuration is Configuration.SAME_MODEL:
+        run_roles["verifier_s5"] = run_roles["verifier_s3"]
+    outputs: dict[str, _ClaimOutput] = {}
+    for item in items:
+        for claim in item.claims:
+            stored = [_stored(p, texts[p.text_hash], retrieved_at) for p in claim.pairs]
+            if configuration is Configuration.SINGLE_MODEL:
+                outputs[claim.claim_id] = _baseline_claim(claim, stored, caller, models["baseline"])
+            else:
+                outputs[claim.claim_id] = _protocol_claim(
+                    claim,
+                    stored,
+                    caller,
+                    run_roles,
+                    config.models.families,
+                    _VARIANTS[configuration],
+                )
+    predictions = Predictions(
+        claims={cid: out.prediction for cid, out in outputs.items()},
+        pairs={pid: p for out in outputs.values() for pid, p in out.s3.items()},
+    )
+    evaluation = evaluate(items, predictions)
+    s5_pairs: PairMetrics | None = None
+    kappa: float | None = None
+    primary_pairs = [
+        pair
+        for item in items
+        for claim in item.claims
+        if not claim.ambiguous
+        for pair in claim.pairs
+    ]
+    if configuration in (Configuration.FULL, Configuration.SAME_MODEL):
+        s5_predictions = Predictions(
+            claims=predictions.claims,
+            pairs={pid: p for out in outputs.values() for pid, p in out.s5.items()},
+        )
+        s5_pairs = pair_metrics(
+            primary_pairs, s5_predictions, not_scored_pairs(items, NotScored.S4)
+        )
+        labelled = [
+            (s3.agreement_label.value, s5.agreement_label.value)
+            for pair in primary_pairs
+            if (s3 := predictions.pairs[pair.pair_id]).agreement_label is not None
+            and (s5 := s5_predictions.pairs[pair.pair_id]).agreement_label is not None
+        ]
+        if labelled:
+            kappa = cohens_kappa(labelled, [label.value for label in SourceLabel])
+    s2 = None if configuration is Configuration.SINGLE_MODEL else _s2_metrics(items, outputs, texts)
+    if write_predictions:
+        rows = []
+        for cid, out in outputs.items():
+            rows.append(
+                {
+                    "claim_id": cid,
+                    "status": out.prediction.status.value,
+                    "sent_to_review": out.prediction.sent_to_review,
+                    "failure_reason": out.prediction.failure_reason,
+                    "pairs": {
+                        pid: {
+                            "s3": None if p.agreement_label is None else p.agreement_label.value,
+                            "s5": (
+                                None
+                                if (s5p := out.s5.get(pid)) is None or s5p.agreement_label is None
+                                else s5p.agreement_label.value
+                            ),
+                            "flags": sorted(flag.value for flag in p.scope_flags),
+                        }
+                        for pid, p in out.s3.items()
+                    },
+                }
+            )
+        atomic_write_text(
+            directory / PREDICTIONS_FILE, "".join(json.dumps(row) + "\n" for row in rows)
+        )
+    claims_run = sum(len(item.claims) for item in items)
+    return RunScore(
+        configuration=configuration,
+        run=number,
+        evaluation=evaluation,
+        s5_pairs=s5_pairs,
+        s3_s5_kappa=kappa,
+        s2=s2,
+        intervals=_intervals(items, predictions, seed=seed, replicates=replicates),
+        breakdowns=_breakdowns(items, predictions),
+        cost=_cost(log_path, claims_run),
+        statuses={cid: out.prediction.status for cid, out in outputs.items()},
+    )
+
+
+def _mcnemar(items: Sequence[GoldItem], full: RunScore, other: RunScore) -> McNemar:
+    references = {
+        claim.claim_id: claim.status.value
+        for item in items
+        for claim in item.claims
+        if not claim.ambiguous
+    }
+    first, second = full.statuses, other.statuses
+    b = sum(first[cid].value == r and second[cid].value != r for cid, r in references.items())
+    c = sum(first[cid].value != r and second[cid].value == r for cid, r in references.items())
+    return McNemar(other.run, b, c, exact_mcnemar(b, c))
+
+
+# The evaluation --------------------------------------------------------------------------------
+
+
+def evaluation_provider(config: ProjectConfig) -> ModelProvider:
+    """The model provider of the system configuration's profile."""
+    return profiles.provider_for_profile(
+        config.profile, local_base_url=config.local_server.base_url
+    )
+
+
+def _next_id(out: Path) -> str:
+    numbers = [int(p.name[3:]) for p in out.glob("ev-*") if p.name[3:].isdigit()]
+    return f"ev-{max(numbers, default=0) + 1:04d}"
+
+
+def _refuse_before_start(
+    split: GoldSplit, runs: int, test_look: bool, repository: Path | None
+) -> None:
+    if split is GoldSplit.TEST:
+        if not test_look:
+            raise EvaluationRefusedError(
+                "a run on the test split is a test look: give --test-look to make one. Test "
+                "looks are limited (RFC-002 section 6), and each one is recorded"
+            )
+        problem = protocol_lock_problem(repository or default_repository())
+        if problem is not None:
+            raise EvaluationRefusedError(f"no test look: {problem}")
+        if runs != RUNS:
+            raise EvaluationRefusedError(
+                f"a test run takes three runs per configuration (RFC-002 section 8); got {runs}"
+            )
+    elif not 1 <= runs <= RUNS:
+        raise EvaluationRefusedError(f"--runs must be 1, 2 or 3 on the dev split; got {runs}")
+
+
+def evaluate_release(
+    release: Path,
+    *,
+    sources: Path,
+    split: GoldSplit,
+    project: Path,
+    provider: ModelProvider | None = None,
+    out: Path,
+    budget_usd: Decimal,
+    configurations: Sequence[Configuration] = tuple(Configuration),
+    runs: int = RUNS,
+    allow_unknown_cost: bool = False,
+    test_look: bool = False,
+    repository: Path | None = None,
+    seed: int = DEFAULT_SEED,
+    replicates: int = DEFAULT_REPLICATES,
+    clock: Callable[[], datetime] = _now,
+    report: Callable[[str], None] = lambda line: None,
+) -> EvaluationResult:
+    """Score the protocol and its baselines on one split of a frozen release.
+
+    Args:
+        release: The frozen release, a JSON Lines file of gold items.
+        sources: The directory of the source texts, `<hash>.txt`.
+        split: `dev`, or `test` for a test look.
+        project: The utux project whose `utux.yaml` is the system configuration.
+        provider: The model provider; by default the profile's.
+        out: The directory of evaluations, outside any git work tree.
+        budget_usd: The most this evaluation may spend.
+        configurations: The configurations to score, run in the order of `Configuration`.
+        runs: Runs per configuration: three, or fewer on dev.
+        allow_unknown_cost: Go on when a model's price is unknown.
+        test_look: Confirm a run on the test split.
+        repository: The repository whose tag locks the protocol; by default
+            the one this package was loaded from.
+        seed: The seed of the cluster bootstrap.
+        replicates: The bootstrap's replicates.
+        clock: The time source.
+        report: Called with the estimate before the first call, then with progress.
+
+    Raises:
+        EvaluationRefusedError: The run may not start: a test look not
+            confirmed or before the lock, runs out of range, an unknown price,
+            or an estimate over the budget. Nothing was called or written.
+        GoldSetError: `out` is inside a git work tree, or a source text is
+            missing or does not match its hash.
+        BudgetExhaustedError: The budget ran out during a run.
+    """
+    _refuse_before_start(split, runs, test_look, repository)
+    if budget_usd <= 0:
+        raise EvaluationRefusedError("--budget-usd must be more than zero")
+    ensure_outside_git(out)
+    chosen_configurations = [c for c in Configuration if c in set(configurations)]
+    if not chosen_configurations:
+        raise EvaluationRefusedError("no configuration to score")
+    config = load_project_config(project / CONFIG_FILE)
+    routing = resolve_routing(config)
+    roles = dict(routing.models)
+    items = [item for item in read_gold_release(release) if item.split is split]
+    if not items:
+        raise EvaluationRefusedError(f"the release has no {split.value} items")
+    texts = _source_texts(items, sources)
+    estimate = estimate_evaluation(out, items, roles, chosen_configurations, runs)
+    if estimate.unknown_models and not allow_unknown_cost:
+        raise EvaluationRefusedError(
+            f"the price of {', '.join(estimate.unknown_models)} is unknown: no earlier "
+            f"evaluation in {out} has a call of it with a known cost. Give --allow-unknown-cost "
+            "to go on without an estimate"
+        )
+    if estimate.usd is not None and estimate.usd > budget_usd:
+        raise EvaluationRefusedError(
+            f"the evaluation estimates {estimate.usd.normalize()} USD for {estimate.calls} model "
+            f"calls, more than the budget of {budget_usd.normalize()} USD. The estimate is the "
+            "mean cost of past calls, not a price"
+        )
+    for line in estimate.lines():
+        report(line)
+    # Built after every refusal, so that a refusal is never hidden by a provider's error.
+    model_provider = provider if provider is not None else evaluation_provider(config)
+    out.mkdir(parents=True, exist_ok=True)
+    evaluation_id = _next_id(out)
+    directory = out / evaluation_id
+    directory.mkdir()
+    started = _stamp(clock())
+    content_hash = hash_file(release)
+    earlier_looks = 0
+    if split is GoldSplit.TEST:
+        looks = out / LOOKS_FILE
+        previous = looks.read_text(encoding="utf-8").splitlines() if looks.exists() else []
+        earlier_looks = len([line for line in previous if line.strip()])
+        look = {
+            "looked_at": started,
+            "evaluation_id": evaluation_id,
+            "content_hash": content_hash,
+            "gold_version": items[0].gold_version,
+            "configurations": [c.value for c in chosen_configurations],
+            "runs": runs,
+        }
+        # A look counts once it starts, whether or not it finishes.
+        atomic_write_text(
+            looks, "".join(f"{line}\n" for line in previous) + json.dumps(look) + "\n"
+        )
+        report(f"Earlier test looks: {earlier_looks}")
+    summaries = {
+        c: ConfigurationSummary(c, _models(c, roles), c is Configuration.SAME_MODEL)
+        for c in chosen_configurations
+    }
+    has_system_generated = any(item.origin.value == "system_generated" for item in items)
+    record: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "evaluation_id": evaluation_id,
+        "started_at": started,
+        "split": split.value,
+        "protocol": CHECK,
+        "prompt_versions": {
+            **{step: version for step, version in PROMPTS.items() if step != "s1"},
+            "baseline": BASELINE_PROMPT,
+        },
+        "release": {
+            "file": release.name,
+            "content_hash": content_hash,
+            "gold_version": items[0].gold_version,
+        },
+        "claims": sum(1 for item in items for claim in item.claims if not claim.ambiguous),
+        "ambiguous_claims": sum(1 for item in items for claim in item.claims if claim.ambiguous),
+        "runs": runs,
+        "seed": seed,
+        "replicates": replicates,
+        "budget_usd": str(budget_usd),
+        "estimate": estimate.to_json(),
+        "reweighted_false_verified_rate": {
+            "computable": False,
+            "reason": (
+                "system_generated items are present, but the re-weighting is not computed "
+                "before gold v1"
+                if has_system_generated
+                else "the release has no system_generated items"
+            ),
+        },
+        "notes": list(NOTES),
+        "configurations": {},
+        "mcnemar": {},
+    }
+    if split is GoldSplit.TEST:
+        record["test_look"] = {"earlier_looks": earlier_looks}
+    spent = Decimal(0)
+    retrieved_at = started
+    for configuration in chosen_configurations:
+        for number in range(1, runs + 1):
+            run_dir = directory / "runs" / f"{configuration.value}-r{number}"
+            score = _run(
+                configuration,
+                number,
+                items=items,
+                texts=texts,
+                models=summaries[configuration].models,
+                roles=roles,
+                config=config,
+                provider=model_provider,
+                directory=run_dir,
+                budget_left=budget_usd - spent,
+                allow_unknown_cost=allow_unknown_cost,
+                write_predictions=split is GoldSplit.DEV,
+                seed=seed,
+                replicates=replicates,
+                retrieved_at=retrieved_at,
+            )
+            spent += score.cost.known_usd
+            summaries[configuration].runs.append(score)
+            record["configurations"] = {c.value: s.to_json() for c, s in summaries.items()}
+            atomic_write_text(directory / EVALUATION_FILE, json.dumps(record, indent=2) + "\n")
+            report(f"Done: {configuration.value}, run {number}")
+    mcnemar: dict[Configuration, tuple[McNemar, ...]] = {}
+    if Configuration.FULL in summaries:
+        full_runs = summaries[Configuration.FULL].runs
+        for configuration, summary in summaries.items():
+            if configuration is Configuration.FULL:
+                continue
+            mcnemar[configuration] = tuple(
+                _mcnemar(items, full, other)
+                for full, other in zip(full_runs, summary.runs, strict=False)
+            )
+    record["mcnemar"] = {c.value: [asdict(test) for test in tests] for c, tests in mcnemar.items()}
+    atomic_write_text(directory / EVALUATION_FILE, json.dumps(record, indent=2) + "\n")
+    return EvaluationResult(
+        evaluation_id, directory, split, estimate, summaries, mcnemar, earlier_looks, record
+    )

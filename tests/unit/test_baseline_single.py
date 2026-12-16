@@ -7,6 +7,8 @@ turns the label into a status. A model never names a status (maintainer,
 
 import pytest
 from test_support_check import _Caller
+
+from utux.errors import BaselineAnswerError
 from utux.evalkit.baseline import (
     ACTOR,
     BASELINE_PROMPT,
@@ -14,8 +16,6 @@ from utux.evalkit.baseline import (
     label_claim,
     load_baseline_prompt,
 )
-
-from utux.errors import BaselineAnswerError
 from utux.schemas.claim_ledger import AgreementLabel, ClaimStatus
 
 CLAIM = "Synthetic method A reached 81.0 percent accuracy on dataset X."

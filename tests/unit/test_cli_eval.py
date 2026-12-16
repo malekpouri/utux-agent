@@ -9,9 +9,9 @@ from mcp_fakes import new_project
 from test_gold_scoring import _repository
 from test_support_check import _configure
 from typer.testing import CliRunner
-from utux.evalkit.scoring import LOCK_TAG
 
 from utux.cli import app
+from utux.evalkit.scoring import LOCK_TAG
 
 scoring = importlib.import_module("utux.evalkit.scoring")
 runner = CliRunner()
