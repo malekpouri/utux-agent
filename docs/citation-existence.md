@@ -14,7 +14,7 @@ A reference exists when all four hold:
    | --- | --- |
    | `doi:` | Crossref, then OpenAlex |
    | `arxiv:` | arXiv, then OpenAlex |
-   | `pmid:` | OpenAlex (PubMed comes first once M2-07 adds it) |
+   | `pmid:` | PubMed (through BioMCP, in a project that approved it), then OpenAlex |
 
    A service that says the work does not exist passes the reference on to
    the next. A reference with no identifier, or one of another scheme, is

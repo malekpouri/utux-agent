@@ -146,6 +146,11 @@ class Reason(StrEnum):
     CITATION_NOT_SUPPORTING = "citation_not_supporting"
     SECOND_ASSESSOR_UNAVAILABLE = "second_assessor_unavailable"
     DEGRADED_SOURCE_TEXT = "degraded_source_text"
+    # Numeric traceability (M2-15, M2-16): a number and its result record.
+    VALUE_MISMATCH = "value_mismatch"
+    CONTEXT_MISMATCH = "context_mismatch"
+    INCONSISTENT_NUMBER = "inconsistent_number"
+    UNKNOWN_RECORD = "unknown_record"
 
 
 class CheckedText(StrEnum):

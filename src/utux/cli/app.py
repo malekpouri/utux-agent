@@ -2,6 +2,7 @@
 
 import getpass
 import json
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
@@ -19,6 +20,7 @@ from utux.core.status import ProjectStatus, RunState, project_status
 from utux.core.workflow import run_or_resume, run_stage
 from utux.errors import (
     ApprovalAnswerError,
+    ClaimReviewError,
     RunPausedError,
     RunRejectedError,
     SchemaExportError,
@@ -26,6 +28,7 @@ from utux.errors import (
 )
 from utux.executors.image import DIGEST_FILE, build_image
 from utux.schemas.approval import ApprovalKind, Decision, ExecutionLimits
+from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
 from utux.schemas.project_config import DataPolicy
@@ -606,8 +609,27 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         note = last.note()
         if note is not None:
             lines.append(f"  Note: {note}.")
+    lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
     lines.append(_lock_line(status.lock))
+    return lines
+
+
+WAITING_TEXT_LENGTH = 80
+"""The most characters of a claim's text shown in a list of claims."""
+
+
+def _claim_lines(
+    counts: Mapping[ClaimStatus, int], waiting: Sequence[ClaimLedgerEntry]
+) -> list[str]:
+    shown = [f"{n} {status.value}" for status, n in counts.items() if n]
+    lines = [f"Claims: {', '.join(shown) or 'none'}"]
+    lines.append(f"Waiting for human review: {len(waiting)}")
+    for entry in waiting:
+        text = " ".join(entry.text.split())
+        if len(text) > WAITING_TEXT_LENGTH:
+            text = text[:WAITING_TEXT_LENGTH].rstrip() + " [...]"
+        lines.append(f"  {entry.id}: {text}")
     return lines
 
 
@@ -643,4 +665,128 @@ def unlock(
     typer.echo(
         f"Removed {LOCK_FILE}, left by process {data['pid']} on {data['host']} "
         f"({data['command']}, since {data['started_at']}); recorded as {event.event_id}."
+    )
+
+
+@app.command("verify")
+def verify(
+    directory: Annotated[
+        Path, typer.Argument(help="The project directory. Default: the current directory.")
+    ] = Path(),
+    document: Annotated[
+        Path | None,
+        typer.Option("--document", help="A Markdown document to check; needs --bib."),
+    ] = None,
+    bib: Annotated[
+        Path | None,
+        typer.Option("--bib", help="The BibTeX bibliography of --document."),
+    ] = None,
+) -> None:
+    """Check the claims and numbers of results.md, or of a document, and write verification.md.
+
+    Exits 1 when a claim is contradicted or the check is incomplete.
+    """
+    if (document is None) != (bib is None):
+        raise typer.BadParameter("--document and --bib go together; give both or neither")
+    from utux.verification import verify as verifying
+
+    try:
+        require_valid(directory, "verify")
+        caller, sources = verifying.verify_services(directory)
+        result = verifying.verify_project(directory, caller, sources, document=document, bib=bib)
+    except UtuxError as error:
+        raise _fail(error) from error
+    if result.disabled:
+        typer.echo("Verification is disabled in utux.yaml; no claim was checked.")
+        typer.echo(f"Wrote {directory / verifying.REPORT_FILE}.")
+        return
+    estimate = result.estimate
+    if estimate is not None:
+        price = (
+            "unknown price for " + ", ".join(estimate.unknown_models)
+            if estimate.usd is None
+            else f"about {estimate.usd.normalize()} USD from the mean cost of past calls"
+        )
+        typer.echo(f"Estimated model calls: {estimate.calls} ({price}). This is an estimate.")
+        upper = (
+            " (unknown price)"
+            if estimate.upper_usd is None
+            else f", about {estimate.upper_usd.normalize()} USD"
+        )
+        typer.echo(
+            f"Upper bound, assuming one re-ask per step: {estimate.upper_calls} model calls"
+            f"{upper}. The budget check uses the estimate."
+        )
+    if result.run is not None:
+        for line in result.run.summary_lines():
+            typer.echo(line)
+    else:
+        typer.echo("Result: complete" if not result.blocked else "Result: blocked")
+    shown = [f"{n} {status.value}" for status, n in result.counts.items() if n]
+    typer.echo(f"Claims: {', '.join(shown) or 'none'}")
+    typer.echo(f"Waiting for human review: {len(result.waiting)}")
+    if result.blocked:
+        typer.echo("A number does not match its result record: the text is blocked.")
+    typer.echo(f"Wrote {directory / verifying.REPORT_FILE}.")
+    contradicted = result.counts.get(ClaimStatus.CONTRADICTED, 0)
+    incomplete = result.run is not None and result.run.result == "incomplete"
+    if contradicted or incomplete or result.blocked:
+        raise typer.Exit(code=1)
+
+
+@app.command("review")
+def review(
+    arguments: Annotated[
+        list[str],
+        typer.Argument(
+            metavar="[DIR] CLAIM_ID STATUS",
+            help="The project directory (default: the current one), the claim and your verdict.",
+            show_default=False,
+        ),
+    ],
+    note: Annotated[str | None, typer.Option("--note", help="Your remarks.")] = None,
+    by: Annotated[
+        str | None,
+        typer.Option("--by", help="Your id, recorded as human:<id>. Default: your login name."),
+    ] = None,
+) -> None:
+    """Set a claim's final status as a person; the machine's verdict is kept beside it."""
+    if len(arguments) == 2:
+        directory, claim_id, decision = Path(), arguments[0], arguments[1]
+    elif len(arguments) == 3:
+        directory, claim_id, decision = Path(arguments[0]), arguments[1], arguments[2]
+    else:
+        raise typer.BadParameter("give [DIR] CLAIM_ID STATUS")
+    # The verdicts the plan names (M2-16); `unverified` is what the machine
+    # says when it could not check, not a person's verdict.
+    verdicts = {s.value: s for s in ClaimStatus if s is not ClaimStatus.UNVERIFIED}
+    if decision not in verdicts:
+        raise typer.BadParameter(
+            f"{decision!r} is not a verdict; give one of {', '.join(verdicts)}"
+        )
+    status = verdicts[decision]
+    from utux.verification.review import review_claim
+
+    try:
+        require_valid(directory, "review")
+        person = by
+        if person is None:
+            try:
+                person = getpass.getuser()
+            except (OSError, KeyError) as error:
+                raise ClaimReviewError(
+                    "your login name cannot be read; give your id with --by"
+                ) from error
+        entry = review_claim(directory, claim_id, status, note=note, person=person)
+    except UtuxError as error:
+        raise _fail(error) from error
+    assert entry.human is not None
+    typer.echo(
+        f"{entry.id}: {entry.status.value} by {entry.human.reviewer} "
+        f"(the machine said {entry.human.machine_status.value}, "
+        f"confidence {entry.confidence.value})."
+    )
+    typer.echo(
+        f"Recorded you as {entry.human.reviewer}. This id stays in the project and is shared "
+        "through git; set it with --by."
     )

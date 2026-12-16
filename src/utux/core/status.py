@@ -7,7 +7,9 @@ read while a run holds it.
 """
 
 import re
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from utux.schemas.approval import (
     Decision,
     load_approval_request,
 )
+from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, event_number
 from utux.schemas.run_manifest import load_run_manifest
@@ -134,6 +137,10 @@ class ProjectStatus:
         last_execution: The last execution run, or None.
         cost: Spend against the budget.
         lock: The project lock.
+        claims: The number of claims in the ledger of each status, in the
+            order of RFC-001 (M2-16).
+        waiting: The claims waiting for a person's review: `needs_human`,
+            not yet reviewed (M2-16).
     """
 
     run: RunStatus | None
@@ -141,6 +148,8 @@ class ProjectStatus:
     last_execution: LastExecution | None
     cost: CostReport
     lock: LockState
+    claims: Mapping[ClaimStatus, int] = field(default_factory=dict)
+    waiting: tuple[ClaimLedgerEntry, ...] = ()
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -242,6 +251,16 @@ def _run(
     )
 
 
+CLAIM_STATUS_ORDER = (
+    ClaimStatus.VERIFIED,
+    ClaimStatus.PARTIALLY_SUPPORTED,
+    ClaimStatus.CONTRADICTED,
+    ClaimStatus.INSUFFICIENT_EVIDENCE,
+    ClaimStatus.UNVERIFIED,
+)
+"""The claim statuses in the order of RFC-001, for counts."""
+
+
 def project_status(project: Path) -> ProjectStatus:
     """Read the status of a project. Nothing is written.
 
@@ -252,10 +271,17 @@ def project_status(project: Path) -> ProjectStatus:
     events = list(EventLog(project / EVENT_LOG_FILE))
     lock = read_lock(project)
     pending = _pending(project, events)
+    # Imported here: the verification package imports the workflow, which this module serves.
+    from utux.verification.support import read_ledger
+
+    ledger = read_ledger(project)
+    counts = Counter(entry.status for entry in ledger.values())
     return ProjectStatus(
         run=_run(project, events, pending, lock),
         pending=pending,
         last_execution=_last_execution(project),
         cost=project_cost_report(project),
         lock=lock,
+        claims={status: counts[status] for status in CLAIM_STATUS_ORDER if counts[status]},
+        waiting=tuple(e for e in ledger.values() if e.needs_human and e.human is None),
     )

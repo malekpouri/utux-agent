@@ -3,7 +3,7 @@
 A reference exists when all of these hold:
 
 1. it resolves by its identifier: a DOI through Crossref, an arXiv id
-   through arXiv, a PMID through PubMed once M2-07 exists, with OpenAlex as
+   through arXiv, a PMID through PubMed (BioMCP), with OpenAlex as
    the fallback for every scheme;
 2. its title matches: after `normalise`, one minus the Levenshtein distance
    divided by the length of the longer title is at least `TITLE_SIMILARITY`;
@@ -46,8 +46,8 @@ YEAR_TOLERANCE = 1
 ROUTES: Mapping[str, tuple[str, ...]] = {
     "doi": ("crossref", "openalex"),
     "arxiv": ("arxiv", "openalex"),
-    # PubMed comes before OpenAlex once M2-07 adds it.
-    "pmid": ("openalex",),
+    # PubMed through BioMCP, in a project with BioMCP approved (M2-16 note).
+    "pmid": ("pubmed", "openalex"),
 }
 """The services that resolve each identifier scheme, in order."""
 

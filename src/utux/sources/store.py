@@ -10,6 +10,12 @@ keeps the real source id.
 Passages are computed from the stored text by the shared splitter, never
 stored. A source whose licence does not permit storing its text is recorded
 with metadata only; its text is `no_text` (RFC-001, S2).
+
+Which fetched texts may be stored (maintainer, 2026-12-15): an abstract from
+an API may be stored for checking inside the project, and may be
+redistributed only under an open licence; a full text is stored only under
+an open licence. The open licences are a fixed list: Creative Commons BY
+in any variant, CC0 and the public domain (`storage_terms`).
 """
 
 import hashlib
@@ -18,7 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from utux.errors import SourceStoreError
-from utux.schemas.source_record import SourceRecord, load_source_record
+from utux.interfaces.literature_source import FetchedSource
+from utux.schemas.claim_ledger import CheckedText, ExtractionQuality
+from utux.schemas.source_record import Redistribution, SourceRecord, load_source_record
 from utux.sources.passages import Passage, split_passages
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_bytes
@@ -135,3 +143,82 @@ def stored_passages(project: Path, source_id: str) -> tuple[Passage, ...]:
     if stored.text is None or stored.record.stored_text is None:
         return ()
     return split_passages(stored.text, stored.record.stored_text)
+
+
+_OPEN_LICENCE = re.compile(
+    r"\bcc[\s-]?by\b|\bcc0\b|creativecommons\.org/(?:licenses/by|publicdomain)|public[\s-]domain",
+    re.IGNORECASE,
+)
+NOT_STATED = "not stated"
+"""The licence of a record whose source states none."""
+_URLS = {
+    "doi": "https://doi.org/{}",
+    "arxiv": "https://arxiv.org/abs/{}",
+    "pmid": "https://pubmed.ncbi.nlm.nih.gov/{}/",
+}
+
+
+def is_open_licence(licence: str | None) -> bool:
+    """Whether a licence is on the fixed list: CC BY in any variant, CC0, public domain."""
+    return licence is not None and bool(_OPEN_LICENCE.search(licence))
+
+
+def storage_terms(
+    checked_text: CheckedText | None, licence: str | None
+) -> tuple[bool, Redistribution]:
+    """Whether a fetched text may be stored, and what may be redistributed.
+
+    An abstract may be stored for checking; it may be redistributed only
+    under an open licence. A full text is stored, and may be redistributed,
+    only under an open licence. Without a text nothing is stored.
+    """
+    open_licence = is_open_licence(licence)
+    if checked_text is CheckedText.ABSTRACT:
+        return True, Redistribution.ABSTRACT if open_licence else Redistribution.NONE
+    if checked_text is CheckedText.FULL_TEXT and open_licence:
+        return True, Redistribution.FULL_TEXT
+    return False, Redistribution.NONE
+
+
+def record_for(
+    source_id: str, fetched: FetchedSource, *, route: str, retrieved_at: str
+) -> tuple[SourceRecord, str | None]:
+    """The record of a fetched source, and the text to store with it, or None.
+
+    A text the terms do not let utux store gives a record with metadata
+    only. Text from an API is `clean` (RFC-001, S2).
+
+    Raises:
+        SourceStoreError: The source has no URL and its identifier scheme has
+            no known address.
+    """
+    metadata = fetched.metadata
+    url = metadata.url
+    if url is None:
+        scheme, _, value = source_id.partition(":")
+        if scheme not in _URLS:
+            raise SourceStoreError(f"{source_id} has no URL to record")
+        url = _URLS[scheme].format(value)
+    permitted, redistribution = storage_terms(fetched.checked_text, fetched.licence)
+    text = fetched.text if permitted else None
+    record = SourceRecord(
+        schema_version=SourceRecord.SCHEMA_VERSION,
+        source_id=source_id,
+        url=url,
+        licence=fetched.licence or NOT_STATED,
+        redistribution=redistribution,
+        source_version=fetched.source_version,
+        retrieval_route=route,
+        retrieved_at=retrieved_at,
+        stored_text=fetched.checked_text if text is not None else None,
+        text_hash=hash_bytes(text.encode("utf-8")) if text is not None else None,
+        extraction_method=fetched.extraction_method if text is not None else None,
+        extraction_tool_version=None,
+        extraction_quality=ExtractionQuality.CLEAN if text is not None else None,
+        storage_permitted=permitted,
+        title=metadata.title,
+        authors=metadata.authors,
+        year=metadata.year,
+        venue=metadata.venue,
+    )
+    return record, text

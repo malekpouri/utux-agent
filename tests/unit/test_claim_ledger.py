@@ -360,9 +360,11 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     }
     # RFC-001, section 6: "degraded_source_text joins the list of reasons".
     assert "`degraded_source_text` joins the list of reasons" in RFC_001
-    expected = {flag.value for flag in ScopeFlag} | listed | {"degraded_source_text"}
+    # The codes of numeric traceability, for result claims (M2-15, M2-16).
+    numeric = {"value_mismatch", "context_mismatch", "inconsistent_number", "unknown_record"}
+    expected = {flag.value for flag in ScopeFlag} | listed | {"degraded_source_text"} | numeric
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 16
+    assert len(Reason) == 20
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:
