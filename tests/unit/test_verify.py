@@ -232,6 +232,36 @@ def test_the_estimate_uses_the_mean_cost_per_model(project: Path) -> None:
     assert estimate.calls == 14
     assert estimate.usd == Decimal("0.13")
     assert estimate.unknown_models == ()
+    # The upper bound assumes one re-ask per step: twice the estimate (2026-12-15).
+    assert estimate.upper_calls == 28
+    assert estimate.upper_usd == Decimal("0.26")
+
+
+def test_the_upper_bound_of_an_unknown_price_is_unknown(project: Path) -> None:
+    config = ProjectConfig.from_yaml((project / CONFIG_FILE).read_text(encoding="utf-8"))
+    estimate = estimate_cost(project, resolve_routing(config), units=1, claims=1)
+    assert (estimate.calls, estimate.upper_calls) == (5, 10)
+    assert estimate.usd is None
+    assert estimate.upper_usd is None
+
+
+def test_the_budget_check_uses_the_estimate_not_the_upper_bound(
+    project: Path, document: tuple[Path, Path]
+) -> None:
+    paper, bib = document
+    # Past calls of 0.1 USD per model: 0.3 spent, 0.7 left. The estimate is
+    # 5 x 0.1 = 0.5, within what is left; the upper bound, 1.0, is not.
+    for model in MODELS.values():
+        _past_call(project, model, 0.1)
+    result = verify_project(
+        project, _Caller(ALL), _sources(_work()), document=paper, bib=bib, clock=_clock
+    )
+    assert result.estimate is not None
+    assert result.estimate.usd == Decimal("0.5")
+    assert result.estimate.upper_usd == Decimal("1.0")
+    (event,) = _events(project, EventType.COST_ESTIMATE)
+    assert event.status is EventStatus.OK
+    assert event.data["estimated_cost_usd"] == 0.5
 
 
 def test_a_reference_that_fails_existence_leaves_its_claims_unverified(

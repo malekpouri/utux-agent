@@ -10,8 +10,8 @@ from typer.testing import CliRunner
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp_fakes import new_project
-from test_support_check import ALL, _Caller, _configure, _ledger
-from test_verify import BIB, DOCUMENT, RESULTS, _budget, _record, _sources, _work
+from test_support_check import ALL, MODELS, _Caller, _configure, _ledger
+from test_verify import BIB, DOCUMENT, RESULTS, _budget, _past_call, _record, _sources, _work
 
 from utux.cli import app
 from utux.workspace.layout import RESULTS_FILE
@@ -77,9 +77,35 @@ def test_verify_a_document(project: Path, tmp_path: Path, monkeypatch: pytest.Mo
     )
     assert result.exit_code == 0, result.output
     assert "Estimated model calls: 5" in result.output
+    # Beside the estimate, its upper bound, labelled as such (2026-12-15).
+    assert "Upper bound, assuming one re-ask per step: 10 model calls (unknown price)" in (
+        result.output
+    )
     assert "Result: complete" in result.output
     assert "verification.md" in result.output
     assert [e.id for e in _ledger(project)] == ["C001"]
+
+
+def test_verify_prints_the_upper_bound_with_its_price(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paper = tmp_path / "note.md"
+    paper.write_text(DOCUMENT, encoding="utf-8")
+    bib = tmp_path / "note.bib"
+    bib.write_text(BIB, encoding="utf-8")
+    for model in MODELS.values():
+        _past_call(project, model, 0.1)
+    _services(monkeypatch, _Caller(ALL), _work())
+    result = runner.invoke(
+        app, ["verify", str(project), "--document", str(paper), "--bib", str(bib)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Estimated model calls: 5 (about 0.5 USD" in result.output
+    upper = next(line for line in result.output.splitlines() if line.startswith("Upper bound"))
+    assert upper == (
+        "Upper bound, assuming one re-ask per step: 10 model calls, about 1 USD. "
+        "The budget check uses the estimate."
+    )
 
 
 def test_document_and_bib_go_together(project: Path, tmp_path: Path) -> None:
