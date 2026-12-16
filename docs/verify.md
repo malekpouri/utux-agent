@@ -73,6 +73,16 @@ table (ADR-0007).
   models; with true it goes on without a price.
 - An estimate above what is left of the budget is refused.
 
+Beside the estimate the command prints an upper bound that assumes one
+re-ask per step: twice the estimated calls and, when every price is known,
+twice the estimated price. It is labelled as an upper bound and is only
+printed; the budget check uses the estimate (maintainer, 2026-12-15).
+
+```text
+Estimated model calls: 5 (about 0.5 USD from the mean cost of past calls). This is an estimate.
+Upper bound, assuming one re-ask per step: 10 model calls, about 1 USD. The budget check uses the estimate.
+```
+
 The estimate is printed and logged as a `cost_estimate` event
 ([the event log](event-log.md)). It is an estimate, never a cost: the costs
 are those the model calls report, as always.
