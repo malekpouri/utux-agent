@@ -67,12 +67,14 @@ from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.interfaces.tool_provider import JsonValue
 from utux.schemas.base import ContractDocument, ContractPart
 from utux.schemas.claim_ledger import (
+    ClaimKind,
     ClaimLedgerEntry,
     ClaimStatus,
     Confidence,
     Reason,
     ScopeFlagEntry,
     SourceEvidence,
+    SourceLabel,
     UncheckedSourceEvidence,
 )
 from utux.schemas.common import ClaimId, NonEmptyText, Tier, UtcTimestamp
@@ -80,9 +82,15 @@ from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.schemas.project_config import ProjectConfig, load_project_config
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource, read_source
-from utux.verification.claims import CLAIM_PROMPT, ExtractedClaim, TextUnit, extract_claims
+from utux.verification.claims import (
+    CLAIM_PROMPT,
+    ExtractedClaim,
+    ModelCaller,
+    TextUnit,
+    extract_claims,
+)
 from utux.verification.decide import ClaimVerdict, SourceInput, combine, decide_source
-from utux.verification.evidence import EVIDENCE_PROMPT, localise_evidence, retrieve
+from utux.verification.evidence import EVIDENCE_PROMPT, Localisation, localise_evidence, retrieve
 from utux.verification.independent import (
     INDEPENDENT_PROMPT,
     Independence,
@@ -412,29 +420,86 @@ def _run_steps(
         verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
         steps["s6"] = _json({"failed_references": failed_cited, "claim": verdict})
         return verdict, []
+    outcome = run_protocol(
+        claim.text,
+        claim.kind,
+        stored,
+        caller,
+        models=models,
+        families=state.config.models.families,
+        steps=steps,
+        failed_references=failed,
+    )
+    return outcome.verdict, outcome.evidence
+
+
+@dataclasses.dataclass(frozen=True)
+class ProtocolOutcome:
+    """What S2 to S6 gave for one claim, kept for scoring on the gold set (M2-17).
+
+    Attributes:
+        verdict: S6's verdict on the claim.
+        evidence: The ledger's evidence entries.
+        retrieved: S2's retrieved passage ids, by source id.
+        localisation: S2's selection, or None when no source had text.
+        primary: S3's label of each source that had evidence.
+        secondary: S5's label of each source it assessed.
+        flags: S4's flags of each source.
+    """
+
+    verdict: ClaimVerdict
+    evidence: list[SourceEvidence | UncheckedSourceEvidence]
+    retrieved: Mapping[str, list[str]] = dataclasses.field(default_factory=dict)
+    localisation: Localisation | None = None
+    primary: Mapping[str, SourceLabel] = dataclasses.field(default_factory=dict)
+    secondary: Mapping[str, SourceLabel] = dataclasses.field(default_factory=dict)
+    flags: Mapping[str, tuple[ScopeFlagEntry, ...]] = dataclasses.field(default_factory=dict)
+
+
+def run_protocol(
+    claim_text: str,
+    kind: ClaimKind,
+    stored: Sequence[StoredSource],
+    caller: ModelCaller,
+    *,
+    models: Mapping[str, str],
+    families: Mapping[str, str],
+    steps: dict[str, JsonValue],
+    failed_references: Collection[str] = frozenset(),
+) -> ProtocolOutcome:
+    """Run S2 to S6 for one claim against its stored sources, writing each step into `steps`.
+
+    `steps["_step"]` names the step running, so that a caller that catches a
+    step's error can say which step failed.
+
+    Raises:
+        EvidenceLocalisationError, SemanticAgreementError, ScopeAssessmentError,
+        ModelProviderError: A step failed.
+    """
+    failed = set(failed_references)
     if not stored:
-        verdict = combine(claim.kind, (), ())
+        verdict = combine(kind, (), ())
         steps["s6"] = _json({"claim": verdict})
-        return verdict, []
+        return ProtocolOutcome(verdict, [])
     steps["_step"] = "s2"
     retrieved = {
         s.record.source_id: [
-            p.passage_id for p in retrieve(claim.text, s.text, s.record.stored_text)
+            p.passage_id for p in retrieve(claim_text, s.text, s.record.stored_text)
         ]
         for s in stored
         if s.text is not None and s.record.stored_text is not None
     }
-    found = localise_evidence(claim.text, stored, caller, model=models["verifier_s2"])
+    found = localise_evidence(claim_text, stored, caller, model=models["verifier_s2"])
     steps["s2"] = _json({"retrieved": retrieved, "localisation": found})
     with_evidence = {c.source_id for c in found.candidates}
-    labels: dict[str, object] = {}
+    labels: dict[str, SourceLabel] = {}
     flags: dict[str, tuple[ScopeFlagEntry, ...]] = {}
-    secondary: dict[str, object] = {}
+    secondary: dict[str, SourceLabel] = {}
     pairs: Sequence[object] = ()
     if with_evidence:
         steps["_step"] = "s3"
         agreement = assess_agreement(
-            claim.text, found.candidates, stored, caller, model=models["verifier_s3"]
+            claim_text, found.candidates, stored, caller, model=models["verifier_s3"]
         )
         steps["s3"] = _json(agreement)
         labels = dict(agreement.sources)
@@ -447,7 +512,7 @@ def _run_steps(
             for p in split_passages(s.text, s.record.stored_text)
         }
         scope = assess_scope(
-            claim.text, texts, agreement.pairs, caller, model=models["verifier_s4"]
+            claim_text, texts, agreement.pairs, caller, model=models["verifier_s4"]
         )
         steps["s4"] = _json(scope)
         for scoped in scope.pairs:
@@ -457,12 +522,12 @@ def _run_steps(
             flags[scoped.source_id] = tuple(current.values())
         steps["_step"] = "s5"
         independent = assess_independently(
-            claim.text,
+            claim_text,
             stored,
             caller,
             model=models["verifier_s5"],
             s3_model=models["verifier_s3"],
-            families=state.config.models.families,
+            families=families,
         )
         steps["s5"] = _json(independent)
         secondary = {s.source_id: s.label for s in independent.sources}
@@ -480,15 +545,15 @@ def _run_steps(
             SourceInput(
                 source_id=sid,
                 failure=failure,
-                primary=None if failure else labels.get(sid),  # type: ignore[arg-type]
-                secondary=None if failure else secondary.get(sid),  # type: ignore[arg-type]
+                primary=None if failure else labels.get(sid),
+                secondary=None if failure else secondary.get(sid),
                 flags=flags.get(sid, ()),
                 checked_text=source.record.stored_text,
                 extraction_quality=source.record.extraction_quality,
             )
         )
     verdicts = [decide_source(i) for i in inputs]
-    verdict = combine(claim.kind, verdicts, inputs, failed_references=failed)
+    verdict = combine(kind, verdicts, inputs, failed_references=failed)
     steps["s6"] = _json({"sources": verdicts, "claim": verdict})
     evidence: list[SourceEvidence | UncheckedSourceEvidence] = []
     for source_input in inputs:
@@ -504,7 +569,15 @@ def _run_steps(
             if entry is not None:
                 evidence.append(entry)
     evidence += unchecked_evidence(verdict)
-    return verdict, evidence
+    return ProtocolOutcome(
+        verdict,
+        evidence,
+        retrieved=retrieved,
+        localisation=found,
+        primary=labels,
+        secondary=secondary,
+        flags=flags,
+    )
 
 
 # The run ---------------------------------------------------------------------------------------
