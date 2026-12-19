@@ -582,7 +582,12 @@ def _run_lines(run: RunScore) -> list[str]:
 # Reading the release ---------------------------------------------------------------------------
 
 
-def _source_texts(items: Sequence[GoldItem], sources: Path) -> dict[str, str]:
+def read_source_texts(items: Sequence[GoldItem], sources: Path) -> dict[str, str]:
+    """The source text of every pair of the items, by text hash, read from `sources/<hex>.txt`.
+
+    Raises:
+        GoldSetError: A text cannot be read or does not hash to its pair's `text_hash`.
+    """
     texts: dict[str, str] = {}
     for pair in (p for item in items for claim in item.claims for p in claim.pairs):
         if pair.text_hash in texts:
@@ -1134,7 +1139,7 @@ def evaluate_release(
     items = [item for item in read_gold_release(release) if item.split is split]
     if not items:
         raise EvaluationRefusedError(f"the release has no {split.value} items")
-    texts = _source_texts(items, sources)
+    texts = read_source_texts(items, sources)
     estimate = estimate_evaluation(out, items, roles, chosen_configurations, runs)
     if estimate.unknown_models and not allow_unknown_cost:
         raise EvaluationRefusedError(
