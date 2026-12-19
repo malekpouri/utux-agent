@@ -19,7 +19,9 @@ utux eval verify --gold RELEASE --split dev|test --out DIR --budget-usd USD
   configuration: profile, models, families and data policy. Its budget is
   not used; `--budget-usd` is.
 - `--out` must be outside any git work tree. Each evaluation gets its own
-  directory, `ev-0001`, `ev-0002` and so on.
+  directory, `ev-0001`, `ev-0002` and so on. In a project that is not a git
+  work tree, `--out` may be the project's `evaluations/` directory, where
+  `utux validate` checks the files (see Files).
 
 ## What enters the protocol
 
@@ -76,7 +78,10 @@ Until the pilot is done and v0.1 is locked, no test look is possible.
 
 A test look prints and writes numbers only: counts, rates, intervals and
 the breakdowns' group names, never an item id, a label or a text. No
-per-claim predictions are written. Each look is appended to
+per-claim predictions are written. A breakdown group of fewer than 10
+claims is written as `"<10"`, with no counts or metrics, so that a small
+group's numbers cannot tell how the system did on its few claims. The dev
+split shows every group. Each look is appended to
 `--out/test-looks.jsonl` (time, evaluation id, release hash, configurations,
 runs) when it starts, and the command prints the number of earlier looks.
 
@@ -101,7 +106,8 @@ Per run, on non-ambiguous claims (ambiguous ones are scored apart):
   - selection recall, the reference spans overlapped by a selected passage;
   - the share of quotes that passed the string check.
 - **Breakdowns:** the claim metrics by domain, origin, evidence text
-  (abstract, full text or mixed), hard case and error class.
+  (abstract, full text or mixed), hard case and error class. On the test
+  split a group of fewer than 10 claims is `"<10"`.
 - **Cost:** the run's calls, known cost, calls of unknown cost, and cost per
   claim, from its own `model_call` events.
 
@@ -133,4 +139,33 @@ DIR/
 - each configuration's model ids, and whether it is the same-model baseline;
 - the release's file name, content hash and version, the split, the seed
   and the runs;
-- the estimate, each run's numbers, the McNemar tests and the notes.
+- the estimate, each run's numbers, the McNemar tests and the notes;
+- on the test split, the number of earlier looks (`test_look`, null on dev).
+
+The bootstrap uses 1000 replicates. This is fixed in the code and written
+in every record; the v0.1 protocol is to state it (RFC-002, "Pending for
+v0.1").
+
+### Contracts
+
+Each file has a contract with its own `schema_version`, in
+`utux.evalkit.evaluation_record`, and the command writes every file through
+it:
+
+| File | Contract | `utux schema export` name |
+| --- | --- | --- |
+| `evaluation.json` | `EvaluationRecord` | `evaluation_record` |
+| a line of `test-looks.jsonl` | `EvaluationLook` | `test_look` |
+| a line of `predictions.jsonl` | `EvaluationPrediction` | `evaluation_prediction` |
+
+The record's rules between fields: a test record has `test_look` and a dev
+record has it null; on test no breakdown group of fewer than 10 claims
+shows numbers, and on dev none is `"<10"`; no configuration has more runs
+than `runs`.
+
+When the evaluations live in a project's `evaluations/` directory,
+`utux validate` checks each record, each line of predictions and each test
+look against its contract. It also checks that a record is in the
+directory of its own id, and that a test evaluation has no
+`predictions.jsonl` (`predictions_on_test`). The runs' `events.jsonl` files
+are logs of model calls, not the project log, and are not read as one.
