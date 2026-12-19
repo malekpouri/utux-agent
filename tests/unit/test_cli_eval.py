@@ -4,7 +4,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from eval_fakes import DEV_SPECS, TEST_SPECS, FakeProvider, write_release
+from eval_fakes import DEV_SPECS, KIND_SPECS, TEST_SPECS, FakeProvider, write_release
 from mcp_fakes import new_project
 from test_gold_scoring import _repository
 from test_support_check import _configure
@@ -12,6 +12,8 @@ from typer.testing import CliRunner
 
 from utux.cli import app
 from utux.evalkit.scoring import LOCK_TAG
+from utux.schemas.claim_ledger import CheckedText
+from utux.schemas.source_record import SourceVersion
 
 scoring = importlib.import_module("utux.evalkit.scoring")
 runner = CliRunner()
@@ -71,3 +73,33 @@ def test_no_test_look_before_the_lock(
     assert result.exit_code == 1
     assert LOCK_TAG in result.output
     assert not (tmp_path / "out").exists()
+
+
+def test_a_bad_source_is_one_line_with_no_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pilot step 1's fault, put back by hand: exit 1 with one line naming the source."""
+    monkeypatch.setitem(
+        scoring.SOURCE_VERSION_OF_TEXT, CheckedText.FULL_TEXT, SourceVersion.INDEX_ABSTRACT
+    )
+    project = new_project(tmp_path / "system")
+    _configure(project)
+    release, sources = write_release(tmp_path / "release", KIND_SPECS)
+    provider = FakeProvider(list(KIND_SPECS))
+    monkeypatch.setattr(scoring, "evaluation_provider", lambda config: provider)
+    monkeypatch.setattr(scoring, "default_repository", lambda: tmp_path / "no-repository")
+    result = runner.invoke(
+        app,
+        [
+            "eval", "verify", "--gold", str(release), "--sources", str(sources),
+            "--project", str(project), "--out", str(tmp_path / "out"), "--budget-usd", "1",
+            "--split", "dev", "--config", "full", "--runs", "1", "--allow-unknown-cost",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    lines = [line for line in result.output.splitlines() if line.strip()]
+    assert len(lines) == 1, result.output
+    assert lines[0].startswith("error: ")
+    assert "synthetic:eval-table-g9107" in lines[0]
+    assert provider.requests == []

@@ -16,6 +16,7 @@ The single-model baseline: false-verified rate 1/3, critical miss rate 1/1,
 verified coverage 2/2, review load 0/4.
 """
 
+import importlib
 import json
 import subprocess
 from datetime import UTC, datetime
@@ -23,7 +24,15 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from eval_fakes import COST_PER_CALL, DEV_SPECS, TEST_SPECS, FakeProvider, Spec, steps_by_item
+from eval_fakes import (
+    COST_PER_CALL,
+    DEV_SPECS,
+    KIND_SPECS,
+    TEST_SPECS,
+    FakeProvider,
+    Spec,
+    steps_by_item,
+)
 from eval_fakes import write_release as _write_release
 from mcp_fakes import new_project, synthetic_git_identity
 from test_support_check import MODELS, _configure
@@ -44,7 +53,11 @@ from utux.evalkit.scoring import (
     evaluate_release,
     protocol_lock_problem,
 )
+from utux.schemas.claim_ledger import CheckedText
+from utux.schemas.source_record import SourceVersion
 from utux.workspace.hashing import hash_file
+
+scoring = importlib.import_module("utux.evalkit.scoring")
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
 ALL = tuple(Configuration)
@@ -597,3 +610,49 @@ def test_a_test_group_of_ten_or_more_claims_keeps_its_metrics(
         assert not isinstance(ml, str)
         assert ml.claims == 11
         assert run.breakdowns["origin"]["public"] != SMALL_GROUP
+
+
+# The source kinds of gold v0 (pilot step 1, 2026-12-19) -----------------------------------------
+
+
+def test_every_source_kind_of_gold_v0_is_scored(project: Path, tmp_path: Path) -> None:
+    """A synthetic abstract and a synthetic table rendered as full text both go through S2 to S6.
+
+    Gold v0's dev pairs are SciFact abstracts and SciClaimEval tables checked
+    as `full_text`; the table's record used to claim an index abstract and
+    failed its contract at the first table pair.
+    """
+    release = _write_release(tmp_path / "release", KIND_SPECS)
+    provider = _provider(KIND_SPECS)
+    result = _evaluate(project, release, tmp_path / "out", provider)
+    statuses = result.summaries[Configuration.FULL].runs[0].statuses
+    assert {cid: s.value for cid, s in statuses.items()} == {
+        "G9106-c1": "verified",
+        "G9107-c1": "verified",
+    }
+    assert steps_by_item(provider)["G9107"] == ["s2", "s3", "s4", "s5"]
+
+
+def test_a_source_that_fails_its_record_stops_the_run_before_any_call(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every source is checked before the estimate: one line naming the source, nothing spent.
+
+    The fault of pilot step 1 is put back by hand: full text read as an
+    index abstract, which the source record's contract refuses.
+    """
+    monkeypatch.setitem(
+        scoring.SOURCE_VERSION_OF_TEXT, CheckedText.FULL_TEXT, SourceVersion.INDEX_ABSTRACT
+    )
+    release = _write_release(tmp_path / "release", KIND_SPECS)
+    provider = _provider(KIND_SPECS)
+    reports: list[str] = []
+    with pytest.raises(GoldSetError) as raised:
+        _evaluate(project, release, tmp_path / "out", provider, report=reports.append)
+    message = str(raised.value)
+    assert "\n" not in message
+    assert "synthetic:eval-table-g9107" in message
+    assert "an abstract from an index cannot have stored full text" in message
+    assert provider.requests == []
+    assert reports == []
+    assert not (tmp_path / "out").exists()

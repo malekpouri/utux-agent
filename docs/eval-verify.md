@@ -31,6 +31,14 @@ steps". The v0 items have no claim lists, so S1 and end-to-end scoring wait
 for gold v1. Every run record says so. A claim whose `kind` is null, as on
 public items, is checked as a finding.
 
+Each pair's source is read as the text its pair checks: an abstract
+(SciFact) as an abstract, and full text, including a table rendered as
+text (SciClaimEval), as full text, split into passages the way the
+release split them. Every source is checked by the source record's
+contract before the estimate. A source that fails stops the command with
+one line naming the source, its pair and the problem, before any model
+call or file.
+
 ## Configurations
 
 | Configuration | What runs |
