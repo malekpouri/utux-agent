@@ -44,7 +44,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
-from enum import StrEnum
 from pathlib import Path
 
 from utux.budget.accounting import CostTotals, summarize_costs, usd
@@ -60,6 +59,7 @@ from utux.errors import (
 )
 from utux.evalkit.agreement import cohens_kappa
 from utux.evalkit.baseline import BASELINE_PROMPT, BASELINE_STATUS, label_claim
+from utux.evalkit.evaluation_record import Configuration
 from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldSplit, NotScored, read_gold_release
 from utux.evalkit.intervals import (
     BinomialInterval,
@@ -157,15 +157,6 @@ _STEP_ERRORS = (
     ScopeAssessmentError,
     ModelProviderError,
 )
-
-
-class Configuration(StrEnum):
-    """The configurations scored: the protocol and its baselines (RFC-002 section 8)."""
-
-    FULL = "full"
-    SINGLE_MODEL = "single_model"
-    S1_S3 = "s1_s3"
-    SAME_MODEL = "same_model"
 
 
 _VARIANTS = {

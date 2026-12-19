@@ -8,6 +8,7 @@ import typer
 
 from utux.errors import UtuxError
 from utux.evalkit import scoring
+from utux.evalkit.evaluation_record import Configuration
 from utux.evalkit.gold import GoldSplit
 
 eval_app = typer.Typer(help="Score the verification protocol on a frozen gold release.")
@@ -15,13 +16,13 @@ eval_app = typer.Typer(help="Score the verification protocol on a frozen gold re
 ALL = "all"
 
 
-def _configurations(value: str) -> tuple[scoring.Configuration, ...]:
+def _configurations(value: str) -> tuple[Configuration, ...]:
     if value == ALL:
-        return tuple(scoring.Configuration)
+        return tuple(Configuration)
     try:
-        return (scoring.Configuration(value),)
+        return (Configuration(value),)
     except ValueError:
-        names = ", ".join([ALL, *(c.value for c in scoring.Configuration)])
+        names = ", ".join([ALL, *(c.value for c in Configuration)])
         raise typer.BadParameter(f"{value!r} is not a configuration; give one of {names}") from None
 
 
