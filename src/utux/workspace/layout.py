@@ -53,6 +53,14 @@ also matches `/`, so a plain name needs one pattern for the top level and
 one for below it.
 """
 
+EVALUATIONS_DIRECTORY = "evaluations"
+"""Where the evaluations of `utux eval verify --out` live when given inside a project.
+
+`utux init` does not create it, and `--out` must be outside any git work
+tree, so it is used only in a project that is not one. `utux validate`
+checks the files in it against their contracts (M2-17).
+"""
+
 TRACES_DIRECTORY = ".utux/traces"
 """The raw text of model answers that were not valid, one file per call."""
 

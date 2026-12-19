@@ -35,7 +35,6 @@ protocol, and its cost. On the dev split each run also writes its
 per-claim predictions, for error analysis.
 """
 
-import json
 import re
 import statistics
 import subprocess
@@ -59,7 +58,15 @@ from utux.errors import (
 )
 from utux.evalkit.agreement import cohens_kappa
 from utux.evalkit.baseline import BASELINE_PROMPT, BASELINE_STATUS, label_claim
-from utux.evalkit.evaluation_record import Configuration
+from utux.evalkit.evaluation_record import (
+    MIN_GROUP_ON_TEST,
+    SMALL_GROUP,
+    Configuration,
+    EvaluationLook,
+    EvaluationPrediction,
+    EvaluationRecord,
+    PredictionPairPart,
+)
 from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldSplit, NotScored, read_gold_release
 from utux.evalkit.intervals import (
     BinomialInterval,
@@ -131,7 +138,7 @@ RE_ASK_FACTOR = 2
 EVALUATION_FILE = "evaluation.json"
 LOOKS_FILE = "test-looks.jsonl"
 PREDICTIONS_FILE = "predictions.jsonl"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = EvaluationRecord.SCHEMA_VERSION
 
 NOTES = (
     "Gold claims enter the protocol at S2, with their sources from the release: the score "
@@ -364,6 +371,9 @@ class RunScore:
     cost: RunCost
     statuses: Mapping[str, ClaimStatus] = field(default_factory=dict, repr=False)
     """Each claim's status, in memory only, for the paired test; never written."""
+    hide_small_groups: bool = False
+    """On the test split: a breakdown group under `MIN_GROUP_ON_TEST` claims is written
+    as `SMALL_GROUP`, with no counts or metrics (maintainer, 2026-12-18)."""
 
     def value(self, name: str) -> float | None:
         """A headline metric's value: one of `HEADLINE`."""
@@ -374,6 +384,11 @@ class RunScore:
         assert isinstance(rate, Rate)
         return rate.value
 
+    def _group(self, metrics: ClaimMetrics) -> object:
+        if self.hide_small_groups and metrics.claims < MIN_GROUP_ON_TEST:
+            return SMALL_GROUP
+        return metrics.to_json()
+
     def to_json(self) -> dict[str, object]:
         """The run's numbers as JSON. It holds no item id, label or text."""
         return {
@@ -383,11 +398,14 @@ class RunScore:
             "s3_s5_kappa": self.s3_s5_kappa,
             "s2": None if self.s2 is None else self.s2.to_json(),
             "intervals": {
-                name: {kind: asdict(interval) for kind, interval in found.items()}
+                name: {
+                    "exact": None if (exact := found.get("exact")) is None else asdict(exact),
+                    "bootstrap": asdict(found["bootstrap"]),
+                }
                 for name, found in self.intervals.items()
             },
             "breakdowns": {
-                view: {value: metrics.to_json() for value, metrics in groups.items()}
+                view: {value: self._group(metrics) for value, metrics in groups.items()}
                 for view, groups in self.breakdowns.items()
             },
             "cost": self.cost.to_json(),
@@ -902,6 +920,7 @@ def _run(
     seed: int,
     replicates: int,
     retrieved_at: str,
+    hide_small_groups: bool,
 ) -> RunScore:
     from utux.workspace.model_calls import LoggedModelCaller
 
@@ -961,31 +980,25 @@ def _run(
             kappa = cohens_kappa(labelled, [label.value for label in SourceLabel])
     s2 = None if configuration is Configuration.SINGLE_MODEL else _s2_metrics(items, outputs, texts)
     if write_predictions:
-        rows = []
-        for cid, out in outputs.items():
-            rows.append(
-                {
-                    "claim_id": cid,
-                    "status": out.prediction.status.value,
-                    "sent_to_review": out.prediction.sent_to_review,
-                    "failure_reason": out.prediction.failure_reason,
-                    "pairs": {
-                        pid: {
-                            "s3": None if p.agreement_label is None else p.agreement_label.value,
-                            "s5": (
-                                None
-                                if (s5p := out.s5.get(pid)) is None or s5p.agreement_label is None
-                                else s5p.agreement_label.value
-                            ),
-                            "flags": sorted(flag.value for flag in p.scope_flags),
-                        }
-                        for pid, p in out.s3.items()
-                    },
-                }
+        rows = [
+            EvaluationPrediction(
+                schema_version=EvaluationPrediction.SCHEMA_VERSION,
+                claim_id=cid,
+                status=out.prediction.status,
+                sent_to_review=out.prediction.sent_to_review,
+                failure_reason=out.prediction.failure_reason,
+                pairs={
+                    pid: PredictionPairPart(
+                        s3=p.agreement_label,
+                        s5=None if (s5p := out.s5.get(pid)) is None else s5p.agreement_label,
+                        flags=tuple(sorted(p.scope_flags)),
+                    )
+                    for pid, p in out.s3.items()
+                },
             )
-        atomic_write_text(
-            directory / PREDICTIONS_FILE, "".join(json.dumps(row) + "\n" for row in rows)
-        )
+            for cid, out in outputs.items()
+        ]
+        atomic_write_text(directory / PREDICTIONS_FILE, "".join(r.to_json_line() for r in rows))
     claims_run = sum(len(item.claims) for item in items)
     return RunScore(
         configuration=configuration,
@@ -998,6 +1011,7 @@ def _run(
         breakdowns=_breakdowns(items, predictions),
         cost=_cost(log_path, claims_run),
         statuses={cid: out.prediction.status for cid, out in outputs.items()},
+        hide_small_groups=hide_small_groups,
     )
 
 
@@ -1022,6 +1036,16 @@ def evaluation_provider(config: ProjectConfig) -> ModelProvider:
     return profiles.provider_for_profile(
         config.profile, local_base_url=config.local_server.base_url
     )
+
+
+def _write_record(directory: Path, record: Mapping[str, object]) -> None:
+    """Write the record through its contract, so that a record that breaks it is never written.
+
+    Raises:
+        ContractValidationError: The record breaks its contract: a bug, never a fallback.
+    """
+    path = directory / EVALUATION_FILE
+    atomic_write_text(path, EvaluationRecord.validate_document(record, str(path)).to_json())
 
 
 def _next_id(out: Path) -> str:
@@ -1139,18 +1163,17 @@ def evaluate_release(
         looks = out / LOOKS_FILE
         previous = looks.read_text(encoding="utf-8").splitlines() if looks.exists() else []
         earlier_looks = len([line for line in previous if line.strip()])
-        look = {
-            "looked_at": started,
-            "evaluation_id": evaluation_id,
-            "content_hash": content_hash,
-            "gold_version": items[0].gold_version,
-            "configurations": [c.value for c in chosen_configurations],
-            "runs": runs,
-        }
-        # A look counts once it starts, whether or not it finishes.
-        atomic_write_text(
-            looks, "".join(f"{line}\n" for line in previous) + json.dumps(look) + "\n"
+        look = EvaluationLook(
+            schema_version=EvaluationLook.SCHEMA_VERSION,
+            looked_at=started,
+            evaluation_id=evaluation_id,
+            content_hash=content_hash,
+            gold_version=items[0].gold_version,
+            configurations=tuple(chosen_configurations),
+            runs=3,
         )
+        # A look counts once it starts, whether or not it finishes.
+        atomic_write_text(looks, "".join(f"{line}\n" for line in previous) + look.to_json_line())
         report(f"Earlier test looks: {earlier_looks}")
     summaries = {
         c: ConfigurationSummary(c, _models(c, roles), c is Configuration.SAME_MODEL)
@@ -1192,8 +1215,7 @@ def evaluate_release(
         "configurations": {},
         "mcnemar": {},
     }
-    if split is GoldSplit.TEST:
-        record["test_look"] = {"earlier_looks": earlier_looks}
+    record["test_look"] = {"earlier_looks": earlier_looks} if split is GoldSplit.TEST else None
     spent = Decimal(0)
     retrieved_at = started
     for configuration in chosen_configurations:
@@ -1215,11 +1237,12 @@ def evaluate_release(
                 seed=seed,
                 replicates=replicates,
                 retrieved_at=retrieved_at,
+                hide_small_groups=split is GoldSplit.TEST,
             )
             spent += score.cost.known_usd
             summaries[configuration].runs.append(score)
             record["configurations"] = {c.value: s.to_json() for c, s in summaries.items()}
-            atomic_write_text(directory / EVALUATION_FILE, json.dumps(record, indent=2) + "\n")
+            _write_record(directory, record)
             report(f"Done: {configuration.value}, run {number}")
     mcnemar: dict[Configuration, tuple[McNemar, ...]] = {}
     if Configuration.FULL in summaries:
@@ -1232,7 +1255,7 @@ def evaluate_release(
                 for full, other in zip(full_runs, summary.runs, strict=False)
             )
     record["mcnemar"] = {c.value: [asdict(test) for test in tests] for c, tests in mcnemar.items()}
-    atomic_write_text(directory / EVALUATION_FILE, json.dumps(record, indent=2) + "\n")
+    _write_record(directory, record)
     return EvaluationResult(
         evaluation_id, directory, split, estimate, summaries, mcnemar, earlier_looks, record
     )
