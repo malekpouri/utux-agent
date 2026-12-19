@@ -29,6 +29,12 @@ from mcp_fakes import new_project, synthetic_git_identity
 from test_support_check import MODELS, _configure
 
 from utux.errors import BudgetExhaustedError, EvaluationRefusedError, GoldSetError
+from utux.evalkit.evaluation_record import (
+    SMALL_GROUP,
+    EvaluationLook,
+    EvaluationPrediction,
+    load_evaluation_record,
+)
 from utux.evalkit.gold import GoldSplit
 from utux.evalkit.intervals import exact_binomial_interval
 from utux.evalkit.scoring import (
@@ -501,3 +507,93 @@ def test_a_test_run_writes_numbers_only_and_counts_the_looks(
     second = _evaluate(project, release, out, _provider(), **options)
     assert second.earlier_looks == 1
     assert "Earlier test looks: 1" in "\n".join(second.lines())
+
+
+# The written files and their contracts (maintainer, 2026-12-18) ---------------------------------
+
+
+def test_the_files_of_a_dev_run_meet_their_contracts(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        _provider(),
+        configurations=(Configuration.FULL, Configuration.SINGLE_MODEL),
+    )
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.evaluation_id == result.evaluation_id
+    assert record.test_look is None
+    # Dev breakdowns are unchanged: every group with its counts, however small.
+    (run,) = record.configurations[Configuration.FULL].runs
+    assert run.breakdowns["domain"]["biomedicine"] != SMALL_GROUP
+    for path in result.directory.rglob("predictions.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            assert EvaluationPrediction.from_json(line).schema_version == 1
+
+
+def _test_look(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, specs: tuple[Spec, ...]
+) -> EvaluationResult:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    return _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        _provider(specs),
+        split=GoldSplit.TEST,
+        runs=3,
+        test_look=True,
+        repository=repository,
+    )
+
+
+def test_the_files_of_a_test_look_meet_their_contracts(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.test_look is not None
+    assert record.test_look.earlier_looks == 0
+    looks = (tmp_path / "out" / "test-looks.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [EvaluationLook.from_json(line).evaluation_id for line in looks] == [
+        result.evaluation_id
+    ]
+
+
+def test_breakdown_groups_under_ten_claims_on_test_hide_their_numbers(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Two test claims: every group is under ten, so no group shows a count or a metric."""
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    text = (result.directory / "evaluation.json").read_text(encoding="utf-8")
+    record = json.loads(text)
+    for summary in record["configurations"].values():
+        for run in summary["runs"]:
+            assert run["breakdowns"] == {
+                "domain": {"ml": SMALL_GROUP},
+                "origin": {"public": SMALL_GROUP},
+                "evidence_text": {"abstract": SMALL_GROUP},
+                "hard_case": {"none": SMALL_GROUP},
+                "error_class": {"none": SMALL_GROUP},
+            }
+
+
+def test_a_test_group_of_ten_or_more_claims_keeps_its_metrics(
+    project: Path, tmp_path: Path
+) -> None:
+    """Eleven synthetic ML test claims and one biomedicine claim: only ML shows numbers."""
+    ml = [Spec(n, "test", "verified", "entails") for n in range(10, 21)]
+    specs = (*ml, Spec(21, "test", "verified", "entails", domain="biomedicine"))
+    release = _write_release(tmp_path / "release", specs)
+    result = _test_look(project, release, tmp_path, specs)
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    for run in record.configurations[Configuration.FULL].runs:
+        domain = run.breakdowns["domain"]
+        assert domain["biomedicine"] == SMALL_GROUP
+        ml = domain["ml"]
+        assert ml != SMALL_GROUP
+        assert not isinstance(ml, str)
+        assert ml.claims == 11
+        assert run.breakdowns["origin"]["public"] != SMALL_GROUP
