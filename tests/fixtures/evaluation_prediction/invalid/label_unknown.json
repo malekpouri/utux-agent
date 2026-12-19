@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "claim_id": "G9103-c1",
+  "status": "insufficient_evidence",
+  "sent_to_review": true,
+  "failure_reason": null,
+  "pairs": {
+    "G9103-c1-s1": {
+      "s3": "agrees",
+      "s5": "contradicts",
+      "flags": []
+    }
+  }
+}

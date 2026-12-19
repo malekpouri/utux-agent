@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "looked_at": "2026-12-16T09:00:00Z",
+  "evaluation_id": "ev-0003",
+  "content_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "gold_version": "0.1",
+  "configurations": [
+    "two_models"
+  ],
+  "runs": 3
+}

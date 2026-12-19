@@ -451,3 +451,11 @@ class ClaimReviewError(UtuxError):
 
 class VerifyInputError(UtuxError):
     """`utux verify` was given a document or bibliography it cannot read."""
+
+
+class BaselineAnswerError(UtuxError):
+    """The single-model baseline's answer failed its checks twice (M2-17)."""
+
+
+class EvaluationRefusedError(UtuxError):
+    """`utux eval verify` refused to start, for example a test look before the protocol lock."""

@@ -12,7 +12,12 @@ import pytest
 
 from utux.errors import GoldSetError
 from utux.evalkit.gold import read_gold_release
-from utux.evalkit.intervals import claim_clusters, cluster_bootstrap, exact_binomial_interval
+from utux.evalkit.intervals import (
+    claim_clusters,
+    cluster_bootstrap,
+    exact_binomial_interval,
+    exact_mcnemar,
+)
 
 RELEASE = (
     Path(__file__).resolve().parents[1] / "fixtures" / "gold_release" / "synthetic_release.jsonl"
@@ -134,3 +139,35 @@ def test_claims_are_clustered_by_linked_source_groups() -> None:
     assert clusters["G9000-c1"] == clusters["G9001-c1"]
     assert clusters["G9007-c1"] != clusters["G9008-c1"]
     assert len(set(clusters.values())) == 6
+
+
+# Exact McNemar test (RFC-002 section 8, step 6; M2-17) ---------------------------------------
+# b counts the claims the first configuration got right and the second wrong; c the reverse.
+# The two-sided p-value is min(1, 2 P(X <= min(b, c))), X ~ Binomial(b + c, 1/2).
+
+
+@pytest.mark.parametrize(
+    ("b", "c", "expected"),
+    [
+        # No discordant claim: no evidence of a difference.
+        (0, 0, 1.0),
+        # 2 x (1/2)^1 = 1, capped at 1.
+        (0, 1, 1.0),
+        # 2 x (1/2)^5 = 0.0625.
+        (0, 5, 0.0625),
+        (5, 0, 0.0625),
+        # 2 x (1 + 10) / 1024 = 22 / 1024.
+        (1, 9, 0.021484375),
+        # 2 x (1 + 6 + 15 + 20) / 64 = 84 / 64, capped at 1.
+        (3, 3, 1.0),
+        # 2 x (1 + 12 + 66) / 4096 = 158 / 4096.
+        (2, 10, 0.03857421875),
+    ],
+)
+def test_exact_mcnemar(b: int, c: int, expected: float) -> None:
+    assert exact_mcnemar(b, c) == pytest.approx(expected, abs=1e-12)
+
+
+def test_exact_mcnemar_refuses_negative_counts() -> None:
+    with pytest.raises(GoldSetError):
+        exact_mcnemar(-1, 2)

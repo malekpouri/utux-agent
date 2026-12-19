@@ -1,0 +1,599 @@
+"""M2-17: scoring the protocol on a gold release (RFC-002 sections 7 and 8).
+
+Synthetic releases only (`eval_fakes`); no real gold item is read. The four
+dev items and what the fake models answer, by configuration:
+
+| Item | Reference | S3 | S5 | Baseline | full | single_model | s1_s3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| G9100 | verified | entails | entails | entails | verified | verified | verified |
+| G9101 | contradicted | entails | entails | entails | verified | verified | verified |
+| G9102 | insufficient_evidence | neutral | neutral | neutral | insuff. | insuff. | insuff. |
+| G9103 | verified | entails | contradicts | entails | insufficient, review | verified | verified |
+
+The full protocol, by hand: false-verified rate 1/2 (G9101 of G9100 and
+G9101), critical miss rate 1/1, verified coverage 1/2, review load 1/4.
+The single-model baseline: false-verified rate 1/3, critical miss rate 1/1,
+verified coverage 2/2, review load 0/4.
+"""
+
+import json
+import subprocess
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from eval_fakes import COST_PER_CALL, DEV_SPECS, TEST_SPECS, FakeProvider, Spec, steps_by_item
+from eval_fakes import write_release as _write_release
+from mcp_fakes import new_project, synthetic_git_identity
+from test_support_check import MODELS, _configure
+
+from utux.errors import BudgetExhaustedError, EvaluationRefusedError, GoldSetError
+from utux.evalkit.evaluation_record import (
+    SMALL_GROUP,
+    EvaluationLook,
+    EvaluationPrediction,
+    load_evaluation_record,
+)
+from utux.evalkit.gold import GoldSplit
+from utux.evalkit.intervals import exact_binomial_interval
+from utux.evalkit.scoring import (
+    LOCK_TAG,
+    Configuration,
+    EvaluationResult,
+    evaluate_release,
+    protocol_lock_problem,
+)
+from utux.workspace.hashing import hash_file
+
+NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC)
+ALL = tuple(Configuration)
+H3_PROTOCOL = """# Evaluation protocol (synthetic)
+
+### 4.1 Hypothesis H3
+
+| Metric | Unit and denominator | Locked target |
+| --- | --- | --- |
+| False-verified rate | claims marked verified | at most 5% |
+| Critical miss rate | claims whose reference is contradicted | at most 2% |
+| Verified coverage | claims whose reference is verified | at least 60% |
+| Macro-F1 of status | all non-ambiguous claims | at least 0.70 |
+| Review load | all claims | at most 25% |
+
+### 4.2 Annotation
+"""
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    project = new_project(tmp_path / "system")
+    _configure(project)
+    return project
+
+
+@pytest.fixture
+def release(tmp_path: Path) -> tuple[Path, Path]:
+    return _write_release(tmp_path / "release")
+
+
+def _repository(directory: Path, protocol: str | None, *, tag: bool = True) -> Path:
+    """A synthetic git repository with the protocol file, tagged when asked."""
+    directory.mkdir(parents=True)
+    with synthetic_git_identity(directory.parent):
+        subprocess.run(["git", "init", "-q", str(directory)], check=True)
+        target = directory / "docs" / "eval" / "protocol.md"
+        target.parent.mkdir(parents=True)
+        target.write_text(protocol or "# Evaluation protocol (synthetic)\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(directory), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(directory), "commit", "-q", "-m", "Synthetic"], check=True)
+        if tag:
+            subprocess.run(["git", "-C", str(directory), "tag", LOCK_TAG], check=True)
+    return directory
+
+
+def _evaluate(
+    project: Path,
+    release: tuple[Path, Path],
+    out: Path,
+    provider: FakeProvider,
+    **options: object,
+) -> EvaluationResult:
+    settings: dict[str, object] = {
+        "split": GoldSplit.DEV,
+        "budget_usd": Decimal(1),
+        "configurations": (Configuration.FULL,),
+        "runs": 1,
+        "allow_unknown_cost": True,
+        "test_look": False,
+        "repository": None,
+        "seed": 7,
+        "replicates": 50,
+        "clock": lambda: NOW,
+        **options,
+    }
+    return evaluate_release(
+        release[0],
+        sources=release[1],
+        project=project,
+        provider=provider,
+        out=out,
+        **settings,  # type: ignore[arg-type]
+    )
+
+
+def _provider(specs: tuple[Spec, ...] = DEV_SPECS + TEST_SPECS) -> FakeProvider:
+    return FakeProvider(list(specs))
+
+
+# The full protocol, by hand ---------------------------------------------------------------------
+
+
+def test_the_full_protocol_on_dev(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    provider = _provider()
+    result = _evaluate(project, release, tmp_path / "out", provider)
+    (run,) = result.summaries[Configuration.FULL].runs
+    claims = run.evaluation.claims
+    assert claims.claims == 4
+    assert (claims.false_verified_rate.numerator, claims.false_verified_rate.denominator) == (1, 2)
+    assert (claims.critical_miss_rate.numerator, claims.critical_miss_rate.denominator) == (1, 1)
+    assert (claims.verified_coverage.numerator, claims.verified_coverage.denominator) == (1, 2)
+    assert (claims.review_load.numerator, claims.review_load.denominator) == (1, 4)
+    assert claims.failure_rate.numerator == 0
+    # Only the dev items were sent, each through S2 to S5 once; no S1. S4 reads only
+    # the pairs S3 labelled entails or partial, so G9102 (neutral) skips it.
+    expected = {s.item_id: ["s2", "s3", "s4", "s5"] for s in DEV_SPECS}
+    expected["G9102"] = ["s2", "s3", "s5"]
+    assert steps_by_item(provider) == expected
+
+
+def test_pair_labels_of_s3_and_s5_and_their_kappa(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    (run,) = result.summaries[Configuration.FULL].runs
+    # References e, c, n, e. S3 e, e, n, e: entails 2 TP, 1 FP.
+    s3 = run.evaluation.pairs.agreement_label.per_label["entails"]
+    assert (s3.tp, s3.fp, s3.fn) == (2, 1, 0)
+    # S5 e, e, n, c: entails 1 TP, 1 FP, 1 FN.
+    assert run.s5_pairs is not None
+    s5 = run.s5_pairs.agreement_label.per_label["entails"]
+    assert (s5.tp, s5.fp, s5.fn) == (1, 1, 1)
+    # S3 against S5: observed 3/4; expected 3/4 x 2/4 + 1/4 x 1/4 = 7/16; kappa 5/9.
+    assert run.s3_s5_kappa == pytest.approx(5 / 9)
+    # S4 is not scored on public items (RFC-002 section 7).
+    assert run.evaluation.pairs.scope_pairs == 0
+
+
+def test_s2_retrieval_and_selection(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    (run,) = result.summaries[Configuration.FULL].runs
+    s2 = run.s2
+    assert s2 is not None
+    # Three reference spans (G9102 has none); an abstract keeps every passage.
+    assert (s2.retrieval_recall.numerator, s2.retrieval_recall.denominator) == (3, 3)
+    # Four selected passages; G9102's overlaps no reference span.
+    assert (s2.selection_precision.numerator, s2.selection_precision.denominator) == (3, 4)
+    assert (s2.selection_recall.numerator, s2.selection_recall.denominator) == (3, 3)
+    assert (s2.quotes_passed.numerator, s2.quotes_passed.denominator) == (4, 4)
+
+
+def test_intervals(project: Path, release: tuple[Path, Path], tmp_path: Path) -> None:
+    first = _evaluate(project, release, tmp_path / "a", _provider())
+    second = _evaluate(project, release, tmp_path / "b", _provider())
+    (run,) = first.summaries[Configuration.FULL].runs
+    assert run.intervals["false_verified_rate"]["exact"] == exact_binomial_interval(1, 2)
+    assert run.intervals["critical_miss_rate"]["exact"] == exact_binomial_interval(1, 1)
+    for name in (
+        "false_verified_rate",
+        "critical_miss_rate",
+        "verified_coverage",
+        "review_load",
+        "status_macro_f1",
+    ):
+        assert "bootstrap" in run.intervals[name]
+    # The same seed gives the same bootstrap.
+    (again,) = second.summaries[Configuration.FULL].runs
+    assert again.intervals == run.intervals
+
+
+def test_breakdowns(project: Path, release: tuple[Path, Path], tmp_path: Path) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    (run,) = result.summaries[Configuration.FULL].runs
+    claims = {
+        view: {value: metrics.claims for value, metrics in groups.items()}
+        for view, groups in run.breakdowns.items()
+    }
+    assert claims == {
+        "domain": {"biomedicine": 1, "ml": 3},
+        "origin": {"public": 4},
+        "evidence_text": {"abstract": 4},
+        "hard_case": {"none": 4},
+        "error_class": {"none": 4},
+    }
+
+
+def test_a_step_failure_leaves_the_claim_unverified(project: Path, tmp_path: Path) -> None:
+    specs = (Spec(0, "dev", "verified", "entails", s3_invalid=True), *DEV_SPECS[1:])
+    release = _write_release(tmp_path / "release", specs)
+    result = _evaluate(project, release, tmp_path / "out", _provider(specs))
+    (run,) = result.summaries[Configuration.FULL].runs
+    assert run.evaluation.claims.failure_rate.numerator == 1
+    assert run.evaluation.claims.failure_reasons == {"SemanticAgreementError": 1}
+
+
+# Baselines, McNemar and cost --------------------------------------------------------------------
+
+
+def test_the_baselines(project: Path, release: tuple[Path, Path], tmp_path: Path) -> None:
+    provider = _provider()
+    result = _evaluate(project, release, tmp_path / "out", provider, configurations=ALL)
+    single = result.summaries[Configuration.SINGLE_MODEL].runs[0].evaluation.claims
+    assert (single.false_verified_rate.numerator, single.false_verified_rate.denominator) == (1, 3)
+    assert (single.verified_coverage.numerator, single.verified_coverage.denominator) == (2, 2)
+    assert single.review_load.numerator == 0
+    s1_s3 = result.summaries[Configuration.S1_S3].runs[0]
+    assert s1_s3.evaluation.claims.verified_coverage.numerator == 2
+    assert s1_s3.s5_pairs is None
+    assert result.summaries[Configuration.SINGLE_MODEL].runs[0].s2 is None
+    # Steps per item, in the order of the configurations: full, single_model, s1_s3, same_model.
+    assert steps_by_item(provider)["G9100"] == [
+        *("s2", "s3", "s4", "s5"),
+        "baseline",
+        *("s2", "s3"),
+        *("s2", "s3", "s4", "s5"),
+    ]
+
+
+def test_mcnemar_against_the_full_protocol(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider(), configurations=ALL)
+    # Correct statuses: full G9100, G9102; single_model G9100, G9102, G9103.
+    # b (full right, baseline wrong) 0, c (the reverse) 1: p = 1.
+    (test,) = result.mcnemar[Configuration.SINGLE_MODEL]
+    assert (test.b, test.c, test.p_value) == (0, 1, 1.0)
+    (same,) = result.mcnemar[Configuration.SAME_MODEL]
+    assert (same.b, same.c, same.p_value) == (0, 0, 1.0)
+    assert Configuration.FULL not in result.mcnemar
+
+
+def test_cost_per_configuration_and_per_claim(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider(), configurations=ALL)
+    per_call = Decimal(repr(COST_PER_CALL))
+    # S2 to S5 on four claims, less S4 for G9102, whose pair S3 labels neutral: 15.
+    expected = {
+        Configuration.FULL: 15,
+        Configuration.SINGLE_MODEL: 4,
+        Configuration.S1_S3: 8,
+        Configuration.SAME_MODEL: 15,
+    }
+    for configuration, calls in expected.items():
+        cost = result.summaries[configuration].runs[0].cost
+        assert cost.calls == calls
+        assert cost.known_usd == calls * per_call
+        assert cost.per_claim_usd == calls * per_call / 4
+        assert cost.unknown_cost_calls == 0
+
+
+def test_the_same_model_run_is_recorded(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider(), configurations=ALL)
+    record = json.loads((result.directory / "evaluation.json").read_text(encoding="utf-8"))
+    same = record["configurations"]["same_model"]
+    assert same["models"]["s5"] == same["models"]["s3"] == MODELS["standard"]
+    assert same["same_model_baseline"] is True
+    assert record["configurations"]["full"]["same_model_baseline"] is False
+    assert record["configurations"]["single_model"]["models"] == {"baseline": MODELS["standard"]}
+
+
+# The record --------------------------------------------------------------------------------------
+
+
+def test_the_run_record(project: Path, release: tuple[Path, Path], tmp_path: Path) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    record = json.loads((result.directory / "evaluation.json").read_text(encoding="utf-8"))
+    assert record["protocol"] == "support_check@1"
+    assert record["release"] == {
+        "file": "synthetic-release.jsonl",
+        "content_hash": hash_file(release[0]),
+        "gold_version": "0.1",
+    }
+    assert record["split"] == "dev"
+    assert record["seed"] == 7
+    assert record["prompt_versions"]["s3"] == "semantic-agreement@1"
+    assert record["prompt_versions"]["baseline"] == "baseline-single@1"
+    assert record["configurations"]["full"]["models"] == {
+        "s2": MODELS["light"],
+        "s3": MODELS["standard"],
+        "s4": MODELS["standard"],
+        "s5": MODELS["strong"],
+    }
+    notes = " ".join(record["notes"])
+    assert "S1" in notes
+    assert "gold v1" in notes
+    assert record["reweighted_false_verified_rate"] == {
+        "computable": False,
+        "reason": "the release has no system_generated items",
+    }
+    assert len(record["configurations"]["full"]["runs"]) == 1
+    run_dir = result.directory / "runs" / "full-r1"
+    assert (run_dir / "events.jsonl").is_file()
+
+
+def test_three_runs_give_a_mean_and_a_range(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider(), runs=3)
+    summary = result.summaries[Configuration.FULL]
+    assert len(summary.runs) == 3
+    assert summary.mean("false_verified_rate") == pytest.approx(0.5)
+    assert summary.range("false_verified_rate") == (0.5, 0.5)
+    assert summary.mean("review_load") == pytest.approx(0.25)
+
+
+def test_dev_writes_per_claim_predictions(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    lines = (result.directory / "runs" / "full-r1" / "predictions.jsonl").read_text("utf-8")
+    rows = [json.loads(line) for line in lines.splitlines()]
+    assert [row["claim_id"] for row in rows] == [f"{s.item_id}-c1" for s in DEV_SPECS]
+    assert rows[3]["status"] == "insufficient_evidence"
+    assert rows[3]["sent_to_review"] is True
+    assert rows[3]["pairs"]["G9103-c1-s1"] == {"s3": "entails", "s5": "contradicts", "flags": []}
+
+
+# The estimate and the budget --------------------------------------------------------------------
+
+
+def test_an_unknown_price_is_refused_without_allow_unknown_cost(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    provider = _provider()
+    with pytest.raises(EvaluationRefusedError, match="openai/gpt-4o-mini"):
+        _evaluate(project, release, tmp_path / "out", provider, allow_unknown_cost=False)
+    assert provider.requests == []
+
+
+def test_the_estimate_comes_from_past_runs_and_is_refused_over_the_budget(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    out = tmp_path / "out"
+    first = _evaluate(project, release, out, _provider())
+    # No past run: every price is unknown. The estimate counts S4 for every claim.
+    assert first.estimate.calls == 16
+    assert first.estimate.usd is None
+    provider = _provider()
+    # Per claim: full 4, single_model 1, s1_s3 2, same_model 4; 4 claims: 44 calls,
+    # at the past mean of 0.001 USD per call of each model: 0.044 USD.
+    with pytest.raises(EvaluationRefusedError, match=r"0\.044"):
+        _evaluate(
+            project,
+            release,
+            out,
+            provider,
+            configurations=ALL,
+            budget_usd=Decimal("0.04"),
+            allow_unknown_cost=False,
+        )
+    assert provider.requests == []
+    result = _evaluate(project, release, out, _provider(), configurations=ALL)
+    assert result.estimate.calls == 44
+    assert result.estimate.usd == Decimal("0.044")
+    # The upper bound assumes one re-ask per step; the check uses the estimate.
+    assert result.estimate.upper_calls == 88
+    assert result.estimate.upper_usd == Decimal("0.088")
+
+
+def test_an_exhausted_budget_stops_the_evaluation(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    with pytest.raises(BudgetExhaustedError):
+        _evaluate(project, release, tmp_path / "out", _provider(), budget_usd=Decimal("0.002"))
+
+
+@pytest.mark.parametrize("runs", [0, 4])
+def test_runs_outside_one_to_three_are_refused(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, runs: int
+) -> None:
+    with pytest.raises(EvaluationRefusedError, match="runs"):
+        _evaluate(project, release, tmp_path / "out", _provider(), runs=runs)
+
+
+def test_out_inside_a_git_work_tree_is_refused(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repository = _repository(tmp_path / "repo", None, tag=False)
+    with pytest.raises(GoldSetError, match="git work tree"):
+        _evaluate(project, release, repository / "out", _provider())
+
+
+# The test split ---------------------------------------------------------------------------------
+
+
+def test_the_lock_check(tmp_path: Path) -> None:
+    assert protocol_lock_problem(_repository(tmp_path / "locked", H3_PROTOCOL)) is None
+    untagged = protocol_lock_problem(_repository(tmp_path / "untagged", H3_PROTOCOL, tag=False))
+    assert untagged is not None
+    assert LOCK_TAG in untagged
+    no_thresholds = protocol_lock_problem(_repository(tmp_path / "empty", None))
+    assert no_thresholds is not None
+    assert "H3" in no_thresholds
+    for missing in ("Critical miss rate", "Review load"):
+        text = "\n".join(line for line in H3_PROTOCOL.splitlines() if missing not in line)
+        problem = protocol_lock_problem(_repository(tmp_path / missing.replace(" ", "-"), text))
+        assert problem is not None
+        assert missing in problem
+    assert protocol_lock_problem(tmp_path / "not-a-repository") is not None
+
+
+def test_a_test_run_needs_test_look(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    provider = _provider()
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    with pytest.raises(EvaluationRefusedError, match="--test-look"):
+        _evaluate(
+            project, release, tmp_path / "out", provider,
+            split=GoldSplit.TEST, runs=3, repository=repository,
+        )  # fmt: skip
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize(("protocol", "tag"), [(H3_PROTOCOL, False), (None, True)])
+def test_no_test_look_before_the_protocol_lock(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, protocol: str | None, tag: bool
+) -> None:
+    provider = _provider()
+    repository = _repository(tmp_path / "repo", protocol, tag=tag)
+    with pytest.raises(EvaluationRefusedError, match=LOCK_TAG):
+        _evaluate(
+            project, release, tmp_path / "out", provider,
+            split=GoldSplit.TEST, runs=3, test_look=True, repository=repository,
+        )  # fmt: skip
+    assert provider.requests == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_test_run_takes_three_runs(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    with pytest.raises(EvaluationRefusedError, match="three runs"):
+        _evaluate(
+            project, release, tmp_path / "out", _provider(),
+            split=GoldSplit.TEST, runs=1, test_look=True, repository=repository,
+        )  # fmt: skip
+
+
+def test_a_test_run_writes_numbers_only_and_counts_the_looks(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    out = tmp_path / "out"
+    options: dict[str, object] = {
+        "split": GoldSplit.TEST,
+        "runs": 3,
+        "test_look": True,
+        "repository": repository,
+    }
+    provider = _provider()
+    first = _evaluate(project, release, out, provider, **options)
+    assert first.earlier_looks == 0
+    assert {item for _, item in provider.requests} == {s.item_id for s in TEST_SPECS}
+    written = "\n".join(
+        path.read_text(encoding="utf-8") for path in first.directory.rglob("*") if path.is_file()
+    )
+    for spec in TEST_SPECS:
+        assert spec.item_id not in written
+        assert spec.claim not in written
+        assert spec.source_id not in written
+        assert spec.key_sentence not in written
+    assert not list(first.directory.rglob("predictions.jsonl"))
+    printed = "\n".join(first.lines())
+    for spec in TEST_SPECS:
+        assert spec.item_id not in printed
+        assert spec.claim not in printed
+    looks = (out / "test-looks.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(looks) == 1
+    assert json.loads(looks[0])["content_hash"] == hash_file(release[0])
+    second = _evaluate(project, release, out, _provider(), **options)
+    assert second.earlier_looks == 1
+    assert "Earlier test looks: 1" in "\n".join(second.lines())
+
+
+# The written files and their contracts (maintainer, 2026-12-18) ---------------------------------
+
+
+def test_the_files_of_a_dev_run_meet_their_contracts(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        _provider(),
+        configurations=(Configuration.FULL, Configuration.SINGLE_MODEL),
+    )
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.evaluation_id == result.evaluation_id
+    assert record.test_look is None
+    # Dev breakdowns are unchanged: every group with its counts, however small.
+    (run,) = record.configurations[Configuration.FULL].runs
+    assert run.breakdowns["domain"]["biomedicine"] != SMALL_GROUP
+    for path in result.directory.rglob("predictions.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            assert EvaluationPrediction.from_json(line).schema_version == 1
+
+
+def _test_look(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, specs: tuple[Spec, ...]
+) -> EvaluationResult:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    return _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        _provider(specs),
+        split=GoldSplit.TEST,
+        runs=3,
+        test_look=True,
+        repository=repository,
+    )
+
+
+def test_the_files_of_a_test_look_meet_their_contracts(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.test_look is not None
+    assert record.test_look.earlier_looks == 0
+    looks = (tmp_path / "out" / "test-looks.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [EvaluationLook.from_json(line).evaluation_id for line in looks] == [
+        result.evaluation_id
+    ]
+
+
+def test_breakdown_groups_under_ten_claims_on_test_hide_their_numbers(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Two test claims: every group is under ten, so no group shows a count or a metric."""
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    text = (result.directory / "evaluation.json").read_text(encoding="utf-8")
+    record = json.loads(text)
+    for summary in record["configurations"].values():
+        for run in summary["runs"]:
+            assert run["breakdowns"] == {
+                "domain": {"ml": SMALL_GROUP},
+                "origin": {"public": SMALL_GROUP},
+                "evidence_text": {"abstract": SMALL_GROUP},
+                "hard_case": {"none": SMALL_GROUP},
+                "error_class": {"none": SMALL_GROUP},
+            }
+
+
+def test_a_test_group_of_ten_or_more_claims_keeps_its_metrics(
+    project: Path, tmp_path: Path
+) -> None:
+    """Eleven synthetic ML test claims and one biomedicine claim: only ML shows numbers."""
+    ml = [Spec(n, "test", "verified", "entails") for n in range(10, 21)]
+    specs = (*ml, Spec(21, "test", "verified", "entails", domain="biomedicine"))
+    release = _write_release(tmp_path / "release", specs)
+    result = _test_look(project, release, tmp_path, specs)
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    for run in record.configurations[Configuration.FULL].runs:
+        domain = run.breakdowns["domain"]
+        assert domain["biomedicine"] == SMALL_GROUP
+        ml = domain["ml"]
+        assert ml != SMALL_GROUP
+        assert not isinstance(ml, str)
+        assert ml.claims == 11
+        assert run.breakdowns["origin"]["public"] != SMALL_GROUP

@@ -11,12 +11,12 @@ scored separately. Results hold counts and rates only: no item, claim or pair
 id and no label of an item. `metrics_only` is the mode for test runs.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 
 from utux.errors import GoldSetError
-from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldStatus
+from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldStatus, NotScored
 from utux.schemas.claim_ledger import ClaimStatus, ScopeFlag, SourceLabel
 
 
@@ -253,17 +253,23 @@ class ClaimMetrics:
 
 @dataclass(frozen=True)
 class PairMetrics:
-    """Metrics on claim-source pairs: agreement label and scope flags."""
+    """Metrics on claim-source pairs: agreement label and scope flags.
+
+    `scope_pairs` counts the pairs scored on S4: those of items whose
+    `provenance.not_scored` does not name S4 (RFC-002 section 7).
+    """
 
     pairs: int
     agreement_label: LabelScores
     scope_flags: LabelScores
+    scope_pairs: int = 0
 
     def to_json(self) -> dict[str, object]:
         """Return the metrics as a JSON object."""
         return {
             "pairs": self.pairs,
             "agreement_label": self.agreement_label.to_json(),
+            "scope_pairs": self.scope_pairs,
             "scope_flags": self.scope_flags.to_json(),
         }
 
@@ -287,7 +293,12 @@ class Evaluation:
         }
 
 
-def _claim_metrics(claims: Sequence[GoldClaim], predictions: Predictions) -> ClaimMetrics:
+def claim_metrics(claims: Sequence[GoldClaim], predictions: Predictions) -> ClaimMetrics:
+    """Score claims: status scores, the headline metrics, failures and review.
+
+    Raises:
+        GoldSetError: A claim has no prediction.
+    """
     found = [_prediction(predictions.claims, claim.claim_id) for claim in claims]
     reference = [claim.status for claim in claims]
     verified, contradicted = GoldStatus.VERIFIED, GoldStatus.CONTRADICTED
@@ -334,8 +345,27 @@ def _claim_metrics(claims: Sequence[GoldClaim], predictions: Predictions) -> Cla
     )
 
 
-def _pair_metrics(pairs: Sequence[GoldPair], predictions: Predictions) -> PairMetrics:
+def pair_metrics(
+    pairs: Sequence[GoldPair],
+    predictions: Predictions,
+    not_scored_on_s4: Collection[str] = frozenset(),
+) -> PairMetrics:
+    """Score pairs: agreement labels on every pair, flags on those scored on S4.
+
+    Args:
+        pairs: The pairs to score.
+        predictions: The system's output.
+        not_scored_on_s4: The ids of pairs whose item is not scored on S4.
+
+    Raises:
+        GoldSetError: A pair has no prediction.
+    """
     found = [_prediction(predictions.pairs, pair.pair_id) for pair in pairs]
+    scoped = [
+        (pair, p)
+        for pair, p in zip(pairs, found, strict=True)
+        if pair.pair_id not in not_scored_on_s4
+    ]
     return PairMetrics(
         pairs=len(pairs),
         agreement_label=label_scores(
@@ -344,8 +374,9 @@ def _pair_metrics(pairs: Sequence[GoldPair], predictions: Predictions) -> PairMe
             [label.value for label in SourceLabel],
         ),
         scope_flags=_flag_scores(
-            [frozenset(pair.scope_flags) for pair in pairs], [p.scope_flags for p in found]
+            [frozenset(pair.scope_flags) for pair, _ in scoped], [p.scope_flags for _, p in scoped]
         ),
+        scope_pairs=len(scoped),
     )
 
 
@@ -367,13 +398,29 @@ def evaluate(items: Sequence[GoldItem], predictions: Predictions) -> Evaluation:
     claims = [claim for item in items for claim in item.claims]
     primary = [claim for claim in claims if not claim.ambiguous]
     ambiguous = [claim for claim in claims if claim.ambiguous]
+    # RFC-002 section 7: an item's provenance.not_scored names the steps whose
+    # metrics leave it out; S4 for every public item.
+    skipped = not_scored_pairs(items, NotScored.S4)
     return Evaluation(
-        claims=_claim_metrics(primary, predictions),
-        pairs=_pair_metrics([pair for claim in primary for pair in claim.pairs], predictions),
-        ambiguous_claims=_claim_metrics(ambiguous, predictions),
-        ambiguous_pairs=_pair_metrics(
-            [pair for claim in ambiguous for pair in claim.pairs], predictions
+        claims=claim_metrics(primary, predictions),
+        pairs=pair_metrics(
+            [pair for claim in primary for pair in claim.pairs], predictions, skipped
         ),
+        ambiguous_claims=claim_metrics(ambiguous, predictions),
+        ambiguous_pairs=pair_metrics(
+            [pair for claim in ambiguous for pair in claim.pairs], predictions, skipped
+        ),
+    )
+
+
+def not_scored_pairs(items: Sequence[GoldItem], step: NotScored) -> frozenset[str]:
+    """The ids of the pairs whose item's `provenance.not_scored` names `step`."""
+    return frozenset(
+        pair.pair_id
+        for item in items
+        if item.provenance is not None and step in item.provenance.not_scored
+        for claim in item.claims
+        for pair in claim.pairs
     )
 
 

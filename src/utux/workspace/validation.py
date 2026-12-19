@@ -8,7 +8,10 @@ existing lines and source records; every result's run has a manifest; file
 names match the ids they hold; sidecar ids are unique, their inputs have
 sidecars, and the current version of each path matches the file's content
 hash; an approval request not about an artifact names an event of the log;
-and an approval response matches its request.
+and an approval response matches its request. In `evaluations/`, each
+evaluation record, line of predictions and test look meets its contract, a
+record is in the directory of its id, and a test evaluation has no
+per-claim predictions.
 It reports every problem it finds, not only the first, and changes nothing.
 """
 
@@ -19,6 +22,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from utux.errors import DOCUMENT_FIELD, ContractValidationError, HashingError, InvalidProjectError
+from utux.evalkit.evaluation_record import (
+    EvaluationLook,
+    EvaluationPrediction,
+    EvaluationRecord,
+)
+from utux.evalkit.gold import GoldSplit
 from utux.events.log import FRAGMENT_SUFFIX, fragment_files
 from utux.schemas.approval import (
     ApprovalKind,
@@ -47,6 +56,7 @@ from utux.workspace.layout import (
     ADR_0009_IGNORE_LINES,
     CLAIM_LEDGER_FILE,
     CONFIG_FILE,
+    EVALUATIONS_DIRECTORY,
     EVENT_LOG_FILE,
     GITIGNORE_FILE,
     GITKEEP_FILE,
@@ -851,6 +861,44 @@ class _Validator:
                     "run utux log repair",
                 )
 
+    def evaluations(self) -> None:
+        """The files of `utux eval verify` in `evaluations/`, where an evaluation may live."""
+        looks = f"{EVALUATIONS_DIRECTORY}/test-looks.jsonl"
+        if (self.project / looks).is_file():
+            self.lines(EvaluationLook, looks)
+        for directory in self.entries(EVALUATIONS_DIRECTORY):
+            if not directory.is_dir() or not directory.name.startswith("ev-"):
+                continue
+            record: EvaluationRecord | None = None
+            path = directory / "evaluation.json"
+            # An evaluation whose first run has not ended has no record yet.
+            if path.is_file():
+                file = self.relative(path)
+                record = self.document(EvaluationRecord, file)
+                if record is not None and record.evaluation_id != directory.name:
+                    self.add(
+                        file,
+                        None,
+                        "evaluation_id",
+                        "name_mismatch",
+                        f"the record is in {EVALUATIONS_DIRECTORY}/{directory.name}/ "
+                        f"but describes evaluation {record.evaluation_id}",
+                    )
+            # The runs' own events.jsonl are model-call logs, not the project log.
+            for predictions in sorted(directory.glob("runs/*/predictions.jsonl")):
+                file = self.relative(predictions)
+                if record is not None and record.split is GoldSplit.TEST:
+                    self.add(
+                        file,
+                        None,
+                        DOCUMENT_FIELD,
+                        "predictions_on_test",
+                        "a test evaluation writes numbers only; per-claim predictions "
+                        "must not be kept beside it",
+                    )
+                    continue
+                self.lines(EvaluationPrediction, file)
+
     def entries(self, directory: str) -> Iterator[Path]:
         """Yield the entries of a project directory in name order, without `.gitkeep`."""
         path = self.project / directory
@@ -890,6 +938,7 @@ def validate_project(directory: Path) -> ValidationReport:
     validator.sidecars()
     validator.runs()
     validator.approvals()
+    validator.evaluations()
     validator.gitignore()
     return _report(validator)
 

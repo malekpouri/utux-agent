@@ -1,0 +1,205 @@
+"""M2-17: the contracts of the files `utux eval verify` writes.
+
+The evaluation record (`evaluation.json`), a line of `test-looks.jsonl` and a
+line of a run's `predictions.jsonl` (maintainer, 2026-12-18). The fixtures
+are synthetic (`tests/fixtures/<contract>/README.md`).
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from contract_checks import (
+    FIXTURES_ROOT,
+    Row,
+    check_invalid,
+    check_round_trip,
+    check_table,
+    problems,
+    read_valid,
+    valid_paths,
+)
+
+from utux.evalkit.evaluation_record import (
+    MIN_GROUP_ON_TEST,
+    SMALL_GROUP,
+    Configuration,
+    EvaluationLook,
+    EvaluationPrediction,
+    EvaluationRecord,
+    load_evaluation_look,
+    load_evaluation_prediction,
+    load_evaluation_record,
+)
+from utux.evalkit.gold import GoldSplit
+from utux.schemas.claim_ledger import ClaimStatus, SourceLabel
+
+RECORD_INVALID: list[Row] = [
+    ("missing_release.json", "release", "missing"),
+    ("unknown_key.json", "comment", "unknown_key"),
+    ("split_unknown.json", "split", "enum"),
+    ("newer_schema_version.json", "schema_version", "schema_version_newer"),
+    ("malformed_json.json", "<document>", "invalid_json"),
+    ("evaluation_id_malformed.json", "evaluation_id", "string_pattern_mismatch"),
+    ("runs_above_three.json", "runs", "less_than_equal"),
+    ("p_value_above_one.json", "mcnemar.single_model.0.p_value", "less_than_equal"),
+    ("configuration_unknown.json", "configurations.two_models", "enum"),
+    ("test_look_on_dev.json", "test_look", "test_look_on_dev"),
+    ("test_without_test_look.json", "test_look", "test_look_missing"),
+    (
+        "small_group_on_test.json",
+        "configurations.full.runs.0.breakdowns.domain.ml",
+        "small_group_on_test",
+    ),
+    ("more_runs_than_stated.json", "configurations.full.runs", "more_runs_than_stated"),
+]
+PREDICTION_INVALID: list[Row] = [
+    ("missing_status.json", "status", "missing"),
+    ("status_unknown.json", "status", "enum"),
+    ("label_unknown.json", "pairs.G9103-c1-s1.s3", "enum"),
+    ("flag_unknown.json", "pairs.G9103-c1-s1.flags.0", "enum"),
+    ("unknown_key.json", "comment", "unknown_key"),
+    ("newer_schema_version.json", "schema_version", "schema_version_newer"),
+    ("empty_claim_id.json", "claim_id", "string_too_short"),
+    ("malformed_json.json", "<document>", "invalid_json"),
+]
+LOOK_INVALID: list[Row] = [
+    ("missing_content_hash.json", "content_hash", "missing"),
+    ("content_hash_malformed.json", "content_hash", "string_pattern_mismatch"),
+    ("looked_at_without_z.json", "looked_at", "utc_timestamp"),
+    ("no_configurations.json", "configurations", "too_short"),
+    ("configuration_unknown.json", "configurations.0", "enum"),
+    ("runs_not_three.json", "runs", "literal_error"),
+    ("unknown_key.json", "comment", "unknown_key"),
+    ("newer_schema_version.json", "schema_version", "schema_version_newer"),
+    ("malformed_json.json", "<document>", "invalid_json"),
+]
+
+
+# The evaluation record ---------------------------------------------------------------------------
+
+
+def test_a_dev_record_reads_its_fields() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "dev.json")
+    assert record.split is GoldSplit.DEV
+    assert record.test_look is None
+    assert set(record.configurations) == {Configuration.FULL, Configuration.SINGLE_MODEL}
+    (run,) = record.configurations[Configuration.FULL].runs
+    assert run.intervals["false_verified_rate"].exact is not None
+    assert run.intervals["review_load"].exact is None
+    assert run.intervals["review_load"].bootstrap.used >= 0
+    assert record.mcnemar[Configuration.SINGLE_MODEL][0].run == 1
+
+
+def test_a_test_record_holds_small_groups_as_a_marker() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "test.json")
+    assert record.split is GoldSplit.TEST
+    assert record.test_look is not None
+    assert record.test_look.earlier_looks == 2
+    (run,) = record.configurations[Configuration.FULL].runs
+    assert run.breakdowns["domain"]["ml"] == SMALL_GROUP
+
+
+def test_the_small_group_marker_and_size() -> None:
+    assert SMALL_GROUP == "<10"
+    assert MIN_GROUP_ON_TEST == 10
+
+
+def test_a_group_of_ten_claims_on_test_may_hold_metrics() -> None:
+    document = read_valid("evaluation_record", "test.json")
+    dev = read_valid("evaluation_record", "dev.json")
+    group = dev["configurations"]["full"]["runs"][0]["breakdowns"]["domain"]["ml"]
+    document["configurations"]["full"]["runs"][0]["breakdowns"]["domain"]["ml"] = {
+        **group,
+        "claims": 10,
+    }
+    EvaluationRecord.from_json(json.dumps(document))
+    document["configurations"]["full"]["runs"][0]["breakdowns"]["domain"]["ml"]["claims"] = 9
+    assert problems(EvaluationRecord, document) == [
+        ("configurations.full.runs.0.breakdowns.domain.ml", "small_group_on_test")
+    ]
+
+
+def test_dev_may_not_use_the_small_group_marker() -> None:
+    document = read_valid("evaluation_record", "dev.json")
+    document["configurations"]["full"]["runs"][0]["breakdowns"]["domain"]["ml"] = SMALL_GROUP
+    assert problems(EvaluationRecord, document) == [
+        ("configurations.full.runs.0.breakdowns.domain.ml", "small_group_on_dev")
+    ]
+
+
+@pytest.mark.parametrize("path", valid_paths("evaluation_record"), ids=lambda p: p.name)
+def test_record_round_trip(path: Path) -> None:
+    check_round_trip(EvaluationRecord, load_evaluation_record, path)
+
+
+def test_record_invalid_fixture_table() -> None:
+    check_table("evaluation_record", RECORD_INVALID)
+
+
+@pytest.mark.parametrize("row", RECORD_INVALID, ids=[row[0] for row in RECORD_INVALID])
+def test_record_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
+    check_invalid("evaluation_record", load_evaluation_record, row)
+
+
+# A line of predictions.jsonl ---------------------------------------------------------------------
+
+
+def test_a_prediction_reads_its_fields() -> None:
+    path = FIXTURES_ROOT / "evaluation_prediction" / "valid" / "sent_to_review.json"
+    prediction = load_evaluation_prediction(path)
+    assert prediction.status is ClaimStatus.INSUFFICIENT_EVIDENCE
+    assert prediction.sent_to_review is True
+    pair = prediction.pairs["G9103-c1-s1"]
+    assert (pair.s3, pair.s5, pair.flags) == (SourceLabel.ENTAILS, SourceLabel.CONTRADICTS, ())
+
+
+@pytest.mark.parametrize("path", valid_paths("evaluation_prediction"), ids=lambda p: p.name)
+def test_prediction_round_trip_as_one_line(path: Path) -> None:
+    prediction = load_evaluation_prediction(path)
+    line = prediction.to_json_line()
+    again = EvaluationPrediction.from_json(line)
+    assert again == prediction
+    assert again.to_json_line() == line
+    assert line.endswith("\n")
+    assert line.count("\n") == 1
+    assert json.loads(line) == json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_prediction_invalid_fixture_table() -> None:
+    check_table("evaluation_prediction", PREDICTION_INVALID)
+
+
+@pytest.mark.parametrize("row", PREDICTION_INVALID, ids=[row[0] for row in PREDICTION_INVALID])
+def test_prediction_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
+    check_invalid("evaluation_prediction", load_evaluation_prediction, row)
+
+
+# A line of test-looks.jsonl ----------------------------------------------------------------------
+
+
+def test_a_test_look_reads_its_fields() -> None:
+    look = load_evaluation_look(FIXTURES_ROOT / "test_look" / "valid" / "full_only.json")
+    assert look.evaluation_id == "ev-0012"
+    assert look.configurations == (Configuration.FULL,)
+    assert look.runs == 3
+
+
+@pytest.mark.parametrize("path", valid_paths("test_look"), ids=lambda p: p.name)
+def test_test_look_round_trip_as_one_line(path: Path) -> None:
+    look = load_evaluation_look(path)
+    line = look.to_json_line()
+    again = EvaluationLook.from_json(line)
+    assert again == look
+    assert again.to_json_line() == line
+    assert line.count("\n") == 1
+    assert json.loads(line) == json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_test_look_invalid_fixture_table() -> None:
+    check_table("test_look", LOOK_INVALID)
+
+
+@pytest.mark.parametrize("row", LOOK_INVALID, ids=[row[0] for row in LOOK_INVALID])
+def test_test_look_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
+    check_invalid("test_look", load_evaluation_look, row)

@@ -1,0 +1,171 @@
+# utux eval verify: scoring the protocol on a gold release
+
+`utux eval verify` runs the verification protocol, and the baselines of
+RFC-002 section 8, over one split of a frozen gold release. It prints the
+metrics of RFC-002 section 7 with the intervals of section 8. Task M2-17;
+the decisions are the maintainer's of 2026-12-16. The code is
+`utux.evalkit.scoring`.
+
+```text
+utux eval verify --gold RELEASE --split dev|test --out DIR --budget-usd USD
+                 [--sources DIR] [--project DIR] [--config all|full|single_model|s1_s3|same_model]
+                 [--runs N] [--allow-unknown-cost] [--test-look] [--seed N]
+```
+
+- `--gold` is a release written by `utux gold freeze`. `--sources` is the
+  directory of its source texts, `<hash>.txt`, and defaults to `sources/`
+  beside the release. Each text must hash to its pair's `text_hash`.
+- `--project` names the utux project whose `utux.yaml` is the system
+  configuration: profile, models, families and data policy. Its budget is
+  not used; `--budget-usd` is.
+- `--out` must be outside any git work tree. Each evaluation gets its own
+  directory, `ev-0001`, `ev-0002` and so on. In a project that is not a git
+  work tree, `--out` may be the project's `evaluations/` directory, where
+  `utux validate` checks the files (see Files).
+
+## What enters the protocol
+
+Each gold claim enters at S2, with the sources of its pairs read from the
+release. This is RFC-002's score "with reference inputs from the earlier
+steps". The v0 items have no claim lists, so S1 and end-to-end scoring wait
+for gold v1. Every run record says so. A claim whose `kind` is null, as on
+public items, is checked as a finding.
+
+## Configurations
+
+| Configuration | What runs |
+| --- | --- |
+| `full` | S2 to S6 as the support check runs them |
+| `single_model` | One call per pair under `baseline-single@1`, on S3's model. It gives one agreement label, and a fixed table gives the status: entails is `verified`, partial `partially_supported`, contradicts `contradicted`, neutral `insufficient_evidence`. Sources are combined by RFC-001 section 5. A model never names a status |
+| `s1_s3` | S2 and S3 only, with no scope check and no second assessor. S6's rules take S3's label in S5's place, with no flags |
+| `same_model` | The full protocol with S3's model in S5. The family check allows this only here, and the run record says `same_model_baseline: true` |
+
+`--config all`, the default, runs all four in this order.
+
+## Runs and budget
+
+- **Runs:** three per configuration, as RFC-002 section 8 requires.
+  `--runs` may be 1 or 2 on the dev split only.
+- **The estimate:** before the first call the command estimates the calls.
+  The protocol and its variants count one call per step per claim; the
+  single-model baseline counts one per pair. Each model's calls are priced
+  at the mean cost of its calls in earlier evaluations under `--out`. There
+  is no price table (ADR-0007).
+- **Unknown prices:** a model with no earlier call of known cost has an
+  unknown price. The command refuses unless `--allow-unknown-cost` is given.
+- **Over budget:** an estimate above `--budget-usd` is refused. The upper
+  bound, twice the estimate (one re-ask per step), is printed beside it and
+  is not used for the check.
+- **During the runs:** each run's model caller holds what is left of the
+  budget, and a run stops when it is spent. The estimate counts S4 for
+  every claim, but S4 reads only the pairs that S3 labelled entails or
+  partial, so a run often makes fewer calls than estimated.
+
+## The test split
+
+A run on the test split is a test look, and the command refuses one unless
+all of these hold:
+
+- `--test-look` is given;
+- the repository has the tag `eval-protocol-v0.1`;
+- `docs/eval/protocol.md` at that tag has a section headed with
+  "Hypothesis H3" whose table has a row with a number for each of
+  False-verified rate, Critical miss rate, Verified coverage, Macro-F1 of
+  status and Review load;
+- `--runs` is 3.
+
+Until the pilot is done and v0.1 is locked, no test look is possible.
+
+A test look prints and writes numbers only: counts, rates, intervals and
+the breakdowns' group names, never an item id, a label or a text. No
+per-claim predictions are written. A breakdown group of fewer than 10
+claims is written as `"<10"`, with no counts or metrics, so that a small
+group's numbers cannot tell how the system did on its few claims. The dev
+split shows every group. Each look is appended to
+`--out/test-looks.jsonl` (time, evaluation id, release hash, configurations,
+runs) when it starts, and the command prints the number of earlier looks.
+
+## What is computed
+
+Per run, on non-ambiguous claims (ambiguous ones are scored apart):
+
+- **S6 and the headline metrics:** per-status precision, recall, F1 and
+  false-positive rate; macro-F1; the false-verified rate, critical miss
+  rate, verified coverage, review load and failure rate with its reasons.
+  A claim whose step failed is `unverified`, with the error's type as its
+  reason.
+- **Intervals:** the false-verified rate and the critical miss rate have
+  the exact binomial interval and the cluster bootstrap. Verified coverage,
+  review load and macro-F1 have the cluster bootstrap. Clusters are those of
+  `claim_clusters`, and the bootstrap's seed is `--seed`.
+- **Pairs:** S3's labels, and apart S5's, against the reference label; the
+  kappa between S3 and S5; scope flags on the pairs of items scored on S4.
+- **S2**, on pairs of items scored on S2:
+  - retrieval recall, the reference spans contained in a retrieved passage;
+  - selection precision, the selected passages that overlap a reference span;
+  - selection recall, the reference spans overlapped by a selected passage;
+  - the share of quotes that passed the string check.
+- **Breakdowns:** the claim metrics by domain, origin, evidence text
+  (abstract, full text or mixed), hard case and error class. On the test
+  split a group of fewer than 10 claims is `"<10"`.
+- **Cost:** the run's calls, known cost, calls of unknown cost, and cost per
+  claim, from its own `model_call` events.
+
+Per configuration: the mean and range of the headline metrics over the
+runs. Against the full protocol, each other configuration gets an exact
+McNemar test per run index, on whether each claim's status matches the
+reference. A claim left `unverified` is not a match.
+
+The false-verified rate re-weighted to the status mix of system-generated
+items (RFC-002 section 7) is reported as not computable, because v0 has no
+system-generated items.
+
+The command applies no threshold.
+
+## Files
+
+```text
+DIR/
+  test-looks.jsonl              one line per test look
+  ev-0001/
+    evaluation.json             the record, rewritten after each run
+    runs/full-r1/events.jsonl   the run's model calls
+    runs/full-r1/predictions.jsonl   dev only: each claim's status and pair labels
+```
+
+`evaluation.json` holds:
+
+- the protocol version (`support_check@1`) and the prompt versions;
+- each configuration's model ids, and whether it is the same-model baseline;
+- the release's file name, content hash and version, the split, the seed
+  and the runs;
+- the estimate, each run's numbers, the McNemar tests and the notes;
+- on the test split, the number of earlier looks (`test_look`, null on dev).
+
+The bootstrap uses 1000 replicates. This is fixed in the code and written
+in every record; the v0.1 protocol is to state it (RFC-002, "Pending for
+v0.1").
+
+### Contracts
+
+Each file has a contract with its own `schema_version`, in
+`utux.evalkit.evaluation_record`, and the command writes every file through
+it:
+
+| File | Contract | `utux schema export` name |
+| --- | --- | --- |
+| `evaluation.json` | `EvaluationRecord` | `evaluation_record` |
+| a line of `test-looks.jsonl` | `EvaluationLook` | `test_look` |
+| a line of `predictions.jsonl` | `EvaluationPrediction` | `evaluation_prediction` |
+
+The record's rules between fields: a test record has `test_look` and a dev
+record has it null; on test no breakdown group of fewer than 10 claims
+shows numbers, and on dev none is `"<10"`; no configuration has more runs
+than `runs`.
+
+When the evaluations live in a project's `evaluations/` directory,
+`utux validate` checks each record, each line of predictions and each test
+look against its contract. It also checks that a record is in the
+directory of its own id, and that a test evaluation has no
+`predictions.jsonl` (`predictions_on_test`). The runs' `events.jsonl` files
+are logs of model calls, not the project log, and are not read as one.

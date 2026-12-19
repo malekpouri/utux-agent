@@ -1,0 +1,2239 @@
+{
+  "schema_version": 1,
+  "evaluation_id": "ev-0001",
+  "started_at": "2026-12-16T09:00:00Z",
+  "split": "dev",
+  "protocol": "support_check@1",
+  "prompt_versions": {
+    "s2": "evidence-selection@1",
+    "s3": "semantic-agreement@1",
+    "s4": "scope-slots@1",
+    "s5": "independent-assessment@1",
+    "baseline": "baseline-single@1"
+  },
+  "release": {
+    "file": "synthetic-release.jsonl",
+    "content_hash": "sha256:16322471426d949f2a80f243434614bcdf33f62cfa2a76c9238c6055a228eee5",
+    "gold_version": "0.1"
+  },
+  "claims": 4,
+  "ambiguous_claims": 0,
+  "runs": 1,
+  "seed": 7,
+  "replicates": 20,
+  "budget_usd": "1",
+  "estimate": {
+    "calls": 20,
+    "per_model": {
+      "anthropic/claude-haiku-5.5": 4,
+      "openai/gpt-4.1-mini": 12,
+      "openai/gpt-4o-mini": 4
+    },
+    "estimated_cost_usd": null,
+    "unknown_models": [
+      "anthropic/claude-haiku-5.5",
+      "openai/gpt-4.1-mini",
+      "openai/gpt-4o-mini"
+    ],
+    "upper_calls": 40,
+    "upper_cost_usd": null
+  },
+  "reweighted_false_verified_rate": {
+    "computable": false,
+    "reason": "the release has no system_generated items"
+  },
+  "notes": [
+    "Gold claims enter the protocol at S2, with their sources from the release: the score with reference inputs from the earlier steps (RFC-002 section 7). S1 and end-to-end scoring wait for gold v1, whose items carry claim lists (maintainer, 2026-12-16).",
+    "A claim whose kind is null in the release is checked as a finding.",
+    "This command applies no threshold. The H3 thresholds are locked after the v0 pilot (tag eval-protocol-v0.1) and judged on the v1 test split.",
+    "Agreement labels are scored per pair for S3 and, apart, for S5; scope flags per pair on items scored on S4; S2 on items scored on S2 (RFC-002 section 7, not_scored)."
+  ],
+  "configurations": {
+    "full": {
+      "models": {
+        "s2": "openai/gpt-4o-mini",
+        "s3": "openai/gpt-4.1-mini",
+        "s4": "openai/gpt-4.1-mini",
+        "s5": "anthropic/claude-haiku-5.5"
+      },
+      "same_model_baseline": false,
+      "runs": [
+        {
+          "run": 1,
+          "metrics": {
+            "claims": {
+              "claims": 4,
+              "status": {
+                "per_label": {
+                  "verified": {
+                    "tp": 1,
+                    "fp": 1,
+                    "fn": 1,
+                    "precision": 0.5,
+                    "recall": 0.5,
+                    "f1": 0.5,
+                    "false_positive_rate": 0.5
+                  },
+                  "partially_supported": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  },
+                  "contradicted": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 1,
+                    "precision": null,
+                    "recall": 0.0,
+                    "f1": 0.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "insufficient_evidence": {
+                    "tp": 1,
+                    "fp": 1,
+                    "fn": 0,
+                    "precision": 0.5,
+                    "recall": 1.0,
+                    "f1": 0.6666666666666666,
+                    "false_positive_rate": 0.3333333333333333
+                  }
+                },
+                "macro_f1": 0.38888888888888884,
+                "micro": null
+              },
+              "false_verified_rate": {
+                "numerator": 1,
+                "denominator": 2,
+                "value": 0.5
+              },
+              "critical_miss_rate": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              },
+              "verified_coverage": {
+                "numerator": 1,
+                "denominator": 2,
+                "value": 0.5
+              },
+              "review_load": {
+                "numerator": 1,
+                "denominator": 4,
+                "value": 0.25
+              },
+              "failure_rate": {
+                "numerator": 0,
+                "denominator": 4,
+                "value": 0.0
+              },
+              "failure_reasons": {},
+              "wrong_status_flagged": {
+                "numerator": 1,
+                "denominator": 2,
+                "value": 0.5
+              }
+            },
+            "pairs": {
+              "pairs": 4,
+              "agreement_label": {
+                "per_label": {
+                  "entails": {
+                    "tp": 2,
+                    "fp": 1,
+                    "fn": 0,
+                    "precision": 0.6666666666666666,
+                    "recall": 1.0,
+                    "f1": 0.8,
+                    "false_positive_rate": 0.5
+                  },
+                  "partial": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  },
+                  "neutral": {
+                    "tp": 1,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": 1.0,
+                    "recall": 1.0,
+                    "f1": 1.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "contradicts": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 1,
+                    "precision": null,
+                    "recall": 0.0,
+                    "f1": 0.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "conflicting": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  }
+                },
+                "macro_f1": 0.6,
+                "micro": null
+              },
+              "scope_pairs": 0,
+              "scope_flags": {
+                "per_label": {
+                  "direction_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "causal_overreach": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "magnitude_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "overgeneralisation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "metric_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "certainty_escalation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "missing_comparator": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                }
+              }
+            },
+            "ambiguous_claims": {
+              "claims": 0,
+              "status": {
+                "per_label": {
+                  "verified": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "partially_supported": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "contradicted": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "insufficient_evidence": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": null
+              },
+              "false_verified_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "critical_miss_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "verified_coverage": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "review_load": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "failure_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "failure_reasons": {},
+              "wrong_status_flagged": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              }
+            },
+            "ambiguous_pairs": {
+              "pairs": 0,
+              "agreement_label": {
+                "per_label": {
+                  "entails": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "partial": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "neutral": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "contradicts": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "conflicting": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": null
+              },
+              "scope_pairs": 0,
+              "scope_flags": {
+                "per_label": {
+                  "direction_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "causal_overreach": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "magnitude_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "overgeneralisation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "metric_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "certainty_escalation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "missing_comparator": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                }
+              }
+            }
+          },
+          "s5_pairs": {
+            "pairs": 4,
+            "agreement_label": {
+              "per_label": {
+                "entails": {
+                  "tp": 1,
+                  "fp": 1,
+                  "fn": 1,
+                  "precision": 0.5,
+                  "recall": 0.5,
+                  "f1": 0.5,
+                  "false_positive_rate": 0.5
+                },
+                "partial": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": 0.0
+                },
+                "neutral": {
+                  "tp": 1,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": 1.0,
+                  "recall": 1.0,
+                  "f1": 1.0,
+                  "false_positive_rate": 0.0
+                },
+                "contradicts": {
+                  "tp": 0,
+                  "fp": 1,
+                  "fn": 1,
+                  "precision": 0.0,
+                  "recall": 0.0,
+                  "f1": 0.0,
+                  "false_positive_rate": 0.3333333333333333
+                },
+                "conflicting": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": 0.0
+                }
+              },
+              "macro_f1": 0.5,
+              "micro": null
+            },
+            "scope_pairs": 0,
+            "scope_flags": {
+              "per_label": {
+                "direction_mismatch": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "causal_overreach": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "magnitude_mismatch": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "overgeneralisation": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "metric_mismatch": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "certainty_escalation": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                },
+                "missing_comparator": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                }
+              },
+              "macro_f1": null,
+              "micro": {
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
+              }
+            }
+          },
+          "s3_s5_kappa": 0.5555555555555556,
+          "s2": {
+            "k_full_text": 8,
+            "retrieval_recall": {
+              "numerator": 3,
+              "denominator": 3,
+              "value": 1.0
+            },
+            "selection_precision": {
+              "numerator": 3,
+              "denominator": 4,
+              "value": 0.75
+            },
+            "selection_recall": {
+              "numerator": 3,
+              "denominator": 3,
+              "value": 1.0
+            },
+            "quotes_passed": {
+              "numerator": 4,
+              "denominator": 4,
+              "value": 1.0
+            }
+          },
+          "intervals": {
+            "false_verified_rate": {
+              "exact": {
+                "lower": 0.01257911709342505,
+                "upper": 0.9874208829065749
+              },
+              "bootstrap": {
+                "estimate": 0.5,
+                "lower": 0.0,
+                "upper": 1.0,
+                "used": 20,
+                "undefined": 0
+              }
+            },
+            "critical_miss_rate": {
+              "exact": {
+                "lower": 0.025,
+                "upper": 1.0
+              },
+              "bootstrap": {
+                "estimate": 1.0,
+                "lower": 1.0,
+                "upper": 1.0,
+                "used": 17,
+                "undefined": 3
+              }
+            },
+            "verified_coverage": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 0.5,
+                "lower": 0.0,
+                "upper": 1.0,
+                "used": 19,
+                "undefined": 1
+              }
+            },
+            "review_load": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 0.25,
+                "lower": 0.0,
+                "upper": 0.5,
+                "used": 20,
+                "undefined": 0
+              }
+            },
+            "status_macro_f1": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 0.38888888888888884,
+                "lower": 0.13333333333333333,
+                "upper": 1.0,
+                "used": 20,
+                "undefined": 0
+              }
+            }
+          },
+          "breakdowns": {
+            "domain": {
+              "biomedicine": {
+                "claims": 1,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": null
+                    }
+                  },
+                  "macro_f1": 1.0,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "critical_miss_rate": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "verified_coverage": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                }
+              },
+              "ml": {
+                "claims": 3,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 1,
+                      "precision": 0.5,
+                      "recall": 0.5,
+                      "f1": 0.5,
+                      "false_positive_rate": 1.0
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 0,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.0,
+                      "recall": null,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.3333333333333333
+                    }
+                  },
+                  "macro_f1": 0.16666666666666666,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "review_load": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 3,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                }
+              }
+            },
+            "origin": {
+              "public": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 1,
+                      "precision": 0.5,
+                      "recall": 0.5,
+                      "f1": 0.5,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.5,
+                      "recall": 1.0,
+                      "f1": 0.6666666666666666,
+                      "false_positive_rate": 0.3333333333333333
+                    }
+                  },
+                  "macro_f1": 0.38888888888888884,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "review_load": {
+                  "numerator": 1,
+                  "denominator": 4,
+                  "value": 0.25
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                }
+              }
+            },
+            "evidence_text": {
+              "abstract": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 1,
+                      "precision": 0.5,
+                      "recall": 0.5,
+                      "f1": 0.5,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.5,
+                      "recall": 1.0,
+                      "f1": 0.6666666666666666,
+                      "false_positive_rate": 0.3333333333333333
+                    }
+                  },
+                  "macro_f1": 0.38888888888888884,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "review_load": {
+                  "numerator": 1,
+                  "denominator": 4,
+                  "value": 0.25
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                }
+              }
+            },
+            "hard_case": {
+              "none": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 1,
+                      "precision": 0.5,
+                      "recall": 0.5,
+                      "f1": 0.5,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.5,
+                      "recall": 1.0,
+                      "f1": 0.6666666666666666,
+                      "false_positive_rate": 0.3333333333333333
+                    }
+                  },
+                  "macro_f1": 0.38888888888888884,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "review_load": {
+                  "numerator": 1,
+                  "denominator": 4,
+                  "value": 0.25
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                }
+              }
+            },
+            "error_class": {
+              "none": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 1,
+                      "precision": 0.5,
+                      "recall": 0.5,
+                      "f1": 0.5,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.5,
+                      "recall": 1.0,
+                      "f1": 0.6666666666666666,
+                      "false_positive_rate": 0.3333333333333333
+                    }
+                  },
+                  "macro_f1": 0.38888888888888884,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                },
+                "review_load": {
+                  "numerator": 1,
+                  "denominator": 4,
+                  "value": 0.25
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 1,
+                  "denominator": 2,
+                  "value": 0.5
+                }
+              }
+            }
+          },
+          "cost": {
+            "calls": 15,
+            "known_usd": "0.015",
+            "unknown_cost_calls": 0,
+            "per_claim_usd": "0.00375"
+          }
+        }
+      ],
+      "summary": {
+        "false_verified_rate": {
+          "mean": 0.5,
+          "range": [
+            0.5,
+            0.5
+          ]
+        },
+        "critical_miss_rate": {
+          "mean": 1.0,
+          "range": [
+            1.0,
+            1.0
+          ]
+        },
+        "verified_coverage": {
+          "mean": 0.5,
+          "range": [
+            0.5,
+            0.5
+          ]
+        },
+        "review_load": {
+          "mean": 0.25,
+          "range": [
+            0.25,
+            0.25
+          ]
+        },
+        "failure_rate": {
+          "mean": 0.0,
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        "status_macro_f1": {
+          "mean": 0.38888888888888884,
+          "range": [
+            0.38888888888888884,
+            0.38888888888888884
+          ]
+        }
+      },
+      "mean_cost_usd": "0.015"
+    },
+    "single_model": {
+      "models": {
+        "baseline": "openai/gpt-4.1-mini"
+      },
+      "same_model_baseline": false,
+      "runs": [
+        {
+          "run": 1,
+          "metrics": {
+            "claims": {
+              "claims": 4,
+              "status": {
+                "per_label": {
+                  "verified": {
+                    "tp": 2,
+                    "fp": 1,
+                    "fn": 0,
+                    "precision": 0.6666666666666666,
+                    "recall": 1.0,
+                    "f1": 0.8,
+                    "false_positive_rate": 0.5
+                  },
+                  "partially_supported": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  },
+                  "contradicted": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 1,
+                    "precision": null,
+                    "recall": 0.0,
+                    "f1": 0.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "insufficient_evidence": {
+                    "tp": 1,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": 1.0,
+                    "recall": 1.0,
+                    "f1": 1.0,
+                    "false_positive_rate": 0.0
+                  }
+                },
+                "macro_f1": 0.6,
+                "micro": null
+              },
+              "false_verified_rate": {
+                "numerator": 1,
+                "denominator": 3,
+                "value": 0.3333333333333333
+              },
+              "critical_miss_rate": {
+                "numerator": 1,
+                "denominator": 1,
+                "value": 1.0
+              },
+              "verified_coverage": {
+                "numerator": 2,
+                "denominator": 2,
+                "value": 1.0
+              },
+              "review_load": {
+                "numerator": 0,
+                "denominator": 4,
+                "value": 0.0
+              },
+              "failure_rate": {
+                "numerator": 0,
+                "denominator": 4,
+                "value": 0.0
+              },
+              "failure_reasons": {},
+              "wrong_status_flagged": {
+                "numerator": 0,
+                "denominator": 1,
+                "value": 0.0
+              }
+            },
+            "pairs": {
+              "pairs": 4,
+              "agreement_label": {
+                "per_label": {
+                  "entails": {
+                    "tp": 2,
+                    "fp": 1,
+                    "fn": 0,
+                    "precision": 0.6666666666666666,
+                    "recall": 1.0,
+                    "f1": 0.8,
+                    "false_positive_rate": 0.5
+                  },
+                  "partial": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  },
+                  "neutral": {
+                    "tp": 1,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": 1.0,
+                    "recall": 1.0,
+                    "f1": 1.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "contradicts": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 1,
+                    "precision": null,
+                    "recall": 0.0,
+                    "f1": 0.0,
+                    "false_positive_rate": 0.0
+                  },
+                  "conflicting": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": 0.0
+                  }
+                },
+                "macro_f1": 0.6,
+                "micro": null
+              },
+              "scope_pairs": 0,
+              "scope_flags": {
+                "per_label": {
+                  "direction_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "causal_overreach": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "magnitude_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "overgeneralisation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "metric_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "certainty_escalation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "missing_comparator": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                }
+              }
+            },
+            "ambiguous_claims": {
+              "claims": 0,
+              "status": {
+                "per_label": {
+                  "verified": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "partially_supported": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "contradicted": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "insufficient_evidence": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": null
+              },
+              "false_verified_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "critical_miss_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "verified_coverage": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "review_load": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "failure_rate": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              },
+              "failure_reasons": {},
+              "wrong_status_flagged": {
+                "numerator": 0,
+                "denominator": 0,
+                "value": null
+              }
+            },
+            "ambiguous_pairs": {
+              "pairs": 0,
+              "agreement_label": {
+                "per_label": {
+                  "entails": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "partial": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "neutral": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "contradicts": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "conflicting": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": null
+              },
+              "scope_pairs": 0,
+              "scope_flags": {
+                "per_label": {
+                  "direction_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "causal_overreach": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "magnitude_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "overgeneralisation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "metric_mismatch": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "certainty_escalation": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  },
+                  "missing_comparator": {
+                    "tp": 0,
+                    "fp": 0,
+                    "fn": 0,
+                    "precision": null,
+                    "recall": null,
+                    "f1": null,
+                    "false_positive_rate": null
+                  }
+                },
+                "macro_f1": null,
+                "micro": {
+                  "tp": 0,
+                  "fp": 0,
+                  "fn": 0,
+                  "precision": null,
+                  "recall": null,
+                  "f1": null,
+                  "false_positive_rate": null
+                }
+              }
+            }
+          },
+          "s5_pairs": null,
+          "s3_s5_kappa": null,
+          "s2": null,
+          "intervals": {
+            "false_verified_rate": {
+              "exact": {
+                "lower": 0.008403758659612636,
+                "upper": 0.9057006759497539
+              },
+              "bootstrap": {
+                "estimate": 0.3333333333333333,
+                "lower": 0.0,
+                "upper": 1.0,
+                "used": 20,
+                "undefined": 0
+              }
+            },
+            "critical_miss_rate": {
+              "exact": {
+                "lower": 0.025,
+                "upper": 1.0
+              },
+              "bootstrap": {
+                "estimate": 1.0,
+                "lower": 1.0,
+                "upper": 1.0,
+                "used": 17,
+                "undefined": 3
+              }
+            },
+            "verified_coverage": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 1.0,
+                "lower": 1.0,
+                "upper": 1.0,
+                "used": 19,
+                "undefined": 1
+              }
+            },
+            "review_load": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 0.0,
+                "lower": 0.0,
+                "upper": 0.0,
+                "used": 20,
+                "undefined": 0
+              }
+            },
+            "status_macro_f1": {
+              "exact": null,
+              "bootstrap": {
+                "estimate": 0.6,
+                "lower": 0.3333333333333333,
+                "upper": 1.0,
+                "used": 20,
+                "undefined": 0
+              }
+            }
+          },
+          "breakdowns": {
+            "domain": {
+              "biomedicine": {
+                "claims": 1,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": null
+                    }
+                  },
+                  "macro_f1": 1.0,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "critical_miss_rate": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "verified_coverage": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 0,
+                  "value": null
+                }
+              },
+              "ml": {
+                "claims": 3,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 2,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.6666666666666666,
+                      "recall": 1.0,
+                      "f1": 0.8,
+                      "false_positive_rate": 1.0
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    }
+                  },
+                  "macro_f1": 0.4,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 2,
+                  "denominator": 2,
+                  "value": 1.0
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 3,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 3,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                }
+              }
+            },
+            "origin": {
+              "public": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 2,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.6666666666666666,
+                      "recall": 1.0,
+                      "f1": 0.8,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": 0.0
+                    }
+                  },
+                  "macro_f1": 0.6,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 2,
+                  "denominator": 2,
+                  "value": 1.0
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                }
+              }
+            },
+            "evidence_text": {
+              "abstract": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 2,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.6666666666666666,
+                      "recall": 1.0,
+                      "f1": 0.8,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": 0.0
+                    }
+                  },
+                  "macro_f1": 0.6,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 2,
+                  "denominator": 2,
+                  "value": 1.0
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                }
+              }
+            },
+            "hard_case": {
+              "none": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 2,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.6666666666666666,
+                      "recall": 1.0,
+                      "f1": 0.8,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": 0.0
+                    }
+                  },
+                  "macro_f1": 0.6,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 2,
+                  "denominator": 2,
+                  "value": 1.0
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                }
+              }
+            },
+            "error_class": {
+              "none": {
+                "claims": 4,
+                "status": {
+                  "per_label": {
+                    "verified": {
+                      "tp": 2,
+                      "fp": 1,
+                      "fn": 0,
+                      "precision": 0.6666666666666666,
+                      "recall": 1.0,
+                      "f1": 0.8,
+                      "false_positive_rate": 0.5
+                    },
+                    "partially_supported": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": null,
+                      "recall": null,
+                      "f1": null,
+                      "false_positive_rate": 0.0
+                    },
+                    "contradicted": {
+                      "tp": 0,
+                      "fp": 0,
+                      "fn": 1,
+                      "precision": null,
+                      "recall": 0.0,
+                      "f1": 0.0,
+                      "false_positive_rate": 0.0
+                    },
+                    "insufficient_evidence": {
+                      "tp": 1,
+                      "fp": 0,
+                      "fn": 0,
+                      "precision": 1.0,
+                      "recall": 1.0,
+                      "f1": 1.0,
+                      "false_positive_rate": 0.0
+                    }
+                  },
+                  "macro_f1": 0.6,
+                  "micro": null
+                },
+                "false_verified_rate": {
+                  "numerator": 1,
+                  "denominator": 3,
+                  "value": 0.3333333333333333
+                },
+                "critical_miss_rate": {
+                  "numerator": 1,
+                  "denominator": 1,
+                  "value": 1.0
+                },
+                "verified_coverage": {
+                  "numerator": 2,
+                  "denominator": 2,
+                  "value": 1.0
+                },
+                "review_load": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_rate": {
+                  "numerator": 0,
+                  "denominator": 4,
+                  "value": 0.0
+                },
+                "failure_reasons": {},
+                "wrong_status_flagged": {
+                  "numerator": 0,
+                  "denominator": 1,
+                  "value": 0.0
+                }
+              }
+            }
+          },
+          "cost": {
+            "calls": 4,
+            "known_usd": "0.004",
+            "unknown_cost_calls": 0,
+            "per_claim_usd": "0.001"
+          }
+        }
+      ],
+      "summary": {
+        "false_verified_rate": {
+          "mean": 0.3333333333333333,
+          "range": [
+            0.3333333333333333,
+            0.3333333333333333
+          ]
+        },
+        "critical_miss_rate": {
+          "mean": 1.0,
+          "range": [
+            1.0,
+            1.0
+          ]
+        },
+        "verified_coverage": {
+          "mean": 1.0,
+          "range": [
+            1.0,
+            1.0
+          ]
+        },
+        "review_load": {
+          "mean": 0.0,
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        "failure_rate": {
+          "mean": 0.0,
+          "range": [
+            0.0,
+            0.0
+          ]
+        },
+        "status_macro_f1": {
+          "mean": 0.6,
+          "range": [
+            0.6,
+            0.6
+          ]
+        }
+      },
+      "mean_cost_usd": "0.004"
+    }
+  },
+  "mcnemar": {
+    "single_model": [
+      {
+        "run": 1,
+        "b": 0,
+        "c": 1,
+        "p_value": 1.0
+      }
+    ]
+  },
+  "test_look": null,
+  "comment": "synthetic"
+}

@@ -12,6 +12,7 @@ import typer
 from utux import __version__
 from utux.budget.accounting import CostReport, CostTotals, project_cost_report, remaining, usd
 from utux.cli.cache import cache_app
+from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
 from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
@@ -46,6 +47,7 @@ app = typer.Typer(
 app.add_typer(gold_app, name="gold")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(cache_app, name="cache")
+app.add_typer(eval_app, name="eval")
 
 
 def _print_version(value: bool) -> None:

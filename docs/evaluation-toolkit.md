@@ -94,7 +94,9 @@ coverage. Rates carry their numerator and denominator, for intervals.
 
 **On pairs**: agreement label scores over the five labels (S3 and S5), and
 each scope flag as its own yes-or-no label (S4), with micro averages (pooled
-counts) and macro-F1.
+counts) and macro-F1. Flags are scored only on the pairs of items whose
+`provenance.not_scored` does not name S4, and `scope_pairs` counts them
+(RFC-002 section 7; M2-17).
 
 **Ambiguous claims** and their pairs are excluded from the primary metrics
 and scored separately (`ambiguous_claims`, `ambiguous_pairs`).
@@ -118,9 +120,15 @@ the test split.
   ceil((1 - alpha/2) m) - 1 of the m sorted defined replicates. Replicates
   whose statistic is undefined are counted, not used. The same inputs and
   seed give the same interval.
+- `exact_mcnemar(b, c)` is the two-sided exact McNemar test of paired
+  binary errors: min(1, 2 P(X <= min(b, c))) with X ~ Binomial(b + c, 1/2),
+  and 1 when b + c is 0 (RFC-002 section 8, step 6; M2-17).
 - `claim_clusters(items)` names the cluster of each claim: the group of
   linked items from the split (shared source groups and perturbation
   origins).
 
 The false-verified rate and the critical miss rate are reported with both
 intervals; other metrics with the cluster bootstrap (RFC-002, section 8).
+
+Scoring the protocol itself on a release is `utux eval verify`
+([eval-verify.md](eval-verify.md)).

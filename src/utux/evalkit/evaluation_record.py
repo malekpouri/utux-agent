@@ -1,0 +1,405 @@
+"""The files `utux eval verify` writes, and their contracts (M2-17).
+
+Three files, each with its own `schema_version` (maintainer, 2026-12-18):
+
+- `EvaluationRecord`: `<out>/<evaluation id>/evaluation.json`, the record
+  of one evaluation. It holds counts, rates and intervals only: no item
+  id, label or text.
+- `EvaluationLook`: one line of `<out>/test-looks.jsonl`, one test look.
+- `EvaluationPrediction`: one line of a dev run's `predictions.jsonl`, one
+  claim's predicted status and labels, for error analysis. A test
+  evaluation never has one.
+
+On the test split a breakdown group of fewer than `MIN_GROUP_ON_TEST`
+claims is written as `SMALL_GROUP`, with no counts or metrics, so that the
+numbers of a small group cannot tell how the system did on its few claims.
+The dev split shows every group.
+
+The configurations scored, the protocol and its baselines of RFC-002
+section 8, are named here so that the scoring and the contracts share one
+list. `utux validate` checks these files where they live in a project, in
+`evaluations/` (`utux.workspace.validation`).
+"""
+
+import json
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, ClassVar, Literal, Self
+
+from pydantic import Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic_core import InitErrorDetails, PydanticCustomError
+
+from utux.evalkit.gold import GoldSplit
+from utux.schemas.base import ContractDocument, ContractPart, field_problem, raise_field_problems
+from utux.schemas.claim_ledger import ClaimStatus, ScopeFlag, SourceLabel
+from utux.schemas.common import Count, NonEmptyText, PositiveInt, Sha256Hash, UtcTimestamp
+from utux.schemas.json_io import read_json
+
+
+class Configuration(StrEnum):
+    """The configurations scored: the protocol and its baselines (RFC-002 section 8)."""
+
+    FULL = "full"
+    SINGLE_MODEL = "single_model"
+    S1_S3 = "s1_s3"
+    SAME_MODEL = "same_model"
+
+
+MIN_GROUP_ON_TEST = 10
+"""The fewest claims a breakdown group needs on the test split to show its numbers."""
+SMALL_GROUP = "<10"
+"""What a test breakdown group of fewer than `MIN_GROUP_ON_TEST` claims is written as."""
+
+Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False, strict=True)]
+Number = Annotated[float, Field(allow_inf_nan=False, strict=True)]
+Kappa = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False, strict=True)]
+UsdText = Annotated[str, Field(pattern=r"^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$", strict=True)]
+"""An amount in USD as decimal text, so that no rounding of a float enters the record."""
+EvaluationId = Annotated[str, Field(pattern=r"^ev-[0-9]{4,}$", strict=True)]
+"""An evaluation's id: `ev-` and a number of at least four digits, as its directory is named."""
+
+
+# Metrics -----------------------------------------------------------------------------------------
+
+
+class RatePart(ContractPart):
+    """A rate on its stated unit: `utux.evalkit.metrics.Rate`."""
+
+    numerator: Count
+    denominator: Count
+    value: Probability | None
+
+
+class LabelScorePart(ContractPart):
+    """The counts and scores of one label: `utux.evalkit.metrics.LabelScore`."""
+
+    tp: Count
+    fp: Count
+    fn: Count
+    precision: Probability | None
+    recall: Probability | None
+    f1: Probability | None
+    false_positive_rate: Probability | None
+
+
+class LabelScoresPart(ContractPart):
+    """Per-label scores and their macro-F1: `utux.evalkit.metrics.LabelScores`."""
+
+    per_label: dict[str, LabelScorePart]
+    macro_f1: Probability | None
+    micro: LabelScorePart | None
+
+
+class ClaimMetricsPart(ContractPart):
+    """Claim-level metrics: `utux.evalkit.metrics.ClaimMetrics`."""
+
+    claims: Count
+    status: LabelScoresPart
+    false_verified_rate: RatePart
+    critical_miss_rate: RatePart
+    verified_coverage: RatePart
+    review_load: RatePart
+    failure_rate: RatePart
+    failure_reasons: dict[str, Count]
+    wrong_status_flagged: RatePart
+
+
+class PairMetricsPart(ContractPart):
+    """Pair-level metrics: `utux.evalkit.metrics.PairMetrics`."""
+
+    pairs: Count
+    agreement_label: LabelScoresPart
+    scope_pairs: Count
+    scope_flags: LabelScoresPart
+
+
+class EvaluationMetricsPart(ContractPart):
+    """The metrics of one run: `utux.evalkit.metrics.Evaluation`."""
+
+    claims: ClaimMetricsPart
+    pairs: PairMetricsPart
+    ambiguous_claims: ClaimMetricsPart
+    ambiguous_pairs: PairMetricsPart
+
+
+class S2Part(ContractPart):
+    """S2's retrieval and selection of passages."""
+
+    k_full_text: PositiveInt
+    retrieval_recall: RatePart
+    selection_precision: RatePart
+    selection_recall: RatePart
+    quotes_passed: RatePart
+
+
+class ExactIntervalPart(ContractPart):
+    """An exact binomial interval."""
+
+    lower: Probability
+    upper: Probability
+
+
+class BootstrapIntervalPart(ContractPart):
+    """A cluster-bootstrap percentile interval."""
+
+    estimate: Probability | None
+    lower: Probability | None
+    upper: Probability | None
+    used: Count
+    undefined: Count
+
+
+class IntervalsPart(ContractPart):
+    """A metric's intervals. `exact` is null where no exact interval is computed."""
+
+    exact: ExactIntervalPart | None
+    bootstrap: BootstrapIntervalPart
+
+
+class RunCostPart(ContractPart):
+    """The cost of one run, from its own `model_call` events."""
+
+    calls: Count
+    known_usd: UsdText
+    unknown_cost_calls: Count
+    per_claim_usd: UsdText | None
+
+
+Breakdown = dict[str, ClaimMetricsPart | Literal["<10"]]
+
+
+class RunPart(ContractPart):
+    """The numbers of one run of one configuration."""
+
+    run: PositiveInt
+    metrics: EvaluationMetricsPart
+    s5_pairs: PairMetricsPart | None
+    s3_s5_kappa: Kappa | None
+    s2: S2Part | None
+    intervals: dict[str, IntervalsPart]
+    breakdowns: dict[str, Breakdown]
+    cost: RunCostPart
+
+
+class SummaryPart(ContractPart):
+    """A headline metric over the runs: its mean and range, null where undefined."""
+
+    mean: Number | None
+    range: tuple[Number, Number] | None
+
+
+class ConfigurationPart(ContractPart):
+    """A configuration's models, runs and summary."""
+
+    models: dict[str, NonEmptyText]
+    same_model_baseline: StrictBool
+    runs: tuple[RunPart, ...]
+    summary: dict[str, SummaryPart]
+    mean_cost_usd: UsdText | None
+
+
+class EstimatePart(ContractPart):
+    """The estimate made before the first call."""
+
+    calls: Count
+    per_model: dict[str, Count]
+    estimated_cost_usd: UsdText | None
+    unknown_models: tuple[NonEmptyText, ...]
+    upper_calls: Count
+    upper_cost_usd: UsdText | None
+
+
+class McNemarPart(ContractPart):
+    """The exact McNemar test of a baseline against the full protocol, for one run index."""
+
+    run: PositiveInt
+    b: Count
+    c: Count
+    p_value: Probability
+
+
+class ReweightingPart(ContractPart):
+    """Whether the re-weighted false-verified rate was computed, and why not."""
+
+    computable: StrictBool
+    reason: NonEmptyText
+
+
+class ReleasePart(ContractPart):
+    """The release scored."""
+
+    file: NonEmptyText
+    content_hash: Sha256Hash
+    gold_version: NonEmptyText
+
+
+class EarlierLooksPart(ContractPart):
+    """What a test evaluation records of earlier looks."""
+
+    earlier_looks: Count
+
+
+# The files ---------------------------------------------------------------------------------------
+
+
+class EvaluationRecord(ContractDocument):
+    """The record of one evaluation, `evaluation.json`.
+
+    Rules between fields:
+
+    - A test evaluation has `test_look` (`test_look_missing`); a dev one
+      has it null (`test_look_on_dev`).
+    - On test, a breakdown group of fewer than `MIN_GROUP_ON_TEST` claims
+      is `SMALL_GROUP` (`small_group_on_test`); on dev no group is
+      (`small_group_on_dev`).
+    - No configuration has more runs than `runs` (`more_runs_than_stated`).
+    """
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    evaluation_id: EvaluationId
+    started_at: UtcTimestamp
+    split: GoldSplit
+    protocol: NonEmptyText
+    prompt_versions: dict[str, NonEmptyText]
+    release: ReleasePart
+    claims: Count
+    ambiguous_claims: Count
+    runs: Annotated[int, Field(ge=1, le=3, strict=True)]
+    seed: StrictInt
+    replicates: PositiveInt
+    budget_usd: UsdText
+    estimate: EstimatePart
+    reweighted_false_verified_rate: ReweightingPart
+    notes: tuple[NonEmptyText, ...]
+    configurations: dict[Configuration, ConfigurationPart]
+    mcnemar: dict[Configuration, tuple[McNemarPart, ...]]
+    test_look: EarlierLooksPart | None
+
+    @model_validator(mode="after")
+    def _rules(self) -> Self:
+        problems: list[InitErrorDetails] = []
+        test = self.split is GoldSplit.TEST
+        if test and self.test_look is None:
+            problems.append(
+                field_problem(
+                    "test_look_missing", "a test evaluation records its earlier looks", "test_look"
+                )
+            )
+        if not test and self.test_look is not None:
+            problems.append(
+                field_problem(
+                    "test_look_on_dev", "a dev evaluation is not a test look", "test_look"
+                )
+            )
+        for configuration, part in self.configurations.items():
+            name = configuration.value
+            if len(part.runs) > self.runs:
+                problems.append(
+                    field_problem(
+                        "more_runs_than_stated",
+                        f"{len(part.runs)} runs, more than the {self.runs} the record states",
+                        "configurations",
+                        name,
+                        "runs",
+                    )
+                )
+            for index, run in enumerate(part.runs):
+                for view, groups in run.breakdowns.items():
+                    for key, group in groups.items():
+                        where = ("configurations", name, "runs", index, "breakdowns", view, key)
+                        if test and not isinstance(group, str) and group.claims < MIN_GROUP_ON_TEST:
+                            problems.append(
+                                field_problem(
+                                    "small_group_on_test",
+                                    f"a test group of fewer than {MIN_GROUP_ON_TEST} claims "
+                                    f'is written as "{SMALL_GROUP}", with no counts or metrics',
+                                    *where,
+                                )
+                            )
+                        if not test and isinstance(group, str):
+                            problems.append(
+                                field_problem(
+                                    "small_group_on_dev",
+                                    "a dev evaluation shows every group with its numbers",
+                                    *where,
+                                )
+                            )
+        raise_field_problems(type(self).__name__, problems)
+        return self
+
+
+class EvaluationLook(ContractDocument):
+    """One line of `test-looks.jsonl`: a test look, recorded when it starts."""
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    looked_at: UtcTimestamp
+    evaluation_id: EvaluationId
+    content_hash: Sha256Hash
+    gold_version: NonEmptyText
+    configurations: Annotated[tuple[Configuration, ...], Field(json_schema_extra={"minItems": 1})]
+    runs: Literal[3]
+
+    @field_validator("configurations")
+    @classmethod
+    def _some_configuration(cls, value: tuple[Configuration, ...]) -> tuple[Configuration, ...]:
+        # Checked after the items, so that an unknown configuration is reported alone.
+        if not value:
+            raise PydanticCustomError("too_short", "at least one configuration is looked at")
+        return value
+
+    def to_json_line(self) -> str:
+        """The look as one line of JSON that ends with a newline."""
+        return json.dumps(self.model_dump(mode="json"), ensure_ascii=False) + "\n"
+
+
+class PredictionPairPart(ContractPart):
+    """One pair's predicted labels: S3's, S5's where it ran, and the scope flags."""
+
+    s3: SourceLabel | None
+    s5: SourceLabel | None
+    flags: tuple[ScopeFlag, ...]
+
+
+class EvaluationPrediction(ContractDocument):
+    """One line of a dev run's `predictions.jsonl`: one claim's prediction."""
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    claim_id: NonEmptyText
+    status: ClaimStatus
+    sent_to_review: StrictBool
+    failure_reason: NonEmptyText | None
+    pairs: dict[NonEmptyText, PredictionPairPart]
+
+    def to_json_line(self) -> str:
+        """The prediction as one line of JSON that ends with a newline."""
+        return json.dumps(self.model_dump(mode="json"), ensure_ascii=False) + "\n"
+
+
+def load_evaluation_record(path: Path) -> EvaluationRecord:
+    """Read and validate an `evaluation.json`.
+
+    Raises:
+        ContractValidationError: The file cannot be read or is not valid.
+    """
+    return EvaluationRecord.validate_document(read_json(path), str(path))
+
+
+def load_evaluation_look(path: Path) -> EvaluationLook:
+    """Read and validate a file that holds one test look as a JSON document.
+
+    Raises:
+        ContractValidationError: The file cannot be read or is not valid.
+    """
+    return EvaluationLook.validate_document(read_json(path), str(path))
+
+
+def load_evaluation_prediction(path: Path) -> EvaluationPrediction:
+    """Read and validate a file that holds one prediction as a JSON document.
+
+    Raises:
+        ContractValidationError: The file cannot be read or is not valid.
+    """
+    return EvaluationPrediction.validate_document(read_json(path), str(path))

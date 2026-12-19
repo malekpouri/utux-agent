@@ -271,3 +271,35 @@ def test_metrics_only_prints_nothing(capsys: pytest.CaptureFixture[str]) -> None
     metrics_only(_items(), _predictions())
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", "")
+
+
+PUBLIC_ITEM = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "gold_item"
+    / "valid"
+    / "synthetic_public_item.json"
+)
+
+
+def test_scope_flags_leave_out_the_pairs_of_items_not_scored_on_s4() -> None:
+    # RFC-002 section 7: an item's provenance.not_scored names the steps whose
+    # metrics leave it out; S4 for every public item. The synthetic public item
+    # has two pairs, references without flags; a flag predicted on it is not a
+    # false positive, because S4 is not scored on it. Its labels still count.
+    item = GoldItem.from_json(PUBLIC_ITEM.read_text(encoding="utf-8"), "item")
+    predictions = Predictions(
+        claims={"G1000004-c1": ClaimPrediction(V, sent_to_review=False)},
+        pairs={
+            "G1000004-c1-s1": PairPrediction(
+                SourceLabel.ENTAILS, frozenset({ScopeFlag.OVERGENERALISATION})
+            ),
+            "G1000004-c1-s2": PairPrediction(SourceLabel.NEUTRAL),
+        },
+    )
+    pairs = evaluate([item], predictions).pairs
+    assert pairs.pairs == 2
+    assert pairs.agreement_label.per_label["entails"].tp == 1
+    assert pairs.scope_pairs == 0
+    assert pairs.scope_flags.micro.fp == 0
+    assert pairs.to_json()["scope_pairs"] == 0
