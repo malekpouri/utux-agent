@@ -262,6 +262,11 @@ Gemini never:
   - **The uncited-abstract perturbation** is built deterministically, with no model.
   - **Model-written perturbations** prefer ML items from SciClaimEval.
 
+- [x] **NC data to the pilot's OpenRouter models** (maintainer, 2026-12-19, M2-17).
+  - **Allowed:** SciFact texts (CC BY-NC 2.0) may be sent to the models of the v0 pilot (`utux eval verify` on the dev split, through OpenRouter) for this non-commercial research evaluation.
+  - **Condition:** the maintainer's OpenRouter account excludes providers that may train on inputs. The maintainer sets this before the pilot runs.
+  - **Unchanged:** the texts are not redistributed. Shareable outputs carry no source text, and the evaluation files stay outside the repository.
+
 - [x] **Gemini's role** approved. One model version is pinned from Google's current documentation, and only an API tier whose terms say inputs are not used for training is used. Both are named above.
 
 ## 8. The audit
