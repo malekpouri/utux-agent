@@ -28,17 +28,17 @@ from mcp_fakes import new_project
 from test_gold_scoring import NOW
 from test_support_check import _configure
 from typer.testing import CliRunner
+
+from utux.cli import app
+from utux.errors import EvaluationRefusedError, GoldSetError
+from utux.evalkit.evaluation_record import Configuration
+from utux.evalkit.gold import GoldSplit, read_gold_release
 from utux.evalkit.report import (
     MAX_EXAMPLES,
     REPORT_FILE,
     single_capital_boundaries,
     write_dev_report,
 )
-
-from utux.cli import app
-from utux.errors import EvaluationRefusedError, GoldSetError
-from utux.evalkit.evaluation_record import Configuration
-from utux.evalkit.gold import GoldSplit, read_gold_release
 from utux.evalkit.scoring import evaluate_release
 
 runner = CliRunner()
@@ -291,3 +291,10 @@ def test_the_command_reports_a_refusal(project: Path, tmp_path: Path) -> None:
     )  # fmt: skip
     assert result.exit_code == 1
     assert "full-r9" in result.output
+
+
+def test_no_reference_row_is_unverified(project: Path, tmp_path: Path) -> None:
+    """A reference status is one of the four scientific ones; unverified is a column only."""
+    text = _report(project, tmp_path)
+    s6 = text.split("### S6: status")[1].split("## Error groups")[0]
+    assert "| unverified | 0 | 0 | 0 | 0 | 0 |" not in s6
