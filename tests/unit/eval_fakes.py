@@ -6,6 +6,12 @@ their sources `synthetic:eval-...`, and their labels were chosen to exercise
 the scoring, not by reading any source. They must never be used as
 reference labels. No item of any real gold release is read or copied.
 
+A spec's `kind` is one of the source kinds gold v0 holds (counted from the
+release's metadata only, 2026-12-19): `abstract`, a SciFact-like abstract
+checked as `abstract`, and `table`, a SciClaimEval-like table rendered as
+text by `render_table` and checked as `full_text`, with every passage as
+its evidence, as the importer gives it.
+
 The provider answers each step of the protocol from a plan: for each claim,
 the label S3 gives, the label S5 gives, and the label of the single-model
 baseline. It recognises the step by the system prompt and the claim by its
@@ -18,6 +24,7 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 
+from utux.evalkit.public import render_table
 from utux.interfaces.model_provider import FinishReason, ModelRequest, ModelResponse, Usage
 from utux.schemas.claim_ledger import CheckedText
 from utux.sources.passages import split_passages
@@ -54,6 +61,7 @@ class Spec:
     domain: str = "ml"
     with_span: bool = True
     s3_invalid: bool = False
+    kind: str = "abstract"
 
     @property
     def item_id(self) -> str:
@@ -67,20 +75,40 @@ class Spec:
 
     @property
     def key_sentence(self) -> str:
-        """The sentence of the source the answers quote."""
+        """The sentence of the source the answers quote: a row, for a table."""
+        if self.kind == "table":
+            return f"Method A | 81.0 | synthetic dataset {self.item_id}"
         return f"Method A reached 81.0 percent accuracy on synthetic dataset {self.item_id}."
 
     @property
     def source_text(self) -> str:
-        """The synthetic abstract."""
+        """The synthetic abstract, or the synthetic table rendered as text."""
+        if self.kind == "table":
+            return render_table(
+                {
+                    "table_caption": f"Table 1: Synthetic results on dataset {self.item_id}.",
+                    "table_column_names": ["Method", "Accuracy", "Dataset"],
+                    "table_content_values": [
+                        ["Method A", "81.0", f"synthetic dataset {self.item_id}"],
+                        ["Method B", "70.2", f"synthetic dataset {self.item_id}"],
+                    ],
+                }
+            )
         return (
             f"We study synthetic dataset {self.item_id}. {self.key_sentence} "
             "Further synthetic work is planned."
         )
 
     @property
+    def checked_text(self) -> CheckedText:
+        """Which text of the source is checked: a rendered table is full text."""
+        return CheckedText.FULL_TEXT if self.kind == "table" else CheckedText.ABSTRACT
+
+    @property
     def source_id(self) -> str:
         """The source's id."""
+        if self.kind == "table":
+            return f"synthetic:eval-table-{self.item_id.lower()}"
         return f"synthetic:eval-{self.item_id.lower()}"
 
 
@@ -97,11 +125,16 @@ TEST_SPECS = (
     Spec(4, "test", "verified", "entails"),
     Spec(5, "test", "contradicted", "contradicts", "contradicts", "contradicts", "contradicts"),
 )
+KIND_SPECS = (
+    Spec(6, "dev", "verified", "entails", kind="abstract"),
+    Spec(7, "dev", "verified", "entails", kind="table"),
+)
+"""One dev item for each source kind of gold v0."""
 
 
 def passage_of(spec: Spec) -> tuple[str, tuple[int, int]]:
     """The id and offsets of the passage that holds the key sentence."""
-    for passage in split_passages(spec.source_text, CheckedText.ABSTRACT):
+    for passage in split_passages(spec.source_text, spec.checked_text):
         if spec.key_sentence in passage.text:
             return passage.passage_id, passage.offsets
     raise AssertionError("the key sentence is in no passage")
@@ -111,6 +144,12 @@ def _item(spec: Spec, gold_version: str) -> dict[str, object]:
     text_hash = hash_bytes(spec.source_text.encode("utf-8"))
     pid, offsets = passage_of(spec)
     spans = [{"passage_id": pid, "offsets": list(offsets)}] if spec.with_span else []
+    if spec.kind == "table":
+        # The dataset gives the whole table as evidence: every passage.
+        spans = [
+            {"passage_id": p.passage_id, "offsets": list(p.offsets)}
+            for p in split_passages(spec.source_text, spec.checked_text)
+        ]
     return {
         "schema_version": 1,
         "item_id": spec.item_id,
@@ -132,7 +171,7 @@ def _item(spec: Spec, gold_version: str) -> dict[str, object]:
                         "source_id": spec.source_id,
                         "source_group": f"sg-synthetic-eval-{spec.number}",
                         "text_hash": text_hash,
-                        "checked_text": "abstract",
+                        "checked_text": spec.checked_text.value,
                         "extraction_quality": "clean",
                         "evidence_spans": spans,
                         "agreement_label": spec.agreement_label,
@@ -151,7 +190,13 @@ def _item(spec: Spec, gold_version: str) -> dict[str, object]:
             }
         ],
         "annotation": None,
-        "provenance": {
+        "provenance": _provenance(spec),
+    }
+
+
+def _provenance(spec: Spec) -> dict[str, object]:
+    if spec.kind != "table":
+        return {
             "dataset": "scifact",
             "dataset_split": "train",
             "original_id": str(spec.number),
@@ -159,7 +204,15 @@ def _item(spec: Spec, gold_version: str) -> dict[str, object]:
             "text_redistributable": False,
             "evidence_modified": False,
             "not_scored": ["S4"],
-        },
+        }
+    return {
+        "dataset": "sciclaimeval",
+        "dataset_split": "dev",
+        "original_id": f"synthetic-{spec.number}",
+        "licence": "CC BY 4.0",
+        "text_redistributable": True,
+        "evidence_modified": False,
+        "not_scored": ["S2", "S4"],
     }
 
 
