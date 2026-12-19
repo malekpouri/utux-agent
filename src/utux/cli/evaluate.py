@@ -10,6 +10,7 @@ from utux.errors import UtuxError
 from utux.evalkit import scoring
 from utux.evalkit.evaluation_record import Configuration
 from utux.evalkit.gold import GoldSplit
+from utux.evalkit.report import write_dev_report
 
 eval_app = typer.Typer(help="Score the verification protocol on a frozen gold release.")
 
@@ -102,3 +103,37 @@ def verify(
         raise typer.Exit(code=1) from error
     for line in result.lines():
         typer.echo(line)
+
+
+@eval_app.command("report")
+def report(
+    evaluation: Annotated[
+        Path, typer.Option("--evaluation", help="The evaluation's directory, <out>/ev-NNNN.")
+    ],
+    gold: Annotated[Path, typer.Option("--gold", help="The frozen release the evaluation scored.")],
+    sources: Annotated[
+        Path | None,
+        typer.Option(
+            "--sources", help="The source texts by hash. Default: sources/ beside --gold."
+        ),
+    ] = None,
+    run: Annotated[
+        str, typer.Option("--run", help="The run, <configuration>-r<number>.")
+    ] = "full-r1",
+) -> None:
+    """Write report.md for one dev run: per-step scores, error groups and passage boundaries.
+
+    The report holds item ids and numbers only, never a claim or a source text.
+    A test evaluation is refused.
+    """
+    try:
+        path = write_dev_report(
+            evaluation,
+            gold=gold,
+            sources=sources if sources is not None else gold.parent / "sources",
+            run=run,
+        )
+    except UtuxError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(f"Wrote {path}")
