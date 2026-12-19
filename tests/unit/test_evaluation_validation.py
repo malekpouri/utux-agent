@@ -24,7 +24,7 @@ LOOKS = "evaluations/test-looks.jsonl"
 
 
 def _line(contract: str, name: str, **changes: object) -> str:
-    return json.dumps({**read_valid(contract, name), **changes}) + "\n"
+    return json.dumps({**read_valid(contract, f"{name}.json"), **changes}) + "\n"
 
 
 def _project(tmp_path: Path, *, split: str = "dev") -> Path:
