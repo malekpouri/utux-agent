@@ -45,6 +45,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from utux.budget.accounting import CostTotals, summarize_costs, usd
 from utux.errors import (
     BaselineAnswerError,
@@ -94,6 +96,7 @@ from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelProvider
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
+    CheckedText,
     ClaimKind,
     ClaimStatus,
     ScopeFlag,
@@ -605,6 +608,19 @@ def read_source_texts(items: Sequence[GoldItem], sources: Path) -> dict[str, str
     return texts
 
 
+SOURCE_VERSION_OF_TEXT: dict[CheckedText, SourceVersion] = {
+    CheckedText.ABSTRACT: SourceVersion.INDEX_ABSTRACT,
+    CheckedText.FULL_TEXT: SourceVersion.PUBLISHER,
+}
+"""The source version of a release source's in-memory record, by the text its pair checks.
+
+A release does not record which version of a source its text came from,
+and no step reads it; the steps read `stored_text`. Gold v0 holds abstracts
+and tables rendered as text, checked as `full_text`, which the record's
+contract allows only beside a version other than an index abstract.
+"""
+
+
 def _stored(pair: GoldPair, text: str, retrieved_at: str) -> StoredSource:
     """A source in memory, as the steps read it; it is never written to a project."""
     record = SourceRecord(
@@ -613,7 +629,7 @@ def _stored(pair: GoldPair, text: str, retrieved_at: str) -> StoredSource:
         url="https://gold.invalid/source",
         licence="gold release",
         redistribution=Redistribution.NONE,
-        source_version=SourceVersion.INDEX_ABSTRACT,
+        source_version=SOURCE_VERSION_OF_TEXT[pair.checked_text],
         retrieval_route="gold_release",
         retrieved_at=retrieved_at,
         stored_text=pair.checked_text,
@@ -628,6 +644,34 @@ def _stored(pair: GoldPair, text: str, retrieved_at: str) -> StoredSource:
         venue=None,
     )
     return StoredSource(record, text)
+
+
+def stored_sources(
+    items: Sequence[GoldItem], texts: Mapping[str, str], retrieved_at: str
+) -> dict[str, StoredSource]:
+    """The in-memory source of every pair of the items, by pair id, each checked by its contract.
+
+    Called before the estimate, so that a source the steps could not read
+    stops the evaluation before any model call or file.
+
+    Raises:
+        GoldSetError: A pair's source breaks the source record's contract;
+            one line naming the source, the pair and the problem.
+    """
+    found: dict[str, StoredSource] = {}
+    for pair in (p for item in items for claim in item.claims for p in claim.pairs):
+        try:
+            found[pair.pair_id] = _stored(pair, texts[pair.text_hash], retrieved_at)
+        except ValidationError as error:
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in e['loc']) or 'record'}: {e['msg']}"
+                for e in error.errors()
+            )
+            raise GoldSetError(
+                f"the source {pair.source_id} of pair {pair.pair_id} "
+                f"({pair.checked_text.value}) cannot be read: {problems}"
+            ) from error
+    return found
 
 
 # The estimate -----------------------------------------------------------------------------------
@@ -914,6 +958,7 @@ def _run(
     *,
     items: Sequence[GoldItem],
     texts: Mapping[str, str],
+    sources: Mapping[str, StoredSource],
     models: Mapping[str, str],
     roles: Mapping[str, str],
     config: ProjectConfig,
@@ -924,7 +969,6 @@ def _run(
     write_predictions: bool,
     seed: int,
     replicates: int,
-    retrieved_at: str,
     hide_small_groups: bool,
 ) -> RunScore:
     from utux.workspace.model_calls import LoggedModelCaller
@@ -941,7 +985,7 @@ def _run(
     outputs: dict[str, _ClaimOutput] = {}
     for item in items:
         for claim in item.claims:
-            stored = [_stored(p, texts[p.text_hash], retrieved_at) for p in claim.pairs]
+            stored = [sources[p.pair_id] for p in claim.pairs]
             if configuration is Configuration.SINGLE_MODEL:
                 outputs[claim.claim_id] = _baseline_claim(claim, stored, caller, models["baseline"])
             else:
@@ -1122,8 +1166,9 @@ def evaluate_release(
         EvaluationRefusedError: The run may not start: a test look not
             confirmed or before the lock, runs out of range, an unknown price,
             or an estimate over the budget. Nothing was called or written.
-        GoldSetError: `out` is inside a git work tree, or a source text is
-            missing or does not match its hash.
+        GoldSetError: `out` is inside a git work tree, a source text is
+            missing or does not match its hash, or a source breaks the
+            source record's contract. Nothing was called or written.
         BudgetExhaustedError: The budget ran out during a run.
     """
     _refuse_before_start(split, runs, test_look, repository)
@@ -1140,6 +1185,8 @@ def evaluate_release(
     if not items:
         raise EvaluationRefusedError(f"the release has no {split.value} items")
     texts = read_source_texts(items, sources)
+    started = _stamp(clock())
+    stored = stored_sources(items, texts, retrieved_at=started)
     estimate = estimate_evaluation(out, items, roles, chosen_configurations, runs)
     if estimate.unknown_models and not allow_unknown_cost:
         raise EvaluationRefusedError(
@@ -1161,7 +1208,6 @@ def evaluate_release(
     evaluation_id = _next_id(out)
     directory = out / evaluation_id
     directory.mkdir()
-    started = _stamp(clock())
     content_hash = hash_file(release)
     earlier_looks = 0
     if split is GoldSplit.TEST:
@@ -1222,7 +1268,6 @@ def evaluate_release(
     }
     record["test_look"] = {"earlier_looks": earlier_looks} if split is GoldSplit.TEST else None
     spent = Decimal(0)
-    retrieved_at = started
     for configuration in chosen_configurations:
         for number in range(1, runs + 1):
             run_dir = directory / "runs" / f"{configuration.value}-r{number}"
@@ -1231,6 +1276,7 @@ def evaluate_release(
                 number,
                 items=items,
                 texts=texts,
+                sources=stored,
                 models=summaries[configuration].models,
                 roles=roles,
                 config=config,
@@ -1241,7 +1287,6 @@ def evaluate_release(
                 write_predictions=split is GoldSplit.DEV,
                 seed=seed,
                 replicates=replicates,
-                retrieved_at=retrieved_at,
                 hide_small_groups=split is GoldSplit.TEST,
             )
             spent += score.cost.known_usd
