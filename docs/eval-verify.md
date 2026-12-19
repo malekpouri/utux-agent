@@ -169,3 +169,59 @@ look against its contract. It also checks that a record is in the
 directory of its own id, and that a test evaluation has no
 `predictions.jsonl` (`predictions_on_test`). The runs' `events.jsonl` files
 are logs of model calls, not the project log, and are not read as one.
+
+## utux eval report: the report of one dev run
+
+```text
+utux eval report --evaluation DIR --gold RELEASE [--sources DIR] [--run full-r1]
+```
+
+The command writes `report.md` into the evaluation's directory, beside
+`evaluation.json`, and prints only its path. Task M2-18; the decisions are
+the maintainer's of 2026-12-19, and the code is `utux.evalkit.report`.
+
+- `--evaluation` is the evaluation's directory, `DIR/ev-NNNN`.
+- `--gold` is the release it scored; its content hash must match the
+  record's.
+- `--sources` defaults to `sources/` beside the release.
+- `--run` is the run, `<configuration>-r<number>`, as its directory under
+  `runs/` is named.
+
+It refuses a test evaluation, which has no predictions in any case. It also
+refuses a release other than the one scored, and a run that does not exist.
+
+**Item ids only.** The report holds item ids and numbers, never a claim or a
+source text, so that it can be shared: SciFact texts are not
+redistributable.
+
+What it holds:
+
+- **Per-step scores.** Ambiguous claims are left out, and their number is
+  stated.
+  - S2's retrieval and selection.
+  - S3's agreement labels, with a confusion table of reference against
+    predicted labels; `none` is a pair that got no label.
+  - S4's scope flags, on the pairs of items scored on S4.
+  - S5's labels with their confusion table, and the kappa between S3 and
+    S5.
+  - S6's headline metrics with their intervals, the per-status scores, and
+    a confusion table of reference against predicted status.
+
+  A step that the configuration does not run says so.
+- **Error groups**, each ranked by size, then by name. Each group lists up
+  to five item ids, the lowest first.
+  - Wrong statuses, by reference and predicted status.
+  - Failures, by reason.
+  - Pairs where S3 and S5 disagree, by their two labels.
+- **Passage boundaries after a single capital letter**, such as an author's
+  initial ("J. Smith"). This is the known limitation of `passages@1`
+  (`docs/passages.md`). The report counts:
+  - the distinct source texts of the dev pairs;
+  - their passage boundaries;
+  - the boundaries after a single capital letter and a full stop;
+  - of those, the boundaries at the edge of a reference evidence passage,
+    with up to five item ids.
+
+  Gold evidence spans are whole passages, so a boundary is never inside
+  one. A boundary at the edge of a reference passage is where a cut
+  sentence can make a correct quote fail S2.
