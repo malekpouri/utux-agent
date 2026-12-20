@@ -54,6 +54,13 @@ RECORD_INVALID: list[Row] = [
         "small_group_on_test",
     ),
     ("more_runs_than_stated.json", "configurations.full.runs", "more_runs_than_stated"),
+    ("paired_run_zero.json", "paired.single_model.0.run", "greater_than"),
+    (
+        "paired_cost_with_unknown_calls.json",
+        "paired.single_model.0.cost_usd",
+        "cost_with_unknown_calls",
+    ),
+    ("paired_cost_missing.json", "paired.single_model.0.cost_usd", "cost_missing"),
 ]
 PREDICTION_INVALID: list[Row] = [
     ("missing_status.json", "status", "missing"),
@@ -248,3 +255,22 @@ def test_trace_invalid_fixture_table() -> None:
 @pytest.mark.parametrize("row", TRACE_INVALID, ids=lambda r: r[0])
 def test_trace_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
     check_invalid("evaluation_trace", load_evaluation_trace, row)
+
+
+def test_a_record_without_paired_comparisons_still_reads() -> None:
+    """Records written before M2-20 have no `paired` key; it reads as none."""
+    document = read_valid("evaluation_record", "dev.json")
+    del document["paired"]
+    record = EvaluationRecord.validate_document(document, "dev.json")
+    assert record.paired == {}
+
+
+def test_a_dev_record_reads_its_paired_comparison() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "dev.json")
+    (paired,) = record.paired[Configuration.SINGLE_MODEL]
+    assert paired.run == 1
+    assert paired.claims == 4
+    assert paired.cost_unknown_calls == 0
+    assert paired.cost_usd is not None
+    assert paired.cost_usd.estimate == -0.00275
+    assert paired.model_time_ms.estimate == -687.5

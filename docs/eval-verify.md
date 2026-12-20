@@ -144,6 +144,27 @@ runs. Against the full protocol, each other configuration gets an exact
 McNemar test per run index, on whether each claim's status matches the
 reference. A claim left `unverified` is not a match.
 
+Cost and time are compared with a paired bootstrap (RFC-002 section 8,
+step 6; M2-20, maintainer, 2026-12-20). For each other configuration and
+run index against the full protocol:
+
+- Each claim's cost and model time come from its own `model_call` events:
+  a run splits its events by the claims' call counts, as each call writes
+  one event. Cost follows the rules of `utux cost`: a local provider's
+  unpriced call counts as zero, an external one's as unknown. Model time is
+  the sum of the calls' `duration_ms`; wall-clock time is not logged.
+- The statistic is the mean per-claim difference, the configuration minus
+  the full protocol, over every claim run, ambiguous ones included. Its
+  interval is the cluster bootstrap with the same clusters, seed and
+  replicates as the other intervals.
+- The cost comparison is not computable when any call of either run had an
+  unknown cost; the record gives the number of such calls. Model time is
+  always compared.
+
+`evaluation.json` holds the comparisons as `paired`, beside `mcnemar`;
+records written before M2-20 have no `paired` key. The command prints one
+line for each.
+
 The false-verified rate re-weighted to the status mix of system-generated
 items (RFC-002 section 7) is reported as not computable, because v0 has no
 system-generated items.
@@ -176,7 +197,8 @@ no trace (maintainer, 2026-12-20).
 - each configuration's model ids, and whether it is the same-model baseline;
 - the release's file name, content hash and version, the split, the seed
   and the runs;
-- the estimate, each run's numbers, the McNemar tests and the notes;
+- the estimate, each run's numbers, the McNemar tests, the paired bootstrap
+  of cost and model time, and the notes;
 - on the test split, the number of earlier looks (`test_look`, null on dev).
 
 The bootstrap uses 1000 replicates. This is fixed in the code and written

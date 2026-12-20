@@ -17,8 +17,10 @@ verified coverage 2/2, review load 0/4.
 """
 
 import importlib
+import itertools
 import json
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -885,3 +887,108 @@ def test_a_test_look_keeps_no_trace(project: Path, tmp_path: Path) -> None:
     release = _write_release(tmp_path / "release")
     result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
     assert not list(result.directory.glob("runs/*/traces"))
+
+
+# The paired bootstrap for cost and time (M2-20; RFC-002 section 8, step 6) -----------------------
+
+
+def _ticking() -> Callable[[], float]:
+    """A monotonic clock that moves 0.25 s at each reading: 250 ms per call, read twice."""
+    ticks = itertools.count()
+    return lambda: next(ticks) * 0.25
+
+
+def test_paired_bootstrap_of_cost_and_model_time(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Baseline minus full, per claim, by hand.
+
+    Calls per dev claim (G9100 to G9103): full 4, 4, 3, 4 (G9102 skips S4);
+    s1_s3 2 each; single_model 1 each. At 0.001 USD and 250 ms per call:
+    s1_s3 minus full is -0.002, -0.002, -0.001, -0.002 USD, mean -0.00175,
+    and -500, -500, -250, -500 ms, mean -437.5; single_model minus full is
+    -0.003, -0.003, -0.002, -0.003 USD, mean -0.00275, and -750, -750,
+    -500, -750 ms, mean -687.5. Each claim is its own cluster, so every
+    bootstrap mean lies between the smallest and largest difference.
+    """
+    configurations = (Configuration.FULL, Configuration.SINGLE_MODEL, Configuration.S1_S3)
+    result = _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        _provider(),
+        configurations=configurations,
+        call_clock=_ticking(),
+    )
+    expected = {
+        Configuration.S1_S3: (-0.00175, (-0.002, -0.001), -437.5, (-500.0, -250.0)),
+        Configuration.SINGLE_MODEL: (-0.00275, (-0.003, -0.002), -687.5, (-750.0, -500.0)),
+    }
+    assert set(result.paired) == set(expected)
+    for configuration, (cost, cost_range, time, time_range) in expected.items():
+        (paired,) = result.paired[configuration]
+        assert paired.run == 1
+        assert paired.claims == 4
+        assert paired.cost_unknown_calls == 0
+        assert paired.cost_usd is not None
+        assert paired.cost_usd.estimate == pytest.approx(cost)
+        assert paired.cost_usd.lower is not None
+        assert paired.cost_usd.upper is not None
+        assert cost_range[0] - 1e-12 <= paired.cost_usd.lower <= cost
+        assert cost <= paired.cost_usd.upper <= cost_range[1] + 1e-12
+        assert paired.model_time_ms.estimate == pytest.approx(time)
+        assert paired.model_time_ms.lower is not None
+        assert paired.model_time_ms.upper is not None
+        assert time_range[0] <= paired.model_time_ms.lower <= time
+        assert time <= paired.model_time_ms.upper <= time_range[1]
+        assert paired.cost_usd.used == paired.model_time_ms.used == 50
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    (stored,) = record.paired[Configuration.S1_S3]
+    assert stored.model_time_ms.estimate == pytest.approx(-437.5)
+    lines = result.lines()
+    line = next(x for x in lines if x.startswith("Paired bootstrap, s1_s3 minus full, run 1"))
+    assert "cost per claim -0.00175 USD" in line
+    assert "model time per claim -437.5 ms" in line
+
+
+class ExternalFakeProvider(FakeProvider):
+    """The fake provider, reported as external, so that an unpriced call has an unknown cost."""
+
+    @property
+    def is_external(self) -> bool:
+        return True
+
+
+def test_an_unknown_cost_leaves_the_cost_comparison_not_computable(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """An external provider that reports no price: 15 full and 8 s1_s3 calls of unknown cost.
+
+    A local provider's unpriced call counts as zero (`CostTotals`), so the
+    fake is made external here. Time is still compared.
+    """
+    provider = ExternalFakeProvider(list(DEV_SPECS + TEST_SPECS), cost_usd=None)
+    result = _evaluate(
+        project,
+        release,
+        tmp_path / "out",
+        provider,
+        configurations=(Configuration.FULL, Configuration.S1_S3),
+        call_clock=_ticking(),
+    )
+    (paired,) = result.paired[Configuration.S1_S3]
+    assert paired.cost_usd is None
+    assert paired.cost_unknown_calls == 23
+    assert paired.model_time_ms.estimate == pytest.approx(-437.5)
+    line = next(x for x in result.lines() if x.startswith("Paired bootstrap, s1_s3"))
+    assert "cost not computable (23 calls of unknown cost)" in line
+
+
+def test_no_paired_comparison_without_the_full_protocol(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(
+        project, release, tmp_path / "out", _provider(), configurations=(Configuration.S1_S3,)
+    )
+    assert result.paired == {}
+    assert load_evaluation_record(result.directory / "evaluation.json").paired == {}

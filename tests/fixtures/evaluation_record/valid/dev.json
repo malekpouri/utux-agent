@@ -2234,5 +2234,28 @@
       }
     ]
   },
-  "test_look": null
+  "test_look": null,
+  "paired": {
+    "single_model": [
+      {
+        "run": 1,
+        "claims": 4,
+        "cost_usd": {
+          "estimate": -0.00275,
+          "lower": -0.003,
+          "upper": -0.0025,
+          "used": 50,
+          "undefined": 0
+        },
+        "cost_unknown_calls": 0,
+        "model_time_ms": {
+          "estimate": -687.5,
+          "lower": -750.0,
+          "upper": -625.0,
+          "used": 50,
+          "undefined": 0
+        }
+      }
+    ]
+  }
 }
