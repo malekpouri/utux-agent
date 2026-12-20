@@ -35,6 +35,7 @@ protocol, and its cost. On the dev split each run also writes its
 per-claim predictions, for error analysis.
 """
 
+import os
 import re
 import statistics
 import subprocess
@@ -52,6 +53,7 @@ from utux.errors import (
     BaselineAnswerError,
     BudgetExhaustedError,
     EvaluationRefusedError,
+    EvaluationStoppedError,
     EvidenceLocalisationError,
     GoldSetError,
     ModelProviderError,
@@ -93,7 +95,7 @@ from utux.evalkit.metrics import (
 )
 from utux.evalkit.public import ensure_outside_git
 from utux.events.log import EventLog
-from utux.interfaces.model_provider import ModelProvider
+from utux.interfaces.model_provider import ModelProvider, ModelRequest, ModelResponse
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
     CheckedText,
@@ -107,8 +109,10 @@ from utux.schemas.project_config import Budget, ProjectConfig, load_project_conf
 from utux.schemas.source_record import Redistribution, SourceRecord, SourceVersion
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
+from utux.verification.claims import ModelCaller
 from utux.verification.decide import SourceInput, SourceVerdict, combine
 from utux.verification.evidence import FULL_TEXT_K
+from utux.verification.independent import scrub_provider_text
 from utux.verification.record import CHECK
 from utux.verification.support import (
     PROMPTS,
@@ -552,6 +556,13 @@ def _run_lines(run: RunScore) -> list[str]:
             else ""
         )
     ]
+    failures = claims.failure_rate
+    if failures.denominator and failures.numerator / failures.denominator > MAX_FAILURE_SHARE:
+        lines.append(
+            f"  Warning: {failures.numerator} of {failures.denominator} claims failed "
+            f"(failure rate {failures.numerator / failures.denominator:.4g}); the numbers of "
+            "this run are not meaningful"
+        )
     for name in HEADLINE:
         if name == "status_macro_f1":
             text = _number(claims.status.macro_f1)
@@ -725,6 +736,66 @@ def estimate_evaluation(
             if calls:
                 total += calls * sum(costs[model], Decimal(0)) / len(costs[model])
     return Estimate(sum(per_model.values()), dict(per_model), total, unknown)
+
+
+MAX_CONSECUTIVE_FAILURES = 5
+"""Failed model calls in a row after which an evaluation stops (maintainer, 2026-12-19)."""
+
+MAX_FAILURE_SHARE = 0.5
+"""Above this failure rate a finished run's lines open with a warning (maintainer, 2026-12-19)."""
+
+
+@dataclass
+class _FailureStreak:
+    """The failed model calls in a row, across the runs of one evaluation."""
+
+    count: int = 0
+
+
+@dataclass
+class _WatchedCaller:
+    """A model caller that stops the evaluation after too many failed calls in a row.
+
+    A call that raises `ModelProviderError` is a failed call; any call that
+    returns resets the streak. The stop is an `EvaluationStoppedError`, which
+    no step catches, so it ends the evaluation instead of leaving one more
+    claim unverified.
+    """
+
+    inner: ModelCaller
+    streak: _FailureStreak
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        """Make one model call through the logged caller."""
+        try:
+            response = self.inner.call(
+                request, actor=actor, prompt_version=prompt_version, retry_reason=retry_reason
+            )
+        except ModelProviderError as error:
+            self.streak.count += 1
+            if self.streak.count >= MAX_CONSECUTIVE_FAILURES:
+                raise EvaluationStoppedError(_stop_message(error)) from error
+            raise
+        self.streak.count = 0
+        return response
+
+
+def _stop_message(error: ModelProviderError) -> str:
+    """One line naming the last failure: its type, HTTP status and the provider's message."""
+    status = "none" if error.http_status is None else str(error.http_status)
+    message = scrub_provider_text(error.provider_message or str(error)) or "none"
+    return (
+        f"the evaluation stopped after {MAX_CONSECUTIVE_FAILURES} consecutive failed model "
+        f"calls; the last: {type(error).__name__}, HTTP {status}, provider message: {message}. "
+        "No evaluation.json was written"
+    )
 
 
 # One run ---------------------------------------------------------------------------------------
@@ -970,6 +1041,7 @@ def _run(
     seed: int,
     replicates: int,
     hide_small_groups: bool,
+    streak: _FailureStreak,
 ) -> RunScore:
     from utux.workspace.model_calls import LoggedModelCaller
 
@@ -978,7 +1050,9 @@ def _run(
     directory.mkdir(parents=True, exist_ok=True)
     log_path = directory / "events.jsonl"
     budget = Budget(total_usd=float(budget_left), allow_unknown_cost=allow_unknown_cost)
-    caller = LoggedModelCaller(EventLog(log_path), provider, config.data_policy, budget)
+    caller = _WatchedCaller(
+        LoggedModelCaller(EventLog(log_path), provider, config.data_policy, budget), streak
+    )
     run_roles = dict(roles)
     if configuration is Configuration.SAME_MODEL:
         run_roles["verifier_s5"] = run_roles["verifier_s3"]
@@ -1081,7 +1155,18 @@ def _mcnemar(items: Sequence[GoldItem], full: RunScore, other: RunScore) -> McNe
 
 
 def evaluation_provider(config: ProjectConfig) -> ModelProvider:
-    """The model provider of the system configuration's profile."""
+    """The model provider of the system configuration's profile.
+
+    Raises:
+        EvaluationRefusedError: The profile's provider needs an API key and
+            its variable is not set, or holds only whitespace. No call is made.
+    """
+    variable = profiles.key_variable_for_profile(config.profile)
+    if variable is not None and not os.environ.get(variable, "").strip():
+        raise EvaluationRefusedError(
+            f"{variable} is not set: the {config.profile} profile's provider needs it. "
+            "No model call was made"
+        )
     return profiles.provider_for_profile(
         config.profile, local_base_url=config.local_server.base_url
     )
@@ -1165,11 +1250,14 @@ def evaluate_release(
     Raises:
         EvaluationRefusedError: The run may not start: a test look not
             confirmed or before the lock, runs out of range, an unknown price,
-            or an estimate over the budget. Nothing was called or written.
+            an estimate over the budget, or the profile's API key not set.
+            Nothing was called or written.
         GoldSetError: `out` is inside a git work tree, a source text is
             missing or does not match its hash, or a source breaks the
             source record's contract. Nothing was called or written.
         BudgetExhaustedError: The budget ran out during a run.
+        EvaluationStoppedError: Five model calls in a row failed. The runs'
+            model-call logs are kept; no evaluation.json is.
     """
     _refuse_before_start(split, runs, test_look, repository)
     if budget_usd <= 0:
@@ -1268,32 +1356,39 @@ def evaluate_release(
     }
     record["test_look"] = {"earlier_looks": earlier_looks} if split is GoldSplit.TEST else None
     spent = Decimal(0)
-    for configuration in chosen_configurations:
-        for number in range(1, runs + 1):
-            run_dir = directory / "runs" / f"{configuration.value}-r{number}"
-            score = _run(
-                configuration,
-                number,
-                items=items,
-                texts=texts,
-                sources=stored,
-                models=summaries[configuration].models,
-                roles=roles,
-                config=config,
-                provider=model_provider,
-                directory=run_dir,
-                budget_left=budget_usd - spent,
-                allow_unknown_cost=allow_unknown_cost,
-                write_predictions=split is GoldSplit.DEV,
-                seed=seed,
-                replicates=replicates,
-                hide_small_groups=split is GoldSplit.TEST,
-            )
-            spent += score.cost.known_usd
-            summaries[configuration].runs.append(score)
-            record["configurations"] = {c.value: s.to_json() for c, s in summaries.items()}
-            _write_record(directory, record)
-            report(f"Done: {configuration.value}, run {number}")
+    streak = _FailureStreak()
+    try:
+        for configuration in chosen_configurations:
+            for number in range(1, runs + 1):
+                run_dir = directory / "runs" / f"{configuration.value}-r{number}"
+                score = _run(
+                    configuration,
+                    number,
+                    items=items,
+                    texts=texts,
+                    sources=stored,
+                    models=summaries[configuration].models,
+                    roles=roles,
+                    config=config,
+                    provider=model_provider,
+                    directory=run_dir,
+                    budget_left=budget_usd - spent,
+                    allow_unknown_cost=allow_unknown_cost,
+                    write_predictions=split is GoldSplit.DEV,
+                    seed=seed,
+                    replicates=replicates,
+                    hide_small_groups=split is GoldSplit.TEST,
+                    streak=streak,
+                )
+                spent += score.cost.known_usd
+                summaries[configuration].runs.append(score)
+                record["configurations"] = {c.value: s.to_json() for c, s in summaries.items()}
+                _write_record(directory, record)
+                report(f"Done: {configuration.value}, run {number}")
+    except EvaluationStoppedError:
+        # A stopped evaluation keeps its runs' model-call logs, but no record of metrics.
+        (directory / EVALUATION_FILE).unlink(missing_ok=True)
+        raise
     mcnemar: dict[Configuration, tuple[McNemar, ...]] = {}
     if Configuration.FULL in summaries:
         full_runs = summaries[Configuration.FULL].runs

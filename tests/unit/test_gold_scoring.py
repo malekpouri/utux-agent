@@ -37,7 +37,13 @@ from eval_fakes import write_release as _write_release
 from mcp_fakes import new_project, synthetic_git_identity
 from test_support_check import MODELS, _configure
 
-from utux.errors import BudgetExhaustedError, EvaluationRefusedError, GoldSetError
+from utux.errors import (
+    BudgetExhaustedError,
+    EvaluationRefusedError,
+    EvaluationStoppedError,
+    GoldSetError,
+    ModelAuthenticationError,
+)
 from utux.evalkit.evaluation_record import (
     SMALL_GROUP,
     EvaluationLook,
@@ -53,7 +59,9 @@ from utux.evalkit.scoring import (
     evaluate_release,
     protocol_lock_problem,
 )
+from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.schemas.claim_ledger import CheckedText
+from utux.schemas.project_config import load_project_config
 from utux.schemas.source_record import SourceVersion
 from utux.workspace.hashing import hash_file
 
@@ -656,3 +664,114 @@ def test_a_source_that_fails_its_record_stops_the_run_before_any_call(
     assert provider.requests == []
     assert reports == []
     assert not (tmp_path / "out").exists()
+
+
+# Failed model calls (pilot step 1, second attempt, 2026-12-19) ----------------------------------
+
+SECRET = "sk-synthetic-not-a-real-key-0000"
+
+
+class FailingProvider(FakeProvider):
+    """Fails every call for the claims of `failing` item ids, as a refused key would."""
+
+    def __init__(self, specs: tuple[Spec, ...], failing: frozenset[str]) -> None:
+        super().__init__(list(specs))
+        self.failing = failing
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        user = request.messages[-1].content
+        spec = next(s for s in self.specs if s.claim in user)
+        if spec.item_id in self.failing:
+            self.requests.append(("failed", spec.item_id))
+            raise ModelAuthenticationError(
+                "synthetic: HTTP 401: synthetic refusal",
+                http_status=401,
+                provider_message=f"synthetic refusal of key {SECRET}",
+            )
+        return super().complete(request)
+
+
+def test_five_consecutive_failed_calls_stop_the_evaluation(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One line naming the last failure, with any key scrubbed; no evaluation.json."""
+    monkeypatch.setenv("SYNTHETIC_API_KEY", SECRET)
+    specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(30, 37))
+    release = _write_release(tmp_path / "release", specs)
+    provider = FailingProvider(specs, frozenset(s.item_id for s in specs))
+    with pytest.raises(EvaluationStoppedError) as raised:
+        _evaluate(project, release, tmp_path / "out", provider)
+    message = str(raised.value)
+    assert "\n" not in message
+    assert "5 consecutive failed model calls" in message
+    assert "ModelAuthenticationError" in message
+    assert "HTTP 401" in message
+    assert "synthetic refusal of key [redacted]" in message
+    assert SECRET not in message
+    assert len(provider.requests) == 5
+    assert not list((tmp_path / "out").glob("ev-*/evaluation.json"))
+
+
+def test_failures_that_are_not_consecutive_finish_the_run_with_a_warning(
+    project: Path, tmp_path: Path
+) -> None:
+    """Four failed claims, one that succeeds, four more: no stop, and a warning line.
+
+    Each failed claim is one failed call, at S2. Eight of nine claims fail,
+    a failure rate above one half, so the run's lines open with a warning.
+    """
+    specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(40, 49))
+    release = _write_release(tmp_path / "release", specs)
+    failing = frozenset(s.item_id for s in specs if s.number != 44)
+    provider = FailingProvider(specs, failing)
+    result = _evaluate(project, release, tmp_path / "out", provider)
+    run = result.summaries[Configuration.FULL].runs[0]
+    assert run.evaluation.claims.failure_rate.numerator == 8
+    lines = result.lines()
+    header = next(i for i, line in enumerate(lines) if line.startswith("full, run 1"))
+    warning = lines[header + 1]
+    assert warning.startswith("  Warning: ")
+    assert "8 of 9 claims failed" in warning
+    assert "not meaningful" in warning
+    assert (result.directory / "evaluation.json").exists()
+
+
+def test_a_failure_rate_of_one_half_has_no_warning(project: Path, tmp_path: Path) -> None:
+    specs = (Spec(50, "dev", "verified", "entails"), Spec(51, "dev", "verified", "entails"))
+    release = _write_release(tmp_path / "release", specs)
+    provider = FailingProvider(specs, frozenset({"G9150"}))
+    result = _evaluate(project, release, tmp_path / "out", provider)
+    assert result.summaries[Configuration.FULL].runs[0].evaluation.claims.failure_rate.value == 0.5
+    assert not any("Warning" in line for line in result.lines())
+
+
+def test_a_clean_run_has_no_warning(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(project, release, tmp_path / "out", _provider())
+    assert not any("Warning" in line for line in result.lines())
+
+
+def test_the_profile_s_key_must_be_set_before_any_call(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default profile's provider, OpenRouter, needs OPENROUTER_API_KEY; refused at once."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(EvaluationRefusedError) as raised:
+        _evaluate(project, release, tmp_path / "out", None)  # type: ignore[arg-type]
+    message = str(raised.value)
+    assert "\n" not in message
+    assert "OPENROUTER_API_KEY is not set" in message
+    assert not (tmp_path / "out").exists()
+
+
+def test_an_empty_key_is_not_set(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "  ")
+    with pytest.raises(EvaluationRefusedError, match="OPENROUTER_API_KEY is not set"):
+        scoring.evaluation_provider(load_project_config(project / "utux.yaml"))
+
+
+def test_the_local_profile_needs_no_key(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    config = load_project_config(project / "utux.yaml").model_copy(update={"profile": "local"})
+    assert scoring.evaluation_provider(config).name == "ollama"
