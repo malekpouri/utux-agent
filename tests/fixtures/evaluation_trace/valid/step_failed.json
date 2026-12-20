@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "claim_id": "G9100-c1",
+  "configuration": "full",
+  "run": 1,
+  "calls": [
+    {
+      "actor": "agent:verifier-s2",
+      "prompt_version": "evidence-selection@1",
+      "model": "synthetic/model-a",
+      "retry_reason": null,
+      "raw_output": "{\"candidates\": []}",
+      "error": null
+    },
+    {
+      "actor": "agent:verifier-s3",
+      "prompt_version": "semantic-agreement@1",
+      "model": "synthetic/model-a",
+      "retry_reason": null,
+      "raw_output": null,
+      "error": {
+        "type": "ModelAuthenticationError",
+        "http_status": 401,
+        "message": "synthetic refusal of key [redacted]"
+      }
+    }
+  ],
+  "steps": {
+    "_step": "s3"
+  },
+  "failed_step": "s3",
+  "failure": {
+    "type": "ModelAuthenticationError",
+    "http_status": 401,
+    "message": "synthetic: HTTP 401: synthetic refusal"
+  }
+}

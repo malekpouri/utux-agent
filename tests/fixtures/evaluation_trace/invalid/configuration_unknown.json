@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "claim_id": "G9101-c1",
+  "configuration": "two_models",
+  "run": 1,
+  "calls": [
+    {
+      "actor": "agent:verifier-s2",
+      "prompt_version": "evidence-selection@1",
+      "model": "synthetic/model-a",
+      "retry_reason": null,
+      "raw_output": "{\"candidates\": []}",
+      "error": null
+    }
+  ],
+  "steps": {
+    "_step": "s2",
+    "s2": {
+      "retrieved": {
+        "synthetic:eval-g9101": [
+          "p-00000000-0"
+        ]
+      },
+      "localisation": {
+        "candidates": [],
+        "no_text": [],
+        "discarded": {},
+        "reason": "no_evidence_found"
+      }
+    },
+    "s6": {
+      "claim": {
+        "status": "insufficient_evidence"
+      }
+    }
+  },
+  "failed_step": null,
+  "failure": null
+}
