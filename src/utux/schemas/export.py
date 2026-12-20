@@ -18,7 +18,12 @@ from utux.evalkit.annotation import (
     LabellingWork,
     ReferenceClaims,
 )
-from utux.evalkit.evaluation_record import EvaluationLook, EvaluationPrediction, EvaluationRecord
+from utux.evalkit.evaluation_record import (
+    EvaluationLook,
+    EvaluationPrediction,
+    EvaluationRecord,
+    EvaluationTrace,
+)
 from utux.evalkit.existence_items import ExistenceItem
 from utux.evalkit.gold import GoldItem
 from utux.schemas.approval import ApprovalRequest, ApprovalResponse
@@ -68,6 +73,7 @@ CONTRACTS: dict[str, type[ContractDocument]] = {
     "evaluation_record": EvaluationRecord,
     "evaluation_prediction": EvaluationPrediction,
     "test_look": EvaluationLook,
+    "evaluation_trace": EvaluationTrace,
 }
 """Every file contract, by the name used for its schema file."""
 

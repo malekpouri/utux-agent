@@ -69,7 +69,10 @@ from utux.evalkit.evaluation_record import (
     EvaluationLook,
     EvaluationPrediction,
     EvaluationRecord,
+    EvaluationTrace,
     PredictionPairPart,
+    TraceCallPart,
+    TraceErrorPart,
 )
 from utux.evalkit.gold import GoldClaim, GoldItem, GoldPair, GoldSplit, NotScored, read_gold_release
 from utux.evalkit.intervals import (
@@ -96,6 +99,7 @@ from utux.evalkit.metrics import (
 from utux.evalkit.public import ensure_outside_git
 from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelProvider, ModelRequest, ModelResponse
+from utux.interfaces.tool_provider import JsonValue
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
     CheckedText,
@@ -112,7 +116,7 @@ from utux.sources.store import StoredSource
 from utux.verification.claims import ModelCaller
 from utux.verification.decide import SourceInput, SourceVerdict, combine
 from utux.verification.evidence import FULL_TEXT_K
-from utux.verification.independent import scrub_provider_text
+from utux.verification.independent import redact_secrets, scrub_provider_text
 from utux.verification.record import CHECK
 from utux.verification.support import (
     PROMPTS,
@@ -143,6 +147,8 @@ DEFAULT_REPLICATES = 1000
 RE_ASK_FACTOR = 2
 """The upper bound of the estimate assumes one re-ask per step: twice the estimate."""
 EVALUATION_FILE = "evaluation.json"
+TRACES_DIRECTORY = "traces"
+"""A dev run's directory of claim traces, `runs/<run>/traces/<claim_id>.json`."""
 LOOKS_FILE = "test-looks.jsonl"
 PREDICTIONS_FILE = "predictions.jsonl"
 SCHEMA_VERSION = EvaluationRecord.SCHEMA_VERSION
@@ -803,14 +809,144 @@ def _stop_message(error: ModelProviderError) -> str:
 
 @dataclass
 class _ClaimOutput:
+    """What one claim gave: its prediction, each step's scores, and its trace.
+
+    The per-step scores (S2's retrieval and candidates, S3's and S5's
+    labels) come from the steps that ran, also when a later step failed;
+    the status is S6's, or unverified on a failure (maintainer, 2026-12-20).
+    """
+
     prediction: ClaimPrediction
     s3: dict[str, PairPrediction] = field(default_factory=dict)
     s5: dict[str, PairPrediction] = field(default_factory=dict)
-    outcome: ProtocolOutcome | None = None
+    s2_ran: bool = False
+    retrieved: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    candidates: tuple[tuple[str, str], ...] = ()
+    discarded: int = 0
+    steps: dict[str, JsonValue] = field(default_factory=dict)
+    calls: tuple[TraceCallPart, ...] = ()
+    failed_step: str | None = None
+    failure: TraceErrorPart | None = None
 
 
 def _flags(outcome: ProtocolOutcome, source_id: str) -> frozenset[ScopeFlag]:
     return frozenset(entry.flag for entry in outcome.flags.get(source_id, ()))
+
+
+def _error_part(error: Exception) -> TraceErrorPart:
+    """An error for a trace: its type, HTTP status and message, keys redacted."""
+    message = str(error)
+    status = getattr(error, "http_status", None)
+    provider_message = getattr(error, "provider_message", None)
+    if isinstance(provider_message, str) and provider_message not in message:
+        message = f"{message} ({provider_message})"
+    return TraceErrorPart(
+        type=type(error).__name__,
+        http_status=status if isinstance(status, int) and status > 0 else None,
+        message=" ".join(redact_secrets(message).split()) or type(error).__name__,
+    )
+
+
+@dataclass
+class _TracingCaller:
+    """A model caller that keeps each call's raw output, or its error, for the claim's trace."""
+
+    inner: ModelCaller
+    calls: list[TraceCallPart] = field(default_factory=list)
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        """Make the call through the inner caller and keep what came back."""
+
+        def entry(raw_output: str | None, error: TraceErrorPart | None) -> TraceCallPart:
+            return TraceCallPart(
+                actor=actor,
+                prompt_version=prompt_version,
+                model=request.model,
+                retry_reason=retry_reason,
+                raw_output=raw_output,
+                error=error,
+            )
+
+        try:
+            response = self.inner.call(
+                request, actor=actor, prompt_version=prompt_version, retry_reason=retry_reason
+            )
+        except ModelProviderError as error:
+            self.calls.append(entry(None, _error_part(error)))
+            raise
+        self.calls.append(entry(redact_secrets(response.content), None))
+        return response
+
+
+def _redacted(value: JsonValue) -> JsonValue:
+    """A JSON value with every string's keys redacted, for a trace's steps."""
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    return value
+
+
+def _mapping(value: JsonValue | None) -> dict[str, JsonValue]:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value: JsonValue | None) -> list[JsonValue]:
+    return value if isinstance(value, list) else []
+
+
+def _step_scores(
+    claim: GoldClaim,
+    steps: Mapping[str, JsonValue],
+    prediction: ClaimPrediction,
+    flags_of: Callable[[str], frozenset[ScopeFlag]],
+) -> _ClaimOutput:
+    """The scores of the steps that ran, read from what `run_protocol` wrote into `steps`."""
+    s2 = _mapping(steps.get("s2"))
+    localisation = _mapping(s2.get("localisation"))
+    retrieved = {
+        str(sid): tuple(str(p) for p in _list(ids))
+        for sid, ids in _mapping(s2.get("retrieved")).items()
+    }
+    candidates = tuple(
+        (str(c["source_id"]), str(c["passage_id"]))
+        for c in map(_mapping, _list(localisation.get("candidates")))
+        if "source_id" in c and "passage_id" in c
+    )
+    discarded = sum(
+        int(n) for n in _mapping(localisation.get("discarded")).values() if isinstance(n, int)
+    )
+    s3_labels = {
+        str(sid): SourceLabel(str(label))
+        for sid, label in _mapping(_mapping(steps.get("s3")).get("sources")).items()
+    }
+    s5_labels = {
+        str(entry["source_id"]): SourceLabel(str(entry["label"]))
+        for entry in map(_mapping, _list(_mapping(steps.get("s5")).get("sources")))
+        if "source_id" in entry and "label" in entry
+    }
+    output = _ClaimOutput(
+        prediction,
+        s2_ran="s2" in steps,
+        retrieved=retrieved,
+        candidates=candidates,
+        discarded=discarded,
+        steps=dict(steps),
+    )
+    for pair in claim.pairs:
+        flags = flags_of(pair.source_id)
+        output.s3[pair.pair_id] = PairPrediction(s3_labels.get(pair.source_id), flags)
+        output.s5[pair.pair_id] = PairPrediction(s5_labels.get(pair.source_id), flags)
+    return output
 
 
 def _protocol_claim(
@@ -821,6 +957,7 @@ def _protocol_claim(
     families: Mapping[str, str],
     variant: ProtocolVariant,
 ) -> _ClaimOutput:
+    steps: dict[str, JsonValue] = {}
     try:
         outcome = run_protocol(
             claim.text,
@@ -829,25 +966,22 @@ def _protocol_claim(
             caller,  # type: ignore[arg-type]
             models=roles,
             families=families,
-            steps={},
+            steps=steps,
             variant=variant,
         )
     except _STEP_ERRORS as error:
+        # The status is unverified; the steps that ran before the failure are still scored.
         failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
-        empty = {pair.pair_id: PairPrediction(None) for pair in claim.pairs}
-        return _ClaimOutput(failed, empty, dict(empty))
+        output = _step_scores(claim, steps, failed, lambda source_id: frozenset())
+        output.failed_step = str(steps.get("_step", "unknown"))
+        output.failure = _error_part(error)
+        return output
     verdict = outcome.verdict
     reason = None
     if verdict.status is ClaimStatus.UNVERIFIED:
         reason = " ".join(r.value for r in verdict.reasons) or "unverified"
-    output = _ClaimOutput(
-        ClaimPrediction(verdict.status, verdict.needs_human, reason), outcome=outcome
-    )
-    for pair in claim.pairs:
-        flags = _flags(outcome, pair.source_id)
-        output.s3[pair.pair_id] = PairPrediction(outcome.primary.get(pair.source_id), flags)
-        output.s5[pair.pair_id] = PairPrediction(outcome.secondary.get(pair.source_id), flags)
-    return output
+    prediction = ClaimPrediction(verdict.status, verdict.needs_human, reason)
+    return _step_scores(claim, steps, prediction, lambda source_id: _flags(outcome, source_id))
 
 
 def _baseline_claim(
@@ -862,7 +996,12 @@ def _baseline_claim(
             answer = label_claim(claim.text, source.text, caller, model=model)  # type: ignore[arg-type]
         except (BaselineAnswerError, ModelProviderError) as error:
             failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
-            return _ClaimOutput(failed, {p.pair_id: PairPrediction(None) for p in claim.pairs})
+            return _ClaimOutput(
+                failed,
+                {p.pair_id: PairPrediction(None) for p in claim.pairs},
+                failed_step="baseline",
+                failure=_error_part(error),
+            )
         label = SourceLabel(answer.label.value)
         labels[pair.pair_id] = PairPrediction(label)
         # The fixed table gives each source's status; RFC-001 section 5 combines sources.
@@ -902,35 +1041,27 @@ def _s2_metrics(
         for claim in item.claims:
             if claim.ambiguous:
                 continue
-            outcome = outputs[claim.claim_id].outcome
+            output = outputs[claim.claim_id]
             scored = [p for p in claim.pairs if p.pair_id not in skipped]
             if not scored:
                 continue
-            if outcome is not None and outcome.localisation is not None:
-                quotes += len(outcome.localisation.candidates)
-                quotes_given += len(outcome.localisation.candidates) + sum(
-                    outcome.localisation.discarded.values()
-                )
+            if output.s2_ran:
+                quotes += len(output.candidates)
+                quotes_given += len(output.candidates) + output.discarded
             for pair in scored:
                 passages = {
                     p.passage_id: p.offsets
                     for p in split_passages(texts[pair.text_hash], pair.checked_text)
                 }
                 references = [span.offsets for span in pair.evidence_spans]
-                retrieved: list[tuple[int, int]] = []
-                chosen: list[tuple[int, int]] = []
-                if outcome is not None:
-                    retrieved = [
-                        passages[p]
-                        for p in outcome.retrieved.get(pair.source_id, ())
-                        if p in passages
-                    ]
-                    if outcome.localisation is not None:
-                        chosen = [
-                            passages[c.passage_id]
-                            for c in outcome.localisation.candidates
-                            if c.source_id == pair.source_id and c.passage_id in passages
-                        ]
+                retrieved = [
+                    passages[p] for p in output.retrieved.get(pair.source_id, ()) if p in passages
+                ]
+                chosen = [
+                    passages[passage_id]
+                    for source_id, passage_id in output.candidates
+                    if source_id == pair.source_id and passage_id in passages
+                ]
                 spans += len(references)
                 spans_found += sum(
                     any(p[0] <= s[0] and s[1] <= p[1] for p in retrieved) for s in references
@@ -1060,17 +1191,20 @@ def _run(
     for item in items:
         for claim in item.claims:
             stored = [sources[p.pair_id] for p in claim.pairs]
+            tracer = _TracingCaller(caller)
             if configuration is Configuration.SINGLE_MODEL:
-                outputs[claim.claim_id] = _baseline_claim(claim, stored, caller, models["baseline"])
+                output = _baseline_claim(claim, stored, tracer, models["baseline"])
             else:
-                outputs[claim.claim_id] = _protocol_claim(
+                output = _protocol_claim(
                     claim,
                     stored,
-                    caller,
+                    tracer,
                     run_roles,
                     config.models.families,
                     _VARIANTS[configuration],
                 )
+            output.calls = tuple(tracer.calls)
+            outputs[claim.claim_id] = output
     predictions = Predictions(
         claims={cid: out.prediction for cid, out in outputs.items()},
         pairs={pid: p for out in outputs.values() for pid, p in out.s3.items()},
@@ -1122,6 +1256,21 @@ def _run(
             for cid, out in outputs.items()
         ]
         atomic_write_text(directory / PREDICTIONS_FILE, "".join(r.to_json_line() for r in rows))
+        # Dev only: traces hold source text and model output (maintainer, 2026-12-20).
+        traces = directory / TRACES_DIRECTORY
+        traces.mkdir(exist_ok=True)
+        for cid, out in outputs.items():
+            trace = EvaluationTrace(
+                schema_version=EvaluationTrace.SCHEMA_VERSION,
+                claim_id=cid,
+                configuration=configuration,
+                run=number,
+                calls=out.calls,
+                steps={k: _redacted(v) for k, v in out.steps.items()},
+                failed_step=out.failed_step,
+                failure=out.failure,
+            )
+            atomic_write_text(traces / f"{cid}.json", trace.to_json())
     claims_run = sum(len(item.claims) for item in items)
     return RunScore(
         configuration=configuration,

@@ -26,6 +26,7 @@ from utux.evalkit.evaluation_record import (
     EvaluationLook,
     EvaluationPrediction,
     EvaluationRecord,
+    EvaluationTrace,
 )
 from utux.evalkit.gold import GoldSplit
 from utux.events.log import FRAGMENT_SUFFIX, fragment_files
@@ -898,6 +899,28 @@ class _Validator:
                     )
                     continue
                 self.lines(EvaluationPrediction, file)
+            # A dev run's traces hold source text and model output (2026-12-20).
+            for path_of_trace in sorted(directory.glob("runs/*/traces/*.json")):
+                file = self.relative(path_of_trace)
+                if record is not None and record.split is GoldSplit.TEST:
+                    self.add(
+                        file,
+                        None,
+                        DOCUMENT_FIELD,
+                        "traces_on_test",
+                        "a test evaluation writes numbers only; traces must not be kept beside it",
+                    )
+                    continue
+                trace = self.document(EvaluationTrace, file)
+                if trace is not None and trace.claim_id != path_of_trace.stem:
+                    self.add(
+                        file,
+                        None,
+                        "claim_id",
+                        "name_mismatch",
+                        f"the trace is named {path_of_trace.name} but describes claim "
+                        f"{trace.claim_id}",
+                    )
 
     def entries(self, directory: str) -> Iterator[Path]:
         """Yield the entries of a project directory in name order, without `.gitkeep`."""
