@@ -4,9 +4,9 @@ import importlib
 from pathlib import Path
 
 import pytest
-from eval_fakes import DEV_SPECS, KIND_SPECS, TEST_SPECS, FakeProvider, write_release
+from eval_fakes import DEV_SPECS, KIND_SPECS, TEST_SPECS, FakeProvider, Spec, write_release
 from mcp_fakes import new_project
-from test_gold_scoring import _repository
+from test_gold_scoring import FailingProvider, _repository
 from test_support_check import _configure
 from typer.testing import CliRunner
 
@@ -103,3 +103,31 @@ def test_a_bad_source_is_one_line_with_no_traceback(
     assert lines[0].startswith("error: ")
     assert "synthetic:eval-table-g9107" in lines[0]
     assert provider.requests == []
+
+
+def test_a_stopped_evaluation_is_one_line_with_no_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every call refused: exit 1 after five calls, one line, no metrics printed."""
+    project = new_project(tmp_path / "system")
+    _configure(project)
+    specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(30, 37))
+    release, sources = write_release(tmp_path / "release", specs)
+    provider = FailingProvider(specs, frozenset(s.item_id for s in specs))
+    monkeypatch.setattr(scoring, "evaluation_provider", lambda config: provider)
+    monkeypatch.setattr(scoring, "default_repository", lambda: tmp_path / "no-repository")
+    result = runner.invoke(
+        app,
+        [
+            "eval", "verify", "--gold", str(release), "--sources", str(sources),
+            "--project", str(project), "--out", str(tmp_path / "out"), "--budget-usd", "1",
+            "--split", "dev", "--config", "full", "--runs", "1", "--allow-unknown-cost",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    errors = [line for line in result.output.splitlines() if line.startswith("error: ")]
+    assert len(errors) == 1, result.output
+    assert "5 consecutive failed model calls" in errors[0]
+    assert "False-verified rate" not in result.output
+    assert len(provider.requests) == 5
