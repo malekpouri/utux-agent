@@ -799,7 +799,9 @@ def test_a_later_step_failure_keeps_the_earlier_steps_scores(project: Path, tmp_
     The claim's status stays unverified with the step's error, as S6 gives
     it. By hand: three dev spans (G9100, G9101, G9103; G9102 has none),
     each retrieved and selected, so retrieval and selection recall are 3/3;
-    before the fix G9100's span counted as neither (2/3).
+    before the fix G9100's span counted as neither (2/3). Quotes are counted
+    per claim with a scored pair, G9102 included: four quotes, all passing
+    (3/3 before the fix, which left G9100 out).
     """
     release = _write_release(tmp_path / "release", S4_FAILS)
     result = _evaluate(project, release, tmp_path / "out", _provider(S4_FAILS))
@@ -812,7 +814,7 @@ def test_a_later_step_failure_keeps_the_earlier_steps_scores(project: Path, tmp_
     assert run.s2 is not None
     assert (run.s2.retrieval_recall.numerator, run.s2.retrieval_recall.denominator) == (3, 3)
     assert (run.s2.selection_recall.numerator, run.s2.selection_recall.denominator) == (3, 3)
-    assert (run.s2.quotes_passed.numerator, run.s2.quotes_passed.denominator) == (3, 3)
+    assert (run.s2.quotes_passed.numerator, run.s2.quotes_passed.denominator) == (4, 4)
 
 
 def test_a_dev_run_keeps_a_trace_per_claim(project: Path, tmp_path: Path) -> None:
