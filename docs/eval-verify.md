@@ -74,9 +74,12 @@ call or file.
 - **The key:** under the `default` profile, `OPENROUTER_API_KEY` must be
   set and not blank before the first claim. Otherwise the command refuses
   with one line, and no call is made. The `local` profile needs no key.
-- **Five failures in a row:** five model calls in a row that fail stop the
-  evaluation, counted across its runs. A call that returns resets the
-  count. The command prints one line naming the last failure: its error
+- **Five failures in a row:** five calls in a row to one model that fail
+  stop the evaluation, counted per model across its runs. A call that
+  returns resets only its own model's count, so successful calls to
+  another model in between (S2's, before each S3 call) do not hide a model
+  whose every call fails. The command prints one line naming the model and
+  the last failure: its error
   type, HTTP status and the provider's message, with any key in the
   environment replaced by `[redacted]`. The runs' `events.jsonl` logs
   stay; no `evaluation.json` is written. An answer that is not valid is a

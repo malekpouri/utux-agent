@@ -806,19 +806,25 @@ MAX_FAILURE_SHARE = 0.5
 
 @dataclass
 class _FailureStreak:
-    """The failed model calls in a row, across the runs of one evaluation."""
+    """The failed model calls in a row per model, across the runs of one evaluation.
 
-    count: int = 0
+    Counted per model so that successful calls to another model in between
+    (S2 on the light tier before each S3 call, in the pilot's run ev-0002) do
+    not hide a model whose every call fails.
+    """
+
+    counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
 class _WatchedCaller:
     """A model caller that stops the evaluation after too many failed calls in a row.
 
-    A call that raises `ModelProviderError` is a failed call; any call that
-    returns resets the streak. The stop is an `EvaluationStoppedError`, which
-    no step catches, so it ends the evaluation instead of leaving one more
-    claim unverified.
+    A call that raises `ModelProviderError` is a failed call. Failed calls are
+    counted per model, and a call that returns resets its own model's count;
+    any model reaching the limit stops the evaluation. The stop is an
+    `EvaluationStoppedError`, which no step catches, so it ends the evaluation
+    instead of leaving one more claim unverified.
     """
 
     inner: ModelCaller
@@ -841,21 +847,23 @@ class _WatchedCaller:
                 request, actor=actor, prompt_version=prompt_version, retry_reason=retry_reason
             )
         except ModelProviderError as error:
-            self.streak.count += 1
-            if self.streak.count >= MAX_CONSECUTIVE_FAILURES:
-                raise EvaluationStoppedError(_stop_message(error)) from error
+            count = self.streak.counts.get(request.model, 0) + 1
+            self.streak.counts[request.model] = count
+            if count >= MAX_CONSECUTIVE_FAILURES:
+                raise EvaluationStoppedError(_stop_message(request.model, error)) from error
             raise
-        self.streak.count = 0
+        self.streak.counts[request.model] = 0
         return response
 
 
-def _stop_message(error: ModelProviderError) -> str:
+def _stop_message(model: str, error: ModelProviderError) -> str:
     """One line naming the last failure: its type, HTTP status and the provider's message."""
     status = "none" if error.http_status is None else str(error.http_status)
     message = scrub_provider_text(error.provider_message or str(error)) or "none"
     return (
         f"the evaluation stopped after {MAX_CONSECUTIVE_FAILURES} consecutive failed model "
-        f"calls; the last: {type(error).__name__}, HTTP {status}, provider message: {message}. "
+        f"calls to {model}; the last: {type(error).__name__}, HTTP {status}, "
+        f"provider message: {message}. "
         "No evaluation.json was written"
     )
 

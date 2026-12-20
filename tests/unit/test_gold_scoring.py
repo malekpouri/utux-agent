@@ -45,6 +45,7 @@ from utux.errors import (
     EvaluationStoppedError,
     GoldSetError,
     ModelAuthenticationError,
+    ModelRequestRejectedError,
 )
 from utux.evalkit.evaluation_record import (
     SMALL_GROUP,
@@ -706,7 +707,7 @@ def test_five_consecutive_failed_calls_stop_the_evaluation(
         _evaluate(project, release, tmp_path / "out", provider)
     message = str(raised.value)
     assert "\n" not in message
-    assert "5 consecutive failed model calls" in message
+    assert f"5 consecutive failed model calls to {MODELS['light']}" in message
     assert "ModelAuthenticationError" in message
     assert "HTTP 401" in message
     assert "synthetic refusal of key [redacted]" in message
@@ -992,3 +993,58 @@ def test_no_paired_comparison_without_the_full_protocol(
     )
     assert result.paired == {}
     assert load_evaluation_record(result.directory / "evaluation.json").paired == {}
+
+
+# Failures counted per model (pilot sensitivity run ev-0002, 2026-12-20) ----------------------
+
+
+class OneModelFailing(FakeProvider):
+    """Fails every call to one model, as OpenRouter refused the S3 and S4 model in ev-0002."""
+
+    def __init__(self, specs: tuple[Spec, ...], model: str) -> None:
+        super().__init__(list(specs))
+        self.model = model
+        self.failed = 0
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        if request.model == self.model:
+            self.failed += 1
+            raise ModelRequestRejectedError(
+                "synthetic: HTTP 402: synthetic credit refusal",
+                http_status=402,
+                provider_message="synthetic: requires more credits",
+            )
+        return super().complete(request)
+
+
+def test_five_failed_calls_to_one_model_stop_although_another_model_succeeds_between(
+    project: Path, tmp_path: Path
+) -> None:
+    """S2's model succeeds before each S3 call; S3's model fails every time.
+
+    Counted across all models, each S2 success would reset the count and the
+    run would finish with most claims failed. Counted per model, the fifth
+    failed call to S3's model stops the evaluation, and the line names it.
+    """
+    specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(60, 68))
+    release = _write_release(tmp_path / "release", specs)
+    provider = OneModelFailing(specs, MODELS["standard"])
+    with pytest.raises(EvaluationStoppedError) as raised:
+        _evaluate(project, release, tmp_path / "out", provider)
+    message = str(raised.value)
+    assert "\n" not in message
+    assert f"5 consecutive failed model calls to {MODELS['standard']}" in message
+    assert "HTTP 402" in message
+    assert provider.failed == 5
+    assert not list((tmp_path / "out").glob("ev-*/evaluation.json"))
+
+
+def test_a_success_of_the_same_model_resets_its_count(project: Path, tmp_path: Path) -> None:
+    """Four failed claims, one that succeeds, four more, all on one model: no stop."""
+    specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(70, 79))
+    release = _write_release(tmp_path / "release", specs)
+    provider = FailingProvider(specs, frozenset(s.item_id for s in specs if s.number != 74))
+    result = _evaluate(project, release, tmp_path / "out", provider)
+    assert (
+        result.summaries[Configuration.FULL].runs[0].evaluation.claims.failure_rate.numerator == 8
+    )
