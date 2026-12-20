@@ -69,6 +69,22 @@ call or file.
   every claim, but S4 reads only the pairs that S3 labelled entails or
   partial, so a run often makes fewer calls than estimated.
 
+## Failed model calls
+
+- **The key:** under the `default` profile, `OPENROUTER_API_KEY` must be
+  set and not blank before the first claim. Otherwise the command refuses
+  with one line, and no call is made. The `local` profile needs no key.
+- **Five failures in a row:** five model calls in a row that fail stop the
+  evaluation, counted across its runs. A call that returns resets the
+  count. The command prints one line naming the last failure: its error
+  type, HTTP status and the provider's message, with any key in the
+  environment replaced by `[redacted]`. The runs' `events.jsonl` logs
+  stay; no `evaluation.json` is written. An answer that is not valid is a
+  returned call, not a failed one.
+- **A high failure rate:** a finished run in which more than half the
+  claims are `unverified` prints a warning line before its metrics: the
+  numbers of that run are not meaningful.
+
 ## The test split
 
 A run on the test split is a test look, and the command refuses one unless
