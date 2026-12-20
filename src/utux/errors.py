@@ -459,3 +459,7 @@ class BaselineAnswerError(UtuxError):
 
 class EvaluationRefusedError(UtuxError):
     """`utux eval verify` refused to start, for example a test look before the protocol lock."""
+
+
+class EvaluationStoppedError(UtuxError):
+    """`utux eval verify` stopped a run: too many model calls failed in a row."""
