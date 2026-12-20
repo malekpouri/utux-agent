@@ -219,6 +219,54 @@ class McNemarPart(ContractPart):
     p_value: Probability
 
 
+class DifferencePart(ContractPart):
+    """A paired cluster-bootstrap interval of a mean difference per claim, baseline minus full."""
+
+    estimate: Number | None
+    lower: Number | None
+    upper: Number | None
+    used: Count
+    undefined: Count
+
+
+class PairedPart(ContractPart):
+    """The paired bootstrap of cost and model time, a baseline against full, for one run index.
+
+    `cost_usd` is null exactly when a call of either run had an unknown cost,
+    and `cost_unknown_calls` counts those calls (`cost_with_unknown_calls`,
+    `cost_missing`). `model_time_ms` is the summed `duration_ms` of a
+    claim's model calls.
+    """
+
+    run: PositiveInt
+    claims: Count
+    cost_usd: DifferencePart | None
+    cost_unknown_calls: Count
+    model_time_ms: DifferencePart
+
+    @model_validator(mode="after")
+    def _cost_follows_unknown_calls(self) -> Self:
+        problems: list[InitErrorDetails] = []
+        if self.cost_unknown_calls and self.cost_usd is not None:
+            problems.append(
+                field_problem(
+                    "cost_with_unknown_calls",
+                    "a cost comparison is not computable when a call had an unknown cost",
+                    "cost_usd",
+                )
+            )
+        if not self.cost_unknown_calls and self.cost_usd is None:
+            problems.append(
+                field_problem(
+                    "cost_missing",
+                    "the cost comparison is computed when every call's cost is known",
+                    "cost_usd",
+                )
+            )
+        raise_field_problems(type(self).__name__, problems)
+        return self
+
+
 class ReweightingPart(ContractPart):
     """Whether the re-weighted false-verified rate was computed, and why not."""
 
@@ -254,6 +302,8 @@ class EvaluationRecord(ContractDocument):
       is `SMALL_GROUP` (`small_group_on_test`); on dev no group is
       (`small_group_on_dev`).
     - No configuration has more runs than `runs` (`more_runs_than_stated`).
+    - `paired` holds the paired bootstrap of cost and model time (M2-20); a
+      record written before it has no such key and reads as none.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -276,6 +326,7 @@ class EvaluationRecord(ContractDocument):
     configurations: dict[Configuration, ConfigurationPart]
     mcnemar: dict[Configuration, tuple[McNemarPart, ...]]
     test_look: EarlierLooksPart | None
+    paired: dict[Configuration, tuple[PairedPart, ...]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _rules(self) -> Self:

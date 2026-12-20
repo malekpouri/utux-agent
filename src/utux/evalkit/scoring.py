@@ -39,6 +39,7 @@ import os
 import re
 import statistics
 import subprocess
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -384,6 +385,10 @@ class RunScore:
     cost: RunCost
     statuses: Mapping[str, ClaimStatus] = field(default_factory=dict, repr=False)
     """Each claim's status, in memory only, for the paired test; never written."""
+    spend: Mapping[str, CostTotals] = field(default_factory=dict, repr=False)
+    """Each claim's model calls: cost totals, in memory only, for the paired bootstrap."""
+    model_time_ms: Mapping[str, int] = field(default_factory=dict, repr=False)
+    """Each claim's summed model-call `duration_ms`, in memory only, for the paired bootstrap."""
     hide_small_groups: bool = False
     """On the test split: a breakdown group under `MIN_GROUP_ON_TEST` claims is written
     as `SMALL_GROUP`, with no counts or metrics (maintainer, 2026-12-18)."""
@@ -475,6 +480,51 @@ class McNemar:
     p_value: float
 
 
+@dataclass(frozen=True)
+class Paired:
+    """The paired bootstrap of cost and model time, a baseline against full, for one run index.
+
+    Each claim's difference is the baseline's minus the full protocol's; the
+    intervals are cluster-bootstrap intervals of the mean difference per
+    claim (RFC-002 section 8, step 6; maintainer, 2026-12-20). `cost_usd`
+    is None when `cost_unknown_calls` of either run had an unknown cost.
+    """
+
+    run: int
+    claims: int
+    cost_usd: BootstrapInterval | None
+    cost_unknown_calls: int
+    model_time_ms: BootstrapInterval
+
+    def to_json(self) -> dict[str, object]:
+        """The comparison as the record's `PairedPart`."""
+        return {
+            "run": self.run,
+            "claims": self.claims,
+            "cost_usd": None if self.cost_usd is None else asdict(self.cost_usd),
+            "cost_unknown_calls": self.cost_unknown_calls,
+            "model_time_ms": asdict(self.model_time_ms),
+        }
+
+    def line(self, configuration: Configuration) -> str:
+        """The comparison as printed."""
+        if self.cost_usd is None:
+            cost = f"cost not computable ({self.cost_unknown_calls} calls of unknown cost)"
+        else:
+            cost = f"cost per claim {_difference_text(self.cost_usd, 'USD')}"
+        return (
+            f"Paired bootstrap, {configuration.value} minus full, run {self.run}: {cost}; "
+            f"model time per claim {_difference_text(self.model_time_ms, 'ms')}"
+        )
+
+
+def _difference_text(interval: BootstrapInterval, unit: str) -> str:
+    estimate = "undefined" if interval.estimate is None else f"{interval.estimate:.4g}"
+    if interval.lower is None or interval.upper is None:
+        return f"{estimate} {unit} (bootstrap undefined)"
+    return f"{estimate} {unit} [{interval.lower:.4g}, {interval.upper:.4g}]"
+
+
 @dataclass
 class EvaluationResult:
     """What one `utux eval verify` did."""
@@ -487,6 +537,7 @@ class EvaluationResult:
     mcnemar: dict[Configuration, tuple[McNemar, ...]]
     earlier_looks: int
     record: dict[str, object]
+    paired: dict[Configuration, tuple[Paired, ...]] = field(default_factory=dict)
 
     def lines(self) -> list[str]:
         """The results as printed: numbers only, never an item, a label or a text."""
@@ -510,6 +561,8 @@ class EvaluationResult:
                     f"McNemar, full against {configuration.value}, run {test.run}: "
                     f"b={test.b}, c={test.c}, p={test.p_value:.4g}"
                 )
+        for configuration, comparisons in self.paired.items():
+            found += [comparison.line(configuration) for comparison in comparisons]
         found.append(
             "Re-weighted false-verified rate: not computable ("
             + str(_reweighting_reason(self.record))
@@ -770,6 +823,8 @@ class _WatchedCaller:
 
     inner: ModelCaller
     streak: _FailureStreak
+    calls: int = 0
+    """Calls made through this caller; each writes one `model_call` event."""
 
     def call(
         self,
@@ -780,6 +835,7 @@ class _WatchedCaller:
         retry_reason: str | None = None,
     ) -> ModelResponse:
         """Make one model call through the logged caller."""
+        self.calls += 1
         try:
             response = self.inner.call(
                 request, actor=actor, prompt_version=prompt_version, retry_reason=retry_reason
@@ -1173,6 +1229,7 @@ def _run(
     replicates: int,
     hide_small_groups: bool,
     streak: _FailureStreak,
+    call_clock: Callable[[], float],
 ) -> RunScore:
     from utux.workspace.model_calls import LoggedModelCaller
 
@@ -1182,8 +1239,12 @@ def _run(
     log_path = directory / "events.jsonl"
     budget = Budget(total_usd=float(budget_left), allow_unknown_cost=allow_unknown_cost)
     caller = _WatchedCaller(
-        LoggedModelCaller(EventLog(log_path), provider, config.data_policy, budget), streak
+        LoggedModelCaller(
+            EventLog(log_path), provider, config.data_policy, budget, clock=call_clock
+        ),
+        streak,
     )
+    calls_of: dict[str, int] = {}
     run_roles = dict(roles)
     if configuration is Configuration.SAME_MODEL:
         run_roles["verifier_s5"] = run_roles["verifier_s3"]
@@ -1192,6 +1253,7 @@ def _run(
         for claim in item.claims:
             stored = [sources[p.pair_id] for p in claim.pairs]
             tracer = _TracingCaller(caller)
+            before = caller.calls
             if configuration is Configuration.SINGLE_MODEL:
                 output = _baseline_claim(claim, stored, tracer, models["baseline"])
             else:
@@ -1205,6 +1267,8 @@ def _run(
                 )
             output.calls = tuple(tracer.calls)
             outputs[claim.claim_id] = output
+            calls_of[claim.claim_id] = caller.calls - before
+    spend, model_time = _claim_spend(log_path, calls_of)
     predictions = Predictions(
         claims={cid: out.prediction for cid, out in outputs.items()},
         pairs={pid: p for out in outputs.values() for pid, p in out.s3.items()},
@@ -1283,7 +1347,78 @@ def _run(
         breakdowns=_breakdowns(items, predictions),
         cost=_cost(log_path, claims_run),
         statuses={cid: out.prediction.status for cid, out in outputs.items()},
+        spend=spend,
+        model_time_ms=model_time,
         hide_small_groups=hide_small_groups,
+    )
+
+
+def _claim_spend(
+    log_path: Path, calls_of: Mapping[str, int]
+) -> tuple[dict[str, CostTotals], dict[str, int]]:
+    """Each claim's cost totals and model time, from the run's `model_call` events in order.
+
+    Claims run one after another and each call writes one `model_call`
+    event, so the events split by the claims' call counts. Cost follows
+    `CostTotals`: a local provider's unpriced call is zero, an external
+    one's is unknown. Model time is the summed `duration_ms`.
+    """
+    events = (
+        [e for e in EventLog(log_path) if e.type is EventType.MODEL_CALL]
+        if log_path.exists()
+        else []
+    )
+    if len(events) != sum(calls_of.values()):
+        raise GoldSetError(
+            f"{log_path} holds {len(events)} model calls, but the run made "
+            f"{sum(calls_of.values())}; the cost per claim cannot be attributed"
+        )
+    spend: dict[str, CostTotals] = {}
+    model_time: dict[str, int] = {}
+    position = 0
+    for claim_id, count in calls_of.items():
+        own = events[position : position + count]
+        position += count
+        totals = CostTotals()
+        for event in own:
+            totals = totals.add(event)
+        spend[claim_id] = totals
+        model_time[claim_id] = sum(e.duration_ms or 0 for e in own)
+    return spend, model_time
+
+
+def _paired(
+    items: Sequence[GoldItem], full: RunScore, other: RunScore, *, seed: int, replicates: int
+) -> Paired:
+    """The paired bootstrap of cost and model time per claim, `other` minus `full`."""
+    cluster_of = claim_clusters(items)
+    claim_ids = [claim.claim_id for item in items for claim in item.claims]
+    unknown = sum(run.spend[cid].unknown_cost_calls for run in (full, other) for cid in claim_ids)
+    cost_differences = {
+        cid: float(other.spend[cid].known_cost_usd - full.spend[cid].known_cost_usd)
+        for cid in claim_ids
+    }
+    time_differences = {
+        cid: float(other.model_time_ms[cid] - full.model_time_ms[cid]) for cid in claim_ids
+    }
+
+    def bootstrap(differences: Mapping[str, float]) -> BootstrapInterval:
+        clusters: dict[str, list[float]] = {}
+        for cid in claim_ids:
+            clusters.setdefault(cluster_of[cid], []).append(differences[cid])
+        return cluster_bootstrap(
+            clusters,
+            lambda values: statistics.fmean(values) if values else None,
+            replicates=replicates,
+            seed=seed,
+        )
+
+    return Paired(
+        run=other.run,
+        claims=len(claim_ids),
+        cost_usd=None if unknown else bootstrap(cost_differences),
+        cost_unknown_calls=unknown,
+        model_time_ms=bootstrap(time_differences),
     )
 
 
@@ -1373,6 +1508,7 @@ def evaluate_release(
     seed: int = DEFAULT_SEED,
     replicates: int = DEFAULT_REPLICATES,
     clock: Callable[[], datetime] = _now,
+    call_clock: Callable[[], float] = time.monotonic,
     report: Callable[[str], None] = lambda line: None,
 ) -> EvaluationResult:
     """Score the protocol and its baselines on one split of a frozen release.
@@ -1394,6 +1530,7 @@ def evaluate_release(
         seed: The seed of the cluster bootstrap.
         replicates: The bootstrap's replicates.
         clock: The time source.
+        call_clock: The monotonic clock of each model call's duration, in seconds.
         report: Called with the estimate before the first call, then with progress.
 
     Raises:
@@ -1502,6 +1639,7 @@ def evaluate_release(
         "notes": list(NOTES),
         "configurations": {},
         "mcnemar": {},
+        "paired": {},
     }
     record["test_look"] = {"earlier_looks": earlier_looks} if split is GoldSplit.TEST else None
     spent = Decimal(0)
@@ -1528,6 +1666,7 @@ def evaluate_release(
                     replicates=replicates,
                     hide_small_groups=split is GoldSplit.TEST,
                     streak=streak,
+                    call_clock=call_clock,
                 )
                 spent += score.cost.known_usd
                 summaries[configuration].runs.append(score)
@@ -1549,7 +1688,26 @@ def evaluate_release(
                 for full, other in zip(full_runs, summary.runs, strict=False)
             )
     record["mcnemar"] = {c.value: [asdict(test) for test in tests] for c, tests in mcnemar.items()}
+    paired: dict[Configuration, tuple[Paired, ...]] = {}
+    if Configuration.FULL in summaries:
+        for configuration, summary in summaries.items():
+            if configuration is not Configuration.FULL:
+                paired[configuration] = tuple(
+                    _paired(items, full, other, seed=seed, replicates=replicates)
+                    for full, other in zip(
+                        summaries[Configuration.FULL].runs, summary.runs, strict=False
+                    )
+                )
+    record["paired"] = {c.value: [p.to_json() for p in tests] for c, tests in paired.items()}
     _write_record(directory, record)
     return EvaluationResult(
-        evaluation_id, directory, split, estimate, summaries, mcnemar, earlier_looks, record
+        evaluation_id,
+        directory,
+        split,
+        estimate,
+        summaries,
+        mcnemar,
+        earlier_looks,
+        record,
+        paired,
     )
