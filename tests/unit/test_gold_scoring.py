@@ -49,6 +49,7 @@ from utux.evalkit.evaluation_record import (
     EvaluationLook,
     EvaluationPrediction,
     load_evaluation_record,
+    load_evaluation_trace,
 )
 from utux.evalkit.gold import GoldSplit
 from utux.evalkit.intervals import exact_binomial_interval
@@ -775,3 +776,112 @@ def test_the_local_profile_needs_no_key(project: Path, monkeypatch: pytest.Monke
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     config = load_project_config(project / "utux.yaml").model_copy(update={"profile": "local"})
     assert scoring.evaluation_provider(config).name == "ollama"
+
+
+# Per-step scores when a later step fails, and dev traces (pilot ev-0001, 2026-12-20) ------------
+
+S4_FAILS = (
+    Spec(0, "dev", "verified", "entails", s4_invalid=True),
+    *DEV_SPECS[1:],
+)
+"""DEV_SPECS with G9100's S4 answers invalid twice: S2 and S3 ran, S4 failed, S5 never ran."""
+
+
+def _predictions(result: EvaluationResult) -> dict[str, dict[str, object]]:
+    path = result.directory / "runs" / "full-r1" / "predictions.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return {row["claim_id"]: row for row in rows}
+
+
+def test_a_later_step_failure_keeps_the_earlier_steps_scores(project: Path, tmp_path: Path) -> None:
+    """S2's retrieval and selection and S3's label of a claim whose S4 failed are scored.
+
+    The claim's status stays unverified with the step's error, as S6 gives
+    it. By hand: three dev spans (G9100, G9101, G9103; G9102 has none),
+    each retrieved and selected, so retrieval and selection recall are 3/3;
+    before the fix G9100's span counted as neither (2/3). Quotes are counted
+    per claim with a scored pair, G9102 included: four quotes, all passing
+    (3/3 before the fix, which left G9100 out).
+    """
+    release = _write_release(tmp_path / "release", S4_FAILS)
+    result = _evaluate(project, release, tmp_path / "out", _provider(S4_FAILS))
+    run = result.summaries[Configuration.FULL].runs[0]
+    assert run.statuses["G9100-c1"].value == "unverified"
+    row = _predictions(result)["G9100-c1"]
+    assert row["status"] == "unverified"
+    assert row["failure_reason"] == "ScopeAssessmentError"
+    assert row["pairs"] == {"G9100-c1-s1": {"s3": "entails", "s5": None, "flags": []}}
+    assert run.s2 is not None
+    assert (run.s2.retrieval_recall.numerator, run.s2.retrieval_recall.denominator) == (3, 3)
+    assert (run.s2.selection_recall.numerator, run.s2.selection_recall.denominator) == (3, 3)
+    assert (run.s2.quotes_passed.numerator, run.s2.quotes_passed.denominator) == (4, 4)
+
+
+def test_a_dev_run_keeps_a_trace_per_claim(project: Path, tmp_path: Path) -> None:
+    """Raw outputs of every call and the steps, under the run; the failed step and its message."""
+    release = _write_release(tmp_path / "release", S4_FAILS)
+    result = _evaluate(project, release, tmp_path / "out", _provider(S4_FAILS))
+    traces = result.directory / "runs" / "full-r1" / "traces"
+    assert sorted(p.name for p in traces.iterdir()) == [f"G910{n}-c1.json" for n in range(4)]
+    clean = load_evaluation_trace(traces / "G9101-c1.json")
+    assert [c.actor for c in clean.calls] == [
+        "agent:verifier-s2",
+        "agent:verifier-s3",
+        "agent:verifier-s4",
+        "agent:verifier-s5",
+    ]
+    assert all(c.raw_output and c.error is None for c in clean.calls)
+    assert set(clean.steps) >= {"s2", "s3", "s4", "s5", "s6"}
+    assert clean.failed_step is None
+    assert clean.failure is None
+    failed = load_evaluation_trace(traces / "G9100-c1.json")
+    assert [c.actor for c in failed.calls] == [
+        "agent:verifier-s2",
+        "agent:verifier-s3",
+        "agent:verifier-s4",
+        "agent:verifier-s4",
+    ]
+    assert failed.calls[3].retry_reason == "invalid_structured_output"
+    assert failed.failed_step == "s4"
+    assert failed.failure is not None
+    assert failed.failure.type == "ScopeAssessmentError"
+    assert "pair 1 has no template" in failed.failure.message
+    assert "s4" not in failed.steps
+
+
+def test_a_trace_scrubs_keys_from_outputs_and_errors(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key's value in a raw output or a provider's error message is replaced by [redacted]."""
+    monkeypatch.setenv("SYNTHETIC_API_KEY", SECRET)
+
+    class Leaky(FailingProvider):
+        def _answer(self, step: str, spec: Spec) -> object:
+            answer = super()._answer(step, spec)
+            if step == "s3":
+                assert isinstance(answer, dict)
+                answer["labels"][0]["rationale"] = f"Synthetic, with {SECRET}."
+            return answer
+
+    specs = (Spec(60, "dev", "verified", "entails"), Spec(61, "dev", "verified", "entails"))
+    release = _write_release(tmp_path / "release", specs)
+    result = _evaluate(project, release, tmp_path / "out", Leaky(specs, frozenset({"G9161"})))
+    traces = result.directory / "runs" / "full-r1" / "traces"
+    for path in traces.iterdir():
+        assert SECRET not in path.read_text(encoding="utf-8")
+    leaked = load_evaluation_trace(traces / "G9160-c1.json")
+    assert any("[redacted]" in (c.raw_output or "") for c in leaked.calls)
+    refused = load_evaluation_trace(traces / "G9161-c1.json")
+    (call,) = refused.calls
+    assert call.raw_output is None
+    assert call.error is not None
+    assert call.error.type == "ModelAuthenticationError"
+    assert call.error.http_status == 401
+    assert "[redacted]" in call.error.message
+    assert refused.failed_step == "s2"
+
+
+def test_a_test_look_keeps_no_trace(project: Path, tmp_path: Path) -> None:
+    release = _write_release(tmp_path / "release")
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    assert not list(result.directory.glob("runs/*/traces"))

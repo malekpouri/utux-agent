@@ -30,6 +30,7 @@ from pydantic import Field, StrictBool, StrictInt, field_validator, model_valida
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from utux.evalkit.gold import GoldSplit
+from utux.interfaces.tool_provider import JsonValue
 from utux.schemas.base import ContractDocument, ContractPart, field_problem, raise_field_problems
 from utux.schemas.claim_ledger import ClaimStatus, ScopeFlag, SourceLabel
 from utux.schemas.common import Count, NonEmptyText, PositiveInt, Sha256Hash, UtcTimestamp
@@ -403,3 +404,90 @@ def load_evaluation_prediction(path: Path) -> EvaluationPrediction:
         ContractValidationError: The file cannot be read or is not valid.
     """
     return EvaluationPrediction.validate_document(read_json(path), str(path))
+
+
+# The trace of one claim in a dev run (maintainer, 2026-12-20) -------------------------------------
+
+
+class TraceErrorPart(ContractPart):
+    """An error, with any key in the environment redacted from its message."""
+
+    type: NonEmptyText
+    http_status: PositiveInt | None
+    message: NonEmptyText
+
+
+class TraceCallPart(ContractPart):
+    """One model call: its raw output, or the error it raised (`output_or_error`)."""
+
+    actor: NonEmptyText
+    prompt_version: NonEmptyText | None
+    model: NonEmptyText
+    retry_reason: NonEmptyText | None
+    raw_output: str | None
+    error: TraceErrorPart | None
+
+    @model_validator(mode="after")
+    def _output_or_error(self) -> Self:
+        if (self.raw_output is None) == (self.error is None):
+            raise_field_problems(
+                type(self).__name__,
+                [
+                    field_problem(
+                        "output_or_error",
+                        "a call has either its raw output or its error",
+                        "raw_output",
+                    )
+                ],
+            )
+        return self
+
+
+class EvaluationTrace(ContractDocument):
+    """The trace of one claim in one dev run, `runs/<run>/traces/<claim_id>.json`.
+
+    It keeps what the steps need for error analysis: every model call's raw
+    output or error, the steps as `run_protocol` wrote them, and the step
+    that failed with its error. Outputs and messages have any key in the
+    environment redacted. A trace holds source text and model output, so
+    it is kept outside the repository and never shared, and it is never
+    written for a test evaluation.
+
+    Rules: `failed_step` and `failure` are both set or both null
+    (`failure_without_step`, `step_without_failure`).
+    """
+
+    SCHEMA_VERSION: ClassVar[int] = 1
+
+    claim_id: NonEmptyText
+    configuration: Configuration
+    run: Annotated[int, Field(ge=1, le=3, strict=True)]
+    calls: tuple[TraceCallPart, ...]
+    steps: dict[str, JsonValue]
+    failed_step: NonEmptyText | None
+    failure: TraceErrorPart | None
+
+    @model_validator(mode="after")
+    def _failure_and_step(self) -> Self:
+        problems: list[InitErrorDetails] = []
+        if self.failure is not None and self.failed_step is None:
+            problems.append(
+                field_problem(
+                    "failure_without_step", "a failure names the step that failed", "failed_step"
+                )
+            )
+        if self.failed_step is not None and self.failure is None:
+            problems.append(
+                field_problem("step_without_failure", "a failed step has its failure", "failure")
+            )
+        raise_field_problems(type(self).__name__, problems)
+        return self
+
+
+def load_evaluation_trace(path: Path) -> EvaluationTrace:
+    """Read and validate a claim's trace.
+
+    Raises:
+        ContractValidationError: The file cannot be read or is not valid.
+    """
+    return EvaluationTrace.validate_document(read_json(path), str(path))

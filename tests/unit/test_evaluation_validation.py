@@ -135,3 +135,40 @@ def test_the_event_logs_of_runs_are_not_read_as_the_project_log(tmp_path: Path) 
     log = project / "evaluations" / "ev-0001" / "runs" / "full-r1" / "events.jsonl"
     log.write_text('{"synthetic": "not the project log"}\n', encoding="utf-8")
     assert validate_project(project).problems == ()
+
+
+# Traces of a dev run (2026-12-20) -----------------------------------------------------------------
+
+TRACE = "evaluations/ev-0001/runs/full-r1/traces/G9101-c1.json"
+
+
+def _trace(project: Path, **changes: object) -> None:
+    path = project / TRACE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {**read_valid("evaluation_trace", "completed.json"), **changes}
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def test_a_valid_trace_has_no_problems(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _trace(project)
+    assert validate_project(project).problems == ()
+
+
+def test_an_invalid_trace_is_reported(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _trace(project, run=4)
+    assert _found(validate_project(project)) == [(TRACE, None, "run", "less_than_equal")]
+
+
+def test_a_trace_named_for_another_claim_is_reported(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    _trace(project, claim_id="G9102-c1")
+    assert _found(validate_project(project)) == [(TRACE, None, "claim_id", "name_mismatch")]
+
+
+def test_traces_of_a_test_evaluation_are_a_problem(tmp_path: Path) -> None:
+    """Traces hold source text and model outputs; they must never sit beside a test look."""
+    project = _project(tmp_path, split="test")
+    _trace(project)
+    assert _found(validate_project(project)) == [(TRACE, None, "<document>", "traces_on_test")]

@@ -27,9 +27,11 @@ from utux.evalkit.evaluation_record import (
     EvaluationLook,
     EvaluationPrediction,
     EvaluationRecord,
+    EvaluationTrace,
     load_evaluation_look,
     load_evaluation_prediction,
     load_evaluation_record,
+    load_evaluation_trace,
 )
 from utux.evalkit.gold import GoldSplit
 from utux.schemas.claim_ledger import ClaimStatus, SourceLabel
@@ -203,3 +205,46 @@ def test_test_look_invalid_fixture_table() -> None:
 @pytest.mark.parametrize("row", LOOK_INVALID, ids=[row[0] for row in LOOK_INVALID])
 def test_test_look_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
     check_invalid("test_look", load_evaluation_look, row)
+
+
+# The trace of a claim in a dev run (2026-12-20) ---------------------------------------------------
+
+TRACE_INVALID: list[Row] = [
+    ("missing_claim_id.json", "claim_id", "missing"),
+    ("unknown_key.json", "comment", "unknown_key"),
+    ("newer_schema_version.json", "schema_version", "schema_version_newer"),
+    ("malformed_json.json", "<document>", "invalid_json"),
+    ("configuration_unknown.json", "configuration", "enum"),
+    ("run_above_three.json", "run", "less_than_equal"),
+    ("call_with_output_and_error.json", "calls.1.raw_output", "output_or_error"),
+    ("call_with_neither.json", "calls.0.raw_output", "output_or_error"),
+    ("failure_without_step.json", "failed_step", "failure_without_step"),
+    ("step_without_failure.json", "failure", "step_without_failure"),
+]
+
+
+def test_a_trace_reads_its_fields() -> None:
+    trace = load_evaluation_trace(FIXTURES_ROOT / "evaluation_trace" / "valid" / "step_failed.json")
+    assert trace.claim_id == "G9100-c1"
+    assert trace.configuration is Configuration.FULL
+    assert trace.run == 1
+    assert trace.failed_step == "s3"
+    assert trace.failure is not None
+    assert trace.failure.http_status == 401
+    assert trace.calls[0].raw_output == '{"candidates": []}'
+    assert trace.calls[1].error is not None
+    assert trace.calls[1].error.type == "ModelAuthenticationError"
+
+
+@pytest.mark.parametrize("path", valid_paths("evaluation_trace"), ids=lambda p: p.name)
+def test_trace_round_trip(path: Path) -> None:
+    check_round_trip(EvaluationTrace, load_evaluation_trace, path)
+
+
+def test_trace_invalid_fixture_table() -> None:
+    check_table("evaluation_trace", TRACE_INVALID)
+
+
+@pytest.mark.parametrize("row", TRACE_INVALID, ids=lambda r: r[0])
+def test_trace_invalid_fixture_fails_for_its_own_reason(row: Row) -> None:
+    check_invalid("evaluation_trace", load_evaluation_trace, row)

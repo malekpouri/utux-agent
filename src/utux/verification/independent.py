@@ -169,14 +169,19 @@ class AssessorFailure:
     provider_message: str | None = None
 
 
+def redact_secrets(text: str) -> str:
+    """The text with the value of every `*_API_KEY`, `*_TOKEN` or `*_SECRET` variable redacted."""
+    for name, value in os.environ.items():
+        if value.strip() and name.endswith(("_API_KEY", "_TOKEN", "_SECRET")):
+            text = text.replace(value.strip(), "[redacted]")
+    return text
+
+
 def scrub_provider_text(text: str | None) -> str | None:
     """A provider's text without the value of any key in the environment, cut short."""
     if text is None:
         return None
-    for name, value in os.environ.items():
-        if value.strip() and name.endswith(("_API_KEY", "_TOKEN", "_SECRET")):
-            text = text.replace(value.strip(), "[redacted]")
-    text = " ".join(text.split())
+    text = " ".join(redact_secrets(text).split())
     return text[:FAILURE_CHARACTERS]
 
 

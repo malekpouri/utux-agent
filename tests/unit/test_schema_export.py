@@ -39,6 +39,7 @@ EXPECTED = {
     "evaluation_record",
     "evaluation_prediction",
     "test_look",
+    "evaluation_trace",
 }
 
 
@@ -159,6 +160,7 @@ FIXTURE_DIRECTORY = {
     "evaluation_record": "evaluation_record",
     "evaluation_prediction": "evaluation_prediction",
     "test_look": "test_look",
+    "evaluation_trace": "evaluation_trace",
 }
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 NOTE = (

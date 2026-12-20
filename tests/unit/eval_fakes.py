@@ -61,6 +61,7 @@ class Spec:
     domain: str = "ml"
     with_span: bool = True
     s3_invalid: bool = False
+    s4_invalid: bool = False
     kind: str = "abstract"
 
     @property
@@ -282,7 +283,9 @@ class FakeProvider:
             label = {"pair": "1", "label": spec.s3, "sentence": sentence, "rationale": "Synthetic."}
             return {"labels": [label]}
         if step == "s4":
-            return {"claim": SLOTS, "evidence": [{"pair": "1", **SLOTS}]}
+            # An invalid answer leaves pair 1 without a template, twice: ScopeAssessmentError.
+            evidence = [] if spec.s4_invalid else [{"pair": "1", **SLOTS}]
+            return {"claim": SLOTS, "evidence": evidence}
         if step == "s5":
             entry = {"source_id": spec.source_id, "label": spec.s5, "passage_id": pid}
             return {"sources": [{**entry, "quote": quote}]}

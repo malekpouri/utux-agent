@@ -118,6 +118,10 @@ Per run, on non-ambiguous claims (ambiguous ones are scored apart):
   rate, verified coverage, review load and failure rate with its reasons.
   A claim whose step failed is `unverified`, with the error's type as its
   reason.
+- **Each step that ran is scored**, also when a later step of the claim
+  failed: S2's retrieval and selection, S3's labels and, when it ran, S5's.
+  The claim's status stays `unverified` (maintainer, 2026-12-20). Before
+  this, a failure at S4 also removed the claim's S2 and S3 scores.
 - **Intervals:** the false-verified rate and the critical miss rate have
   the exact binomial interval and the cluster bootstrap. Verified coverage,
   review load and macro-F1 have the cluster bootstrap. Clusters are those of
@@ -155,7 +159,16 @@ DIR/
     evaluation.json             the record, rewritten after each run
     runs/full-r1/events.jsonl   the run's model calls
     runs/full-r1/predictions.jsonl   dev only: each claim's status and pair labels
+    runs/full-r1/traces/<claim_id>.json   dev only: the claim's trace
 ```
+
+A trace keeps, for error analysis, every model call's raw output or its
+error (type, HTTP status, message), the steps as the protocol wrote them,
+and the step that failed with its error's message. The value of any
+`*_API_KEY`, `*_TOKEN` or `*_SECRET` variable is replaced by `[redacted]`
+in outputs, steps and messages. Traces hold source text and model output:
+keep them outside the repository and do not share them. A test look writes
+no trace (maintainer, 2026-12-20).
 
 `evaluation.json` holds:
 
@@ -181,17 +194,20 @@ it:
 | `evaluation.json` | `EvaluationRecord` | `evaluation_record` |
 | a line of `test-looks.jsonl` | `EvaluationLook` | `test_look` |
 | a line of `predictions.jsonl` | `EvaluationPrediction` | `evaluation_prediction` |
+| a trace, `traces/<claim_id>.json` | `EvaluationTrace` | `evaluation_trace` |
 
 The record's rules between fields: a test record has `test_look` and a dev
 record has it null; on test no breakdown group of fewer than 10 claims
 shows numbers, and on dev none is `"<10"`; no configuration has more runs
-than `runs`.
+than `runs`. In a trace, each call has its raw output or its error, not
+both, and the failed step and its failure are given together.
 
 When the evaluations live in a project's `evaluations/` directory,
 `utux validate` checks each record, each line of predictions and each test
 look against its contract. It also checks that a record is in the
 directory of its own id, and that a test evaluation has no
-`predictions.jsonl` (`predictions_on_test`). The runs' `events.jsonl` files
+`predictions.jsonl` (`predictions_on_test`) and no trace
+(`traces_on_test`), and that a trace is named for its claim. The runs' `events.jsonl` files
 are logs of model calls, not the project log, and are not read as one.
 
 ## utux eval report: the report of one dev run
