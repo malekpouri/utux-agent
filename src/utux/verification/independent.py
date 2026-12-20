@@ -169,7 +169,7 @@ class AssessorFailure:
     provider_message: str | None = None
 
 
-def _scrub(text: str | None) -> str | None:
+def scrub_provider_text(text: str | None) -> str | None:
     """A provider's text without the value of any key in the environment, cut short."""
     if text is None:
         return None
@@ -282,8 +282,8 @@ def assess_independently(
                 kind="model_error",
                 error_type=type(error).__name__,
                 http_status=error.http_status,
-                provider_code=_scrub(error.provider_code),
-                provider_message=_scrub(error.provider_message),
+                provider_code=scrub_provider_text(error.provider_code),
+                provider_message=scrub_provider_text(error.provider_message),
             )
             break
         answer = _parse(response.content)
