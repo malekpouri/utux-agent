@@ -41,8 +41,9 @@ An answer that fails a check is asked once more; a second failure raises
 
 import json
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from importlib.resources import files
@@ -55,7 +56,7 @@ from utux.schemas.claim_ledger import FLAG_SEVERITY, AgreementLabel, ScopeFlag, 
 from utux.verification.claims import ModelCaller, Prompt
 from utux.verification.semantic import PairLabel
 
-SCOPE_PROMPT = "scope-slots@1"
+SCOPE_PROMPT = "scope-slots@2"
 ACTOR = "agent:verifier-s4"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
@@ -312,6 +313,35 @@ class Scope:
     """The scope flags of a claim's supporting pairs."""
 
     pairs: tuple[ScopedPair, ...]
+    normalised: Mapping[str, int] = field(default_factory=dict)
+    """How many null values, per slot, were read as empty in the answers S4 checked.
+
+    A null list slot is read as [] and a null direction as none (the maintainer's
+    decision of 2026-12-20, form only). The count shows how often the prompt
+    still needs it.
+    """
+
+
+LIST_SLOTS = ("population", "outcome", "magnitude", "conditions")
+"""The slots that are lists, where null is read as []."""
+
+
+def _normalised(document: object, counts: Counter[str]) -> object:
+    """The template with null list slots as [] and a null direction as none, counted.
+
+    Only the form changes: any other value is left for the check to accept or refuse.
+    """
+    if not isinstance(document, dict):
+        return document
+    out = dict(document)
+    for slot in LIST_SLOTS:
+        if slot in out and out[slot] is None:
+            out[slot] = []
+            counts[slot] += 1
+    if "direction" in out and out["direction"] is None:
+        out["direction"] = Direction.NONE.value
+        counts["direction"] += 1
+    return out
 
 
 class _Problem(Exception):  # noqa: N818 - an internal signal with the problem text
@@ -359,7 +389,7 @@ def _relations(value: object, number: int) -> tuple[dict[str, Relation], tuple[s
 
 
 def _check(
-    claim: str, texts: list[str], content: str
+    claim: str, texts: list[str], content: str, counts: Counter[str] | None = None
 ) -> tuple[Slots, list[tuple[Slots, dict[str, Relation], tuple[str, ...]]]]:
     text = content.strip()
     fenced = _FENCE.match(text)
@@ -371,7 +401,9 @@ def _check(
         raise _Problem("the answer is not a JSON object") from None
     if not isinstance(document, dict) or not isinstance(document.get("evidence"), list):
         raise _Problem("the answer is not a JSON object with claim and evidence")
-    claim_slots = _validated(document.get("claim"), "claim")
+    if counts is None:
+        counts = Counter()
+    claim_slots = _validated(_normalised(document.get("claim"), counts), "claim")
     _in_text(claim_slots.magnitude, claim, "the claim")
     given: dict[int, tuple[Slots, tuple[dict[str, Relation], tuple[str, ...]]]] = {}
     for entry in document["evidence"]:
@@ -385,7 +417,9 @@ def _check(
             raise _Problem(f"pair {number} has two templates")
         given[number] = (
             _validated(
-                {k: v for k, v in entry.items() if k not in ("pair", "relations")},
+                _normalised(
+                    {k: v for k, v in entry.items() if k not in ("pair", "relations")}, counts
+                ),
                 f"pair {number}",
             ),
             _relations(entry.get("relations"), number),
@@ -441,6 +475,7 @@ def assess_scope(
         + [f'<passage pair="{n}">\n{t}\n</passage>' for n, t in enumerate(texts, start=1)]
     )
     problem = ""
+    counts: Counter[str] = Counter()
     for attempt in range(2):
         user = (
             asked
@@ -465,7 +500,7 @@ def assess_scope(
             retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
         )
         try:
-            claim_slots, evidence = _check(claim, texts, response.content)
+            claim_slots, evidence = _check(claim, texts, response.content, counts)
         except _Problem as error:
             problem = str(error)
             continue
@@ -481,7 +516,8 @@ def assess_scope(
                     ignored_relations=ignored,
                 )
                 for pair, (slots, relations, ignored) in zip(chosen, evidence, strict=True)
-            )
+            ),
+            normalised=dict(sorted(counts.items())),
         )
     raise ScopeAssessmentError(
         f"the slot templates failed the checks of RFC-001 S4 twice: {problem}"

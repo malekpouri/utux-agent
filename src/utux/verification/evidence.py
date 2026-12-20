@@ -39,7 +39,7 @@ from utux.sources.passages import Passage, split_passages
 from utux.sources.store import StoredSource
 from utux.verification.claims import ModelCaller, Prompt, excerpt_places
 
-EVIDENCE_PROMPT = "evidence-selection@1"
+EVIDENCE_PROMPT = "evidence-selection@2"
 ACTOR = "agent:verifier-s2"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
