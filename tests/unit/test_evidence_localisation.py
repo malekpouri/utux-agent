@@ -213,7 +213,7 @@ def test_the_request_holds_the_claim_and_passages_as_data() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_evidence_prompt().text
-    assert call["prompt_version"] == EVIDENCE_PROMPT == "evidence-selection@1"
+    assert call["prompt_version"] == EVIDENCE_PROMPT == "evidence-selection@2"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     assert '<source id="doi:10.0000/synthetic-a">' in user.content
     pid = _passage_id(ABSTRACT, "Method A reached")
@@ -234,3 +234,40 @@ def test_a_second_answer_that_is_not_valid_is_an_error() -> None:
     caller = _Caller(["not json", {"picks": []}])
     with pytest.raises(EvidenceLocalisationError):
         localise_evidence(CLAIM, [_abstract()], caller, model=MODEL)
+
+
+# evidence-selection@2 (dev traces of ev-0001, 2026-12-20) -----------------------------------------
+
+
+def test_evidence_selection_2_states_its_general_rules() -> None:
+    """Disagreeing values are evidence, doubt means choose, tables are one row per line,
+    and quotes keep any markers, symbols or formatting."""
+    text = " ".join(load_evidence_prompt().text.split())
+    assert "a different value for the same quantity contradicts the claim" in text
+    assert "If in doubt, choose the passage" in text
+    assert "one row per line" in text
+    assert "including any markers, symbols or formatting" in text
+
+
+def test_evidence_selection_2_names_no_dataset_or_its_markers() -> None:
+    """The prompt is not tuned to one dataset (maintainer, 2026-12-20)."""
+    text = " ".join(load_evidence_prompt().text.split())
+    for word in (
+        "[BOLD]",
+        "[ITALIC]",
+        "[UNDERLINE]",
+        "<BOLD>",
+        "BOLD",
+        "ITALIC",
+        "SciClaimEval",
+        "SciFact",
+    ):
+        assert word not in text, word
+
+
+def test_the_first_evidence_prompt_is_kept_unchanged() -> None:
+    from importlib.resources import files
+
+    old = files("utux.verification").joinpath("prompts/evidence-selection@1.md").read_text("utf-8")
+    old = " ".join(old.split())
+    assert "Choose none if no passage bears on the claim." in old

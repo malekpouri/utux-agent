@@ -305,7 +305,7 @@ def test_the_request_uses_the_versioned_prompt_and_delimits_the_texts() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_scope_prompt().text
-    assert call["prompt_version"] == SCOPE_PROMPT == "scope-slots@1"
+    assert call["prompt_version"] == SCOPE_PROMPT == "scope-slots@2"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     assert f'<passage pair="1">\n{PASSAGE_TEXT}\n</passage>' in user.content
 
@@ -449,3 +449,81 @@ def test_a_relation_for_a_slot_that_takes_none_is_ignored_and_counted() -> None:
     (pair,) = result.pairs
     assert pair.ignored_relations == ("magnitude",)
     assert dict(pair.relations) == {"population": "claim_broader"}
+
+
+# scope-slots@2 and the normalisation of empty slots (dev traces of ev-0001, 2026-12-20) -------
+
+
+def test_scope_slots_2_states_the_forms_the_check_needs() -> None:
+    """The pilot's S4 answers wrote null for empty lists and direction, and "none" for certainty."""
+    text = " ".join(load_scope_prompt().text.split())
+    assert "never null" in text
+    assert "[]" in text
+    assert 'direction is "none"' in text
+    assert 'certainty is only "hedged" or "established"' in text
+    assert "a single phrase or null" in text
+    assert 'use "same" when they mean the same' in text
+    assert "Only these three keys" in text
+
+
+def test_the_first_prompt_version_is_kept_unchanged() -> None:
+    """Earlier runs name scope-slots@1; its file stays as it was."""
+    from importlib.resources import files
+
+    old = files("utux.verification").joinpath("prompts/scope-slots@1.md").read_text("utf-8")
+    old = " ".join(old.split())
+    assert "Fill the same template for the claim and for every passage" in old
+    assert "never null" not in old
+
+
+def test_null_list_slots_and_direction_are_read_as_empty_and_counted() -> None:
+    """Form only: null in a list slot is [], a null direction is "none"; each is counted."""
+    claim = _template(magnitude=None, conditions=None, comparator=None, direction=None)
+    evidence = {
+        "pair": "1",
+        **_template(population=None, certainty="hedged", magnitude=None, direction=None),
+    }
+    caller = _Caller([{"claim": claim, "evidence": [evidence]}])
+    result = assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    (scoped,) = result.pairs
+    assert scoped.claim_slots.magnitude == []
+    assert scoped.claim_slots.conditions == []
+    assert scoped.claim_slots.direction.value == "none"
+    assert scoped.evidence_slots.population == []
+    assert scoped.evidence_slots.direction.value == "none"
+    assert result.normalised == {"conditions": 1, "direction": 2, "magnitude": 2, "population": 1}
+    assert len(caller.calls) == 1
+
+
+def test_a_clean_answer_normalises_nothing() -> None:
+    result = assess_scope(
+        CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([GOOD]), model=MODEL
+    )
+    assert result.normalised == {}
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"certainty": "none"}, "certainty"),
+        ({"comparator": ["method b"]}, "comparator"),
+        ({"outcome": "accuracy"}, "outcome"),
+    ],
+)
+def test_other_forms_are_still_refused(change: dict[str, object], problem: str) -> None:
+    """Only null is normalised: a wrong value or type is still a problem for the re-ask."""
+    bad = {"claim": _template(**change), "evidence": GOOD["evidence"]}
+    caller = _Caller([bad, GOOD])
+    assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    assert problem in caller.calls[1]["request"].messages[-1].content  # type: ignore[attr-defined]
+
+
+def test_the_trace_step_keeps_the_normalisation_counts() -> None:
+    from utux.verification.support import _json
+
+    claim = _template(magnitude=None)
+    caller = _Caller([{"claim": claim, "evidence": GOOD["evidence"]}])
+    result = assess_scope(CLAIM, TEXTS, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    step = _json(result)
+    assert isinstance(step, dict)
+    assert step["normalised"] == {"magnitude": 1}

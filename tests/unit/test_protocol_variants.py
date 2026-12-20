@@ -50,7 +50,7 @@ def test_s1_s3_asks_s2_and_s3_only(project: Path) -> None:  # noqa: F811
     outcome, steps, caller = _run(project, [S2, S3], ProtocolVariant.S1_S3)
     assert len(caller.calls) == 2
     assert [c["prompt_version"] for c in caller.calls] == [
-        "evidence-selection@1",
+        "evidence-selection@2",
         "semantic-agreement@1",
     ]
     assert "s4" not in steps
