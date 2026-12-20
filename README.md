@@ -23,8 +23,8 @@ whether a claim is supported.
 ## Status
 
 utux is in development, and no release exists yet. There are no accuracy
-figures: they come from the pilot evaluation on the gold set, which has not
-run yet.
+figures: they come from the pilot evaluation on the gold set, which is in
+progress.
 
 **Works today:**
 - **Projects:** `utux init` creates one, `utux validate` checks every file
@@ -43,10 +43,10 @@ run yet.
   as tested modules, each model step with a live test.
 - **The gold set:** tooling for the evaluation set, and gold set v0, frozen
   as a pilot set.
+- **`utux verify`:** checking a Markdown document against its BibTeX file,
+  end to end ([Checking a document](#checking-a-document)).
 
 **In progress:**
-- `utux verify`: checking a Markdown document against its BibTeX file, end
-  to end.
 - The pilot evaluation of the verification on the gold set's `dev` split.
 - The writer and the reviewer, and the full pipeline from question to
   manuscript.
@@ -90,6 +90,92 @@ contract. Under `local_only`, no call goes to an external service.
 A first run with a real model, including the toy task through its approval
 gates, is in [A first run, with a real model](docs/toy-run.md).
 
+## Checking a document
+
+`utux verify --document` checks each claim of a Markdown document against
+the sources its BibTeX file cites. Unlike the quick start, it calls models
+and literature services: it needs `OPENROUTER_API_KEY` in the environment
+and network access to Crossref and OpenAlex. Expect a cost of a few US
+cents.
+
+The example below is one sentence written for this README. It cites
+"Array programming with NumPy" (Harris et al., *Nature* 585, 2020), which
+is published under CC BY 4.0. Create a project:
+
+```bash
+uv run utux init my-check --budget-usd 2 --data-policy external_allowed
+```
+
+Two edits of `my-check/utux.yaml` follow. A new project has no past model
+calls to price an estimate from, so allow unknown prices: replace
+
+```yaml
+  allow_unknown_cost: false
+```
+
+with
+
+```yaml
+  allow_unknown_cost: true
+```
+
+A new project names no models either. Replace
+
+```yaml
+models:
+  tiers: {}
+  roles: {}
+  families: {}
+```
+
+with, for example, these models on OpenRouter, with S5 from a different
+family than S3 ([model families](docs/independent-assessment.md)):
+
+```yaml
+models:
+  tiers:
+    light: openai/gpt-4o-mini
+    standard: openai/gpt-4o-mini
+    strong: anthropic/claude-haiku-5.5
+  roles: {}
+  families:
+    openai/gpt-4o-mini: openai
+    anthropic/claude-haiku-5.5: anthropic
+```
+
+Save the document as `example.md`:
+
+```markdown
+NumPy is the primary array programming library for the Python language [@harris2020].
+```
+
+and its bibliography as `example.bib`:
+
+```bibtex
+@article{harris2020,
+  author = {Harris, Charles R. and Millman, K. Jarrod and van der Walt, St{\'e}fan J.},
+  title = {Array programming with {NumPy}},
+  journal = {Nature},
+  volume = {585},
+  pages = {357--362},
+  year = {2020},
+  doi = {10.1038/s41586-020-2649-2}
+}
+```
+
+Then check it and see the result:
+
+```bash
+uv run utux verify --document example.md --bib example.bib my-check
+uv run utux status my-check
+```
+
+`verify` prints the estimate before the first model call, then writes
+`my-check/verification.md` and the claim ledger `my-check/claims.jsonl`.
+`verified` means that the cited source, as stored, supports the sentence.
+It does not mean the sentence is true; see
+[what verification establishes](docs/verification.md).
+
 ## Documentation
 
 - **Design documents:** the [specification](docs/spec.md),
@@ -97,6 +183,8 @@ gates, is in [A first run, with a real model](docs/toy-run.md).
   [RFC-002: the gold standard and the evaluation](docs/rfc/RFC-002.md), and
   the [architecture decisions](docs/adr/).
 - **The evaluation protocol:** [docs/eval/protocol.md](docs/eval/protocol.md).
+- **What verification establishes, and what it does not:**
+  [docs/verification.md](docs/verification.md).
 - **Guides and references:** the [docs](docs/) directory, for example
   [running a project](docs/cli-runs.md), [the `utux.yaml`
   reference](docs/utux-yaml.md) and [the claim ledger](docs/claim-ledger.md).
