@@ -22,9 +22,13 @@ It is composed with the other steps in M2-14.
 
 A model sees the claim and the retrieved passages, each line starting with
 its passage id, inside delimited blocks, as data. The prompt is
-`evidence-selection@1`, and the request has temperature 0. The model
+`evidence-selection@2`, and the request has temperature 0. The model
 returns a verbatim quote from each passage that bears on the claim, without
-judging it.
+judging it. A passage bears on the claim when it is about the same method,
+dataset, measure or result, whether it agrees or not: a different value for
+the same quantity contradicts the claim. A table is shown one row per line,
+with its cells separated by ` | `, and a quote keeps any markers, symbols or
+formatting of the text.
 
 A quote is kept only if it is an exact substring of its passage after
 whitespace normalisation. It is then stored as the source's own text at
