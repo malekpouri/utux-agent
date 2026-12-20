@@ -951,11 +951,23 @@ def test_paired_bootstrap_of_cost_and_model_time(
     assert "model time per claim -437.5 ms" in line
 
 
+class ExternalFakeProvider(FakeProvider):
+    """The fake provider, reported as external, so that an unpriced call has an unknown cost."""
+
+    @property
+    def is_external(self) -> bool:
+        return True
+
+
 def test_an_unknown_cost_leaves_the_cost_comparison_not_computable(
     project: Path, release: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """No price reported: 15 full calls and 8 s1_s3 calls of unknown cost; time still compared."""
-    provider = FakeProvider(list(DEV_SPECS + TEST_SPECS), cost_usd=None)
+    """An external provider that reports no price: 15 full and 8 s1_s3 calls of unknown cost.
+
+    A local provider's unpriced call counts as zero (`CostTotals`), so the
+    fake is made external here. Time is still compared.
+    """
+    provider = ExternalFakeProvider(list(DEV_SPECS + TEST_SPECS), cost_usd=None)
     result = _evaluate(
         project,
         release,
