@@ -8,7 +8,7 @@ with the other steps in M2-14.
 
 S4 runs only on the pairs S3 labelled `entails` or `partial`; with none,
 no model is called. A model fills one slot template for the claim and one
-for each such passage. The prompt is `scope-slots@1`, the texts are passed
+for each such passage. The prompt is `scope-slots@2`, the texts are passed
 as data, and the request has temperature 0. A deterministic comparator,
 `compare_slots`, then raises the flags. The model never raises a flag.
 
@@ -78,6 +78,13 @@ Every number the model puts in a template must occur in its text, the
 claim or the passage. Otherwise the answer fails the check.
 
 ## Answers that fail a check
+
+Before the checks, a null list slot (`population`, `outcome`, `magnitude`,
+`conditions`) is read as `[]` and a null `direction` as `none`. This changes
+the form only; any other wrong value or type still fails. Each such reading
+is counted per slot, across the answers S4 checked, in the step's
+`normalised` field, which an evaluation trace keeps, so a run shows how
+often the prompt still needs it (the maintainer's decision of 2026-12-20).
 
 An answer is asked once more, with the problem named, if:
 - it is not valid JSON or does not fit the template;
