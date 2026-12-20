@@ -147,7 +147,7 @@ def test_the_readme_document_example_works_as_written(
     (markdown,) = _blocks(section, "markdown")
     (bibtex,) = _blocks(section, "bibtex")
     assert len(bash) == 2, "expected the init command, then verify and status"
-    assert len(yaml) == 2, "expected the line to replace and its replacement"
+    assert len(yaml) == 4, "expected two edits, each a text to replace and its replacement"
     assert "10.1038/s41586-020-2649-2" in bibtex
     assert "@harris2020" in markdown
     monkeypatch.chdir(tmp_path)
@@ -158,10 +158,11 @@ def test_the_readme_document_example_works_as_written(
     assert result.exit_code == 0, result.output
     project = tmp_path / init[1]
     config = project / "utux.yaml"
-    before, after = yaml
     text = config.read_text(encoding="utf-8")
-    assert text.count(before.strip()) == 1
-    config.write_text(text.replace(before.strip(), after.strip()), encoding="utf-8")
+    for before, after in zip(yaml[::2], yaml[1::2], strict=True):
+        assert text.count(before) == 1, before
+        text = text.replace(before, after)
+    config.write_text(text, encoding="utf-8")
     caller = _Caller(_answers(markdown))
     sources = {
         "crossref": ScriptedLiteratureSource([_work()], name="crossref"),
