@@ -54,6 +54,7 @@ RECORD_INVALID: list[Row] = [
         "small_group_on_test",
     ),
     ("more_runs_than_stated.json", "configurations.full.runs", "more_runs_than_stated"),
+    ("output_limit_zero.json", "max_output_tokens", "greater_than"),
     ("paired_run_zero.json", "paired.single_model.0.run", "greater_than"),
     (
         "paired_cost_with_unknown_calls.json",
@@ -274,3 +275,11 @@ def test_a_dev_record_reads_its_paired_comparison() -> None:
     assert paired.cost_usd is not None
     assert paired.cost_usd.estimate == -0.00275
     assert paired.model_time_ms.estimate == -687.5
+
+
+def test_a_record_without_an_output_limit_still_reads() -> None:
+    """Records written before the limit (2026-12-20) have no such key; it reads as none."""
+    document = read_valid("evaluation_record", "dev.json")
+    document.pop("max_output_tokens", None)
+    record = EvaluationRecord.validate_document(document, "dev.json")
+    assert record.max_output_tokens is None

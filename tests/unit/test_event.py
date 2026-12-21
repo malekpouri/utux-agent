@@ -49,6 +49,7 @@ SPEC_FIELDS = [
 # the code. No (field, code) pair is repeated.
 INVALID = [
     ("unknown_type.json", "type", "enum"),
+    ("model_call_output_limit_zero.json", "data.max_output_tokens", "greater_than"),
     ("unknown_status.json", "status", "enum"),
     ("missing_actor.json", "actor", "missing"),
     ("missing_cost.json", "cost_usd", "missing"),
@@ -992,3 +993,10 @@ def test_numeric_and_human_results_follow_the_claim_rules(check: str) -> None:
     assert _problems(wrong) == [("data.outcome", "unknown_outcome")]
     made_up = _with(type="verification_result", data={**data, "reasons": "made_up"})
     assert _problems(made_up) == [("data.reasons", "unknown_reason")]
+
+
+def test_a_model_call_may_record_its_output_limit() -> None:
+    document = json.loads((FIXTURES / "valid" / "model_call.json").read_text(encoding="utf-8"))
+    document["data"]["max_output_tokens"] = 4096
+    event = Event.validate_document(document, "model_call.json")
+    assert event.data["max_output_tokens"] == 4096
