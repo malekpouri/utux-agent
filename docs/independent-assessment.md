@@ -61,7 +61,8 @@ its answer is not valid twice, the result is unavailable with
 does not raise in that case, so the reason always reaches S6.
 
 The result keeps the cause for the trace, as `AssessorFailure`:
-- its kind, `model_error` or `invalid_answer`;
+- its kind, `model_error`, `output_limit_reached` (the second answer was cut off by
+  the output limit) or `invalid_answer`;
 - the error type and the HTTP status;
 - the provider's code and message.
 

@@ -88,6 +88,24 @@ call or file.
   claims are `unverified` prints a warning line before its metrics: the
   numbers of that run are not meaningful.
 
+## The output limit
+
+Every request of S1 to S5 and of the single-model baseline asks for at most
+4,096 output tokens (`MAX_OUTPUT_TOKENS`; maintainer, 2026-12-20). Without a
+limit, a provider may hold credit for the model's largest answer on every
+call. Each `model_call` event records the limit, and so does
+`evaluation.json` (`max_output_tokens`).
+
+An answer that stops for its length is never used, even if its text happens
+to be valid. The step asks once more, as after an invalid answer (RFC-001
+section 2), with the retry reason `output_limit_reached` in the event. If the
+second answer is cut off too, the claim is `unverified` with the failure
+reason `output_limit_reached`, which the dev report lists among its failures.
+The provider did answer, so this does not count as a failed call.
+
+A reasoning model's reasoning can count towards the limit, so many
+`output_limit_reached` failures mean that the limit is too low for the model.
+
 ## The test split
 
 A run on the test split is a test look, and the command refuses one unless
@@ -120,7 +138,7 @@ Per run, on non-ambiguous claims (ambiguous ones are scored apart):
   false-positive rate; macro-F1; the false-verified rate, critical miss
   rate, verified coverage, review load and failure rate with its reasons.
   A claim whose step failed is `unverified`, with the error's type as its
-  reason.
+  reason, or `output_limit_reached` when the answer was cut off (below).
 - **Each step that ran is scored**, also when a later step of the claim
   failed: S2's retrieval and selection, S3's labels and, when it ran, S5's.
   The claim's status stays `unverified` (maintainer, 2026-12-20). Before
