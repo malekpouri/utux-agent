@@ -2,7 +2,8 @@
 
 Every request of S1 to S5 and of the single-model baseline asks for at most
 `MAX_OUTPUT_TOKENS`. An answer that stops for its length has its own failure
-reason, `output_limit_reached`, and is not asked again. All answers here are
+reason, `output_limit_reached`, once a second answer is cut off too: a step
+retries once, as after an invalid answer (RFC-001 section 2). All answers here are
 synthetic.
 """
 
@@ -28,10 +29,18 @@ __all__ = ["project"]
 
 
 class CutOffProvider(FakeProvider):
-    """Cuts off every answer of one step, keeping every request it was sent."""
+    """Cuts off the answers of one step, at most `times`, keeping every request it was sent."""
 
-    def __init__(self, specs: tuple[Spec, ...], step: str | None, *, whole: bool = False) -> None:
+    def __init__(
+        self,
+        specs: tuple[Spec, ...],
+        step: str | None,
+        *,
+        whole: bool = False,
+        times: int = 1000,
+    ) -> None:
         super().__init__(list(specs))
+        self.times = times
         self.step = step
         self.whole = whole
         self.sent: list[ModelRequest] = []
@@ -39,8 +48,9 @@ class CutOffProvider(FakeProvider):
     def complete(self, request: ModelRequest) -> ModelResponse:
         self.sent.append(request)
         answer = super().complete(request)
-        if self.requests[-1][0] != self.step:
+        if self.requests[-1][0] != self.step or self.times == 0:
             return answer
+        self.times -= 1
         content = answer.content if self.whole else answer.content[:12]
         return answer.model_copy(update={"content": content, "finish_reason": FinishReason.LENGTH})
 
@@ -106,14 +116,14 @@ def test_every_request_of_the_support_check_sets_the_limit(project: Path) -> Non
 def test_a_cut_off_answer_has_its_own_failure_reason(
     system: Path, tmp_path: Path, step: str
 ) -> None:
-    """The claim is unverified for `output_limit_reached`; the step is not asked again."""
+    """The claim is unverified for `output_limit_reached`; the step is asked once more."""
     release = _write_release(tmp_path / "release", SPECS)
     provider = CutOffProvider(SPECS, step)
     result = _evaluate(system, release, tmp_path / "out", provider)
     (prediction,) = _predictions(result.directory)
     assert prediction["status"] == "unverified"
     assert prediction["failure_reason"] == "output_limit_reached"
-    assert [s for s, _ in provider.requests].count(step) == 1
+    assert [s for s, _ in provider.requests].count(step) == 2
 
 
 def test_a_cut_off_baseline_answer_has_the_same_reason(system: Path, tmp_path: Path) -> None:
@@ -128,7 +138,7 @@ def test_a_cut_off_baseline_answer_has_the_same_reason(system: Path, tmp_path: P
     )
     (prediction,) = _predictions(result.directory, "single_model-r1")
     assert prediction["failure_reason"] == "output_limit_reached"
-    assert len(provider.requests) == 1
+    assert len(provider.requests) == 2
 
 
 def test_an_answer_that_parses_but_was_cut_off_is_not_used(system: Path, tmp_path: Path) -> None:
@@ -137,6 +147,20 @@ def test_an_answer_that_parses_but_was_cut_off_is_not_used(system: Path, tmp_pat
     result = _evaluate(system, release, tmp_path / "out", CutOffProvider(SPECS, "s3", whole=True))
     (prediction,) = _predictions(result.directory)
     assert prediction["failure_reason"] == "output_limit_reached"
+
+
+@pytest.mark.parametrize("step", ["s2", "s3", "s4", "s5"])
+def test_a_second_answer_that_is_complete_is_used(system: Path, tmp_path: Path, step: str) -> None:
+    """One cut-off answer: the retry succeeds, and its event names why it was made."""
+    release = _write_release(tmp_path / "release", SPECS)
+    provider = CutOffProvider(SPECS, step, times=1)
+    result = _evaluate(system, release, tmp_path / "out", provider)
+    (prediction,) = _predictions(result.directory)
+    assert (prediction["status"], prediction["failure_reason"]) == ("verified", None)
+    log = result.directory / "runs" / "full-r1" / "events.jsonl"
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    reasons = [e["retry_reason"] for e in events if e["type"] == "model_call"]
+    assert [r for r in reasons if r is not None] == ["output_limit_reached"]
 
 
 def test_an_invalid_answer_keeps_its_own_reason(system: Path, tmp_path: Path) -> None:
@@ -148,7 +172,7 @@ def test_an_invalid_answer_keeps_its_own_reason(system: Path, tmp_path: Path) ->
 
 
 def test_cut_off_answers_do_not_count_as_failed_calls(system: Path, tmp_path: Path) -> None:
-    """The provider answered, so six in a row do not stop the evaluation."""
+    """The provider answered, so twelve in a row do not stop the evaluation."""
     specs = tuple(Spec(n, "dev", "verified", "entails") for n in range(82, 88))
     release = _write_release(tmp_path / "release", specs)
     result = _evaluate(system, release, tmp_path / "out", CutOffProvider(specs, "s2"))
@@ -157,15 +181,15 @@ def test_cut_off_answers_do_not_count_as_failed_calls(system: Path, tmp_path: Pa
 
 
 class _CutOffCaller(_Caller):
-    """The support check's scripted caller, with the answer of one call cut off."""
+    """The support check's scripted caller; one step's answer and its retry are cut off."""
 
     def __init__(self, answers: list[object], cut: int) -> None:
-        super().__init__(answers)
+        super().__init__([*answers[: cut + 1], *answers[cut:]])
         self.cut = cut
 
     def call(self, request: ModelRequest, **options: object) -> ModelResponse:
         answer = super().call(request, **options)
-        if len(self.calls) - 1 != self.cut:
+        if len(self.calls) - 1 not in (self.cut, self.cut + 1):
             return answer
         return answer.model_copy(update={"finish_reason": FinishReason.LENGTH})
 
