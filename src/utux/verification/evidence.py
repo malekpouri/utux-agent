@@ -31,17 +31,23 @@ from importlib.resources import files
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from utux.errors import EvidenceLocalisationError
+from utux.errors import EvidenceLocalisationError, OutputLimitError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import CheckedText, ExtractionQuality, Reason
 from utux.schemas.common import NonEmptyText
 from utux.sources.passages import Passage, split_passages
 from utux.sources.store import StoredSource
-from utux.verification.claims import ModelCaller, Prompt, excerpt_places
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    ModelCaller,
+    Prompt,
+    complete_text,
+    excerpt_places,
+    retry_reason,
+)
 
 EVIDENCE_PROMPT = "evidence-selection@2"
 ACTOR = "agent:verifier-s2"
-INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 FULL_TEXT_K = 8
@@ -205,6 +211,7 @@ def _ask(
         blocks.append(f'<source id="{source_id}">\n{lines}\n</source>')
     asked = "\n\n".join(blocks)
     problem = ""
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -223,15 +230,24 @@ def _ask(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+            retry_reason=retry_reason(attempt, cut_off),
         )
-        parsed = _parse(response.content)
+        try:
+            text = complete_text(response)
+        except OutputLimitError as error:
+            problem, cut_off = str(error), error
+            continue
+        cut_off = None
+        parsed = _parse(text)
         if isinstance(parsed, _Answer):
             return parsed
         problem = parsed
+    if cut_off is not None:
+        raise cut_off
     raise EvidenceLocalisationError(
         f"the choice of evidence was not a valid answer twice: {problem}"
     )
@@ -249,6 +265,7 @@ def localise_evidence(
     Raises:
         EvidenceLocalisationError: The model's answer was not valid twice.
         ModelProviderError: The call failed, as the caller raises it.
+        OutputLimitError: The second answer was cut off by the output limit.
     """
     with_text = [s for s in sources if s.text is not None and s.record.stored_text is not None]
     no_text = tuple(s.record.source_id for s in sources if s not in with_text)

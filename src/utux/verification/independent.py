@@ -41,18 +41,25 @@ from importlib.resources import files
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from utux.errors import AssessorConfigError, ModelProviderError
+from utux.errors import AssessorConfigError, ModelProviderError, OutputLimitError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import Reason, SourceLabel
 from utux.schemas.common import NonEmptyText
 from utux.sources.passages import Passage
 from utux.sources.store import StoredSource
-from utux.verification.claims import ModelCaller, Prompt, excerpt_places
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    OUTPUT_LIMIT_REACHED,
+    ModelCaller,
+    Prompt,
+    complete_text,
+    excerpt_places,
+    retry_reason,
+)
 from utux.verification.evidence import retrieve
 
 INDEPENDENT_PROMPT = "independent-assessment@1"
 ACTOR = "agent:verifier-s5"
-INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 VENDOR_FAMILIES: Mapping[str, str] = {
@@ -158,8 +165,9 @@ FAILURE_CHARACTERS = 200
 class AssessorFailure:
     """Why S5 was unavailable, for the trace: never a key, at most 200 characters of text.
 
-    `kind` is `model_error` (the call failed) or `invalid_answer` (the
-    answer was not valid twice).
+    `kind` is `model_error` (the call failed), `output_limit_reached` (the
+    answer was cut off by the output limit) or `invalid_answer` (the answer
+    was not valid twice).
     """
 
     kind: str
@@ -259,6 +267,7 @@ def assess_independently(
     asked = "\n\n".join(blocks)
     answer: _Answer | None = None
     failure = AssessorFailure(kind="invalid_answer")
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -277,10 +286,11 @@ def assess_independently(
                     ),
                     timeout_seconds=TIMEOUT_SECONDS,
                     temperature=0.0,
+                    max_output_tokens=MAX_OUTPUT_TOKENS,
                 ),
                 actor=ACTOR,
                 prompt_version=prompt.version,
-                retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+                retry_reason=retry_reason(attempt, cut_off),
             )
         except ModelProviderError as error:
             failure = AssessorFailure(
@@ -291,7 +301,15 @@ def assess_independently(
                 provider_message=scrub_provider_text(error.provider_message),
             )
             break
-        answer = _parse(response.content)
+        try:
+            text = complete_text(response)
+        except OutputLimitError as error:
+            cut_off = error
+            failure = AssessorFailure(kind=OUTPUT_LIMIT_REACHED, error_type=type(error).__name__)
+            continue
+        cut_off = None
+        failure = AssessorFailure(kind="invalid_answer")
+        answer = _parse(text)
         if answer is not None:
             break
     if answer is None:

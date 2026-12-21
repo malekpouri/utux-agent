@@ -172,6 +172,12 @@ class LoggedModelCaller:
                 raised again.
             EventLogError: The event could not be written.
         """
+        data: dict[str, Any] = {
+            "provider": self._provider.name,
+            "is_external": self._provider.is_external,
+        }
+        if request.max_output_tokens is not None:
+            data["max_output_tokens"] = request.max_output_tokens
 
         def event(status: EventStatus, **fields: Any) -> NewEvent:
             return NewEvent(
@@ -182,7 +188,7 @@ class LoggedModelCaller:
                 retry_reason=retry_reason,
                 prompt_version=prompt_version,
                 input_hash=input_hash(request),
-                data={"provider": self._provider.name, "is_external": self._provider.is_external},
+                data=data,
                 status=status,
                 **fields,
             )

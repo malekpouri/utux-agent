@@ -302,6 +302,8 @@ class EvaluationRecord(ContractDocument):
       is `SMALL_GROUP` (`small_group_on_test`); on dev no group is
       (`small_group_on_dev`).
     - No configuration has more runs than `runs` (`more_runs_than_stated`).
+    - `max_output_tokens` is the limit every request of the evaluation set;
+      a record written before the limit has no such key and reads as none.
     - `paired` holds the paired bootstrap of cost and model time (M2-20); a
       record written before it has no such key and reads as none.
     """
@@ -313,6 +315,7 @@ class EvaluationRecord(ContractDocument):
     split: GoldSplit
     protocol: NonEmptyText
     prompt_versions: dict[str, NonEmptyText]
+    max_output_tokens: PositiveInt | None = None
     release: ReleasePart
     claims: Count
     ambiguous_claims: Count

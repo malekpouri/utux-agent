@@ -59,6 +59,7 @@ from utux.errors import (
     ModelCallRefusedError,
     ModelProviderConfigError,
     ModelProviderError,
+    OutputLimitError,
     ScopeAssessmentError,
     SemanticAgreementError,
 )
@@ -84,6 +85,7 @@ from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource, read_source
 from utux.verification.claims import (
     CLAIM_PROMPT,
+    OUTPUT_LIMIT_REACHED,
     ExtractedClaim,
     ModelCaller,
     TextUnit,
@@ -144,6 +146,7 @@ _STEP_ERRORS = (
     EvidenceLocalisationError,
     SemanticAgreementError,
     ScopeAssessmentError,
+    OutputLimitError,
     ModelProviderError,
 )
 
@@ -493,7 +496,7 @@ def run_protocol(
 
     Raises:
         EvidenceLocalisationError, SemanticAgreementError, ScopeAssessmentError,
-        ModelProviderError: A step failed.
+        OutputLimitError, ModelProviderError: A step failed.
     """
     failed = set(failed_references)
     if not stored:
@@ -719,12 +722,13 @@ def verify_units(
             entries, staged, unit_claims, unit_cached, unit_failures = _verify_unit(
                 state, unit, staging
             )
-        except (ClaimExtractionError, CitationKeyError) as error:
-            reason = (
-                CLAIM_EXTRACTION_FAILED
-                if isinstance(error, ClaimExtractionError)
-                else UNKNOWN_CITATION_KEY
-            )
+        except (ClaimExtractionError, CitationKeyError, OutputLimitError) as error:
+            if isinstance(error, OutputLimitError):
+                reason = OUTPUT_LIMIT_REACHED
+            elif isinstance(error, ClaimExtractionError):
+                reason = CLAIM_EXTRACTION_FAILED
+            else:
+                reason = UNKNOWN_CITATION_KEY
             failures.append(
                 UnitFailure(
                     file=unit.file,

@@ -31,8 +31,14 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from utux.errors import CitationKeyError, ClaimExtractionError
-from utux.interfaces.model_provider import Message, MessageRole, ModelRequest, ModelResponse
+from utux.errors import CitationKeyError, ClaimExtractionError, OutputLimitError
+from utux.interfaces.model_provider import (
+    FinishReason,
+    Message,
+    MessageRole,
+    ModelRequest,
+    ModelResponse,
+)
 from utux.schemas.claim_ledger import CheckedText, ClaimKind, ClaimStatus, Reason, Span
 from utux.schemas.common import ClaimId, NonEmptyText
 from utux.sources.passages import split_passages
@@ -60,6 +66,42 @@ class ModelCaller(Protocol):
     ) -> ModelResponse:
         """Make one model call."""
         ...
+
+
+MAX_OUTPUT_TOKENS = 4096
+"""The most output tokens any request of the protocol asks for (maintainer, 2026-12-20).
+
+Without a limit, a provider may hold credit for the model's largest answer on
+every call. A reasoning model's reasoning counts towards the limit.
+"""
+
+OUTPUT_LIMIT_REACHED = "output_limit_reached"
+"""The failure reason of an answer cut off by the limit, distinct from an invalid answer."""
+
+
+def complete_text(response: ModelResponse) -> str:
+    """The text of an answer that was not cut off.
+
+    A step asks once more after a cut-off answer, as after an invalid one
+    (RFC-001 section 2), and fails with this error if the second is cut off.
+
+    Raises:
+        OutputLimitError: The answer stopped for its length, whether or not
+            its text happens to be valid.
+    """
+    if response.finish_reason is FinishReason.LENGTH:
+        raise OutputLimitError(
+            f"the answer was cut off by the output limit, after "
+            f"{response.usage.tokens_out} output tokens"
+        )
+    return response.content
+
+
+def retry_reason(attempt: int, cut_off: OutputLimitError | None) -> str | None:
+    """Why a step's request is repeated: a cut-off answer or an invalid one; None at first."""
+    if attempt == 0:
+        return None
+    return INVALID_STRUCTURED_OUTPUT if cut_off is None else OUTPUT_LIMIT_REACHED
 
 
 @dataclass(frozen=True)
@@ -264,6 +306,7 @@ def extract_claims(
             nothing is sent.
         ClaimExtractionError: The model's answer failed the checks twice.
         ModelProviderError: The call failed, as the caller raises it.
+        OutputLimitError: The second answer was cut off by the output limit.
     """
     keys = list(dict.fromkeys(key for key, _, _ in citation_keys(unit.text)))
     missing = [key for key in keys if key not in set(bibliography)]
@@ -278,6 +321,7 @@ def extract_claims(
         f"Citation keys in the text unit: {', '.join(keys) if keys else 'none'}"
     )
     problem = ""
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -296,15 +340,24 @@ def extract_claims(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+            retry_reason=retry_reason(attempt, cut_off),
         )
         try:
-            return _check(unit, set(keys), _parse(response.content), first_number)
+            text = complete_text(response)
+        except OutputLimitError as error:
+            problem, cut_off = str(error), error
+            continue
+        cut_off = None
+        try:
+            return _check(unit, set(keys), _parse(text), first_number)
         except _Problem as error:
             problem = str(error)
+    if cut_off is not None:
+        raise cut_off
     raise ClaimExtractionError(
         f"{unit.file}: the claims of the text unit failed the checks of RFC-001 S1 twice: {problem}"
     )

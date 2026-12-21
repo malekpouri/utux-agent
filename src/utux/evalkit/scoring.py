@@ -58,6 +58,7 @@ from utux.errors import (
     EvidenceLocalisationError,
     GoldSetError,
     ModelProviderError,
+    OutputLimitError,
     ScopeAssessmentError,
     SemanticAgreementError,
 )
@@ -114,7 +115,7 @@ from utux.schemas.project_config import Budget, ProjectConfig, load_project_conf
 from utux.schemas.source_record import Redistribution, SourceRecord, SourceVersion
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
-from utux.verification.claims import ModelCaller
+from utux.verification.claims import MAX_OUTPUT_TOKENS, OUTPUT_LIMIT_REACHED, ModelCaller
 from utux.verification.decide import SourceInput, SourceVerdict, combine
 from utux.verification.evidence import FULL_TEXT_K
 from utux.verification.independent import redact_secrets, scrub_provider_text
@@ -176,6 +177,7 @@ _STEP_ERRORS = (
     EvidenceLocalisationError,
     SemanticAgreementError,
     ScopeAssessmentError,
+    OutputLimitError,
     ModelProviderError,
 )
 
@@ -897,6 +899,11 @@ def _flags(outcome: ProtocolOutcome, source_id: str) -> frozenset[ScopeFlag]:
     return frozenset(entry.flag for entry in outcome.flags.get(source_id, ()))
 
 
+def _failure_reason(error: Exception) -> str:
+    """Why a claim is unverified: the error's type, or the code of a cut-off answer."""
+    return OUTPUT_LIMIT_REACHED if isinstance(error, OutputLimitError) else type(error).__name__
+
+
 def _error_part(error: Exception) -> TraceErrorPart:
     """An error for a trace: its type, HTTP status and message, keys redacted."""
     message = str(error)
@@ -1035,7 +1042,7 @@ def _protocol_claim(
         )
     except _STEP_ERRORS as error:
         # The status is unverified; the steps that ran before the failure are still scored.
-        failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
+        failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, _failure_reason(error))
         output = _step_scores(claim, steps, failed, lambda source_id: frozenset())
         output.failed_step = str(steps.get("_step", "unknown"))
         output.failure = _error_part(error)
@@ -1044,6 +1051,10 @@ def _protocol_claim(
     reason = None
     if verdict.status is ClaimStatus.UNVERIFIED:
         reason = " ".join(r.value for r in verdict.reasons) or "unverified"
+        # S5 does not raise: its cause is in its step.
+        s5_failure = _mapping(_mapping(steps.get("s5")).get("failure"))
+        if s5_failure.get("kind") == OUTPUT_LIMIT_REACHED:
+            reason = OUTPUT_LIMIT_REACHED
     prediction = ClaimPrediction(verdict.status, verdict.needs_human, reason)
     return _step_scores(claim, steps, prediction, lambda source_id: _flags(outcome, source_id))
 
@@ -1058,8 +1069,8 @@ def _baseline_claim(
         assert source.text is not None
         try:
             answer = label_claim(claim.text, source.text, caller, model=model)  # type: ignore[arg-type]
-        except (BaselineAnswerError, ModelProviderError) as error:
-            failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, type(error).__name__)
+        except (BaselineAnswerError, OutputLimitError, ModelProviderError) as error:
+            failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, _failure_reason(error))
             return _ClaimOutput(
                 failed,
                 {p.pair_id: PairPrediction(None) for p in claim.pairs},
@@ -1623,6 +1634,7 @@ def evaluate_release(
             **{step: version for step, version in PROMPTS.items() if step != "s1"},
             "baseline": BASELINE_PROMPT,
         },
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
         "release": {
             "file": release.name,
             "content_hash": content_hash,
