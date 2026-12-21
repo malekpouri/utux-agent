@@ -19,14 +19,20 @@ from importlib.resources import files
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from utux.errors import BaselineAnswerError
+from utux.errors import BaselineAnswerError, OutputLimitError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import AgreementLabel, ClaimStatus
-from utux.verification.claims import ModelCaller, Prompt, excerpt_places
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    ModelCaller,
+    Prompt,
+    complete_text,
+    excerpt_places,
+    retry_reason,
+)
 
 BASELINE_PROMPT = "baseline-single@1"
 ACTOR = "agent:baseline-single"
-INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 BASELINE_STATUS: Mapping[AgreementLabel, ClaimStatus] = {
@@ -100,10 +106,12 @@ def label_claim(claim: str, source: str, caller: ModelCaller, *, model: str) -> 
     Raises:
         BaselineAnswerError: The answer failed the checks twice.
         ModelProviderError: The call failed, as the caller raises it.
+        OutputLimitError: The second answer was cut off by the output limit.
     """
     prompt = load_baseline_prompt()
     asked = f"<claim>\n{claim}\n</claim>\n\n<source>\n{source}\n</source>"
     problem = ""
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -122,15 +130,24 @@ def label_claim(claim: str, source: str, caller: ModelCaller, *, model: str) -> 
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+            retry_reason=retry_reason(attempt, cut_off),
         )
         try:
-            return _check(source, response.content)
+            text = complete_text(response)
+        except OutputLimitError as error:
+            problem, cut_off = str(error), error
+            continue
+        cut_off = None
+        try:
+            return _check(source, text)
         except _Problem as error:
             problem = str(error)
+    if cut_off is not None:
+        raise cut_off
     raise BaselineAnswerError(
         f"the single-model baseline's answer failed the checks twice: {problem}"
     )

@@ -596,7 +596,8 @@ def _response_from(document: object) -> ModelResponse:
     if not isinstance(message, dict):
         raise _InvalidResponseError("the choice has no message")
     content = message.get("content")
-    if content is None and finish_reason is FinishReason.CONTENT_FILTER:
+    # A reasoning model can spend the whole output limit before it writes any text.
+    if content is None and finish_reason in (FinishReason.CONTENT_FILTER, FinishReason.LENGTH):
         content = ""
     if not isinstance(content, str):
         raise _InvalidResponseError("the message content is not text")

@@ -11,6 +11,7 @@
     "s5": "independent-assessment@1",
     "baseline": "baseline-single@1"
   },
+  "max_output_tokens": 4096,
   "release": {
     "file": "synthetic-release.jsonl",
     "content_hash": "sha256:16322471426d949f2a80f243434614bcdf33f62cfa2a76c9238c6055a228eee5",

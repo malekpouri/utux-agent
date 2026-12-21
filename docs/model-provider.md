@@ -153,7 +153,7 @@ configured.
 | Field read | Becomes |
 | --- | --- |
 | `model` | `model` |
-| `choices[0].message.content` | `content`. Null is accepted only with the finish reason `content_filter`, and becomes empty text |
+| `choices[0].message.content` | `content`. Null is accepted only with the finish reason `content_filter` or `length` (a reasoning model can spend the whole output limit before it writes text), and becomes empty text |
 | `choices[0].finish_reason` | `stop`, `length` or `content_filter`. Any other value, such as `tool_calls`, is an invalid response |
 | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.tokens_in`, `usage.tokens_out` |
 | `usage.cost` | `cost_usd`, as reported. Missing or null gives null. A value that is not a number of zero or more is an invalid response |

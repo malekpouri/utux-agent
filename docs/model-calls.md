@@ -19,7 +19,7 @@ written, so no result is used without a record.
 | `cost_usd` | as reported, or null when the provider reported none | null | null |
 | `duration_ms` | time of the call | time until the failure | null |
 | `actor`, `stage`, `prompt_version` | given by the caller | given by the caller | given by the caller |
-| `data` | `{"provider": <name>, "is_external": <bool>}` | the same | the same |
+| `data` | `{"provider": <name>, "is_external": <bool>}`, and `max_output_tokens` when the request sets a limit | the same | the same |
 
 `data` names the provider and whether it is external, so the log shows which
 provider received which content hash.

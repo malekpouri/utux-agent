@@ -122,7 +122,11 @@ def test_successful_call_writes_exactly_one_model_call_event(tmp_path: Path) -> 
     assert event.duration_ms == 250
     assert event.input_hash == input_hash(_request())
     assert event.output_hash == output_hash(answer)
-    assert event.data == {"provider": "synthetic-provider", "is_external": True}
+    assert event.data == {
+        "provider": "synthetic-provider",
+        "is_external": True,
+        "max_output_tokens": 16,
+    }
 
 
 def test_model_is_the_one_that_answered(tmp_path: Path) -> None:
@@ -161,7 +165,11 @@ def test_local_provider_is_marked_local(tmp_path: Path) -> None:
     _call(caller)
     (event,) = _events(log)
     assert event.status is EventStatus.OK
-    assert event.data == {"provider": "ollama", "is_external": False}
+    assert event.data == {
+        "provider": "ollama",
+        "is_external": False,
+        "max_output_tokens": 16,
+    }
 
 
 # Failure
@@ -232,7 +240,11 @@ def test_interrupt_during_a_call_is_logged_and_raised_again(tmp_path: Path) -> N
     assert (event.output_hash, event.tokens_in, event.tokens_out) == (None, None, None)
     assert event.cost_usd is None
     assert event.duration_ms == 250
-    assert event.data == {"provider": "interrupted", "is_external": False}
+    assert event.data == {
+        "provider": "interrupted",
+        "is_external": False,
+        "max_output_tokens": 16,
+    }
 
 
 # Refusal under local_only
@@ -256,7 +268,11 @@ def test_external_provider_is_refused_under_local_only_without_a_call(tmp_path: 
     assert event.input_hash == input_hash(_request())
     assert (event.output_hash, event.tokens_in, event.tokens_out) == (None, None, None)
     assert (event.cost_usd, event.duration_ms) == (None, None)
-    assert event.data == {"provider": "openrouter", "is_external": True}
+    assert event.data == {
+        "provider": "openrouter",
+        "is_external": True,
+        "max_output_tokens": 16,
+    }
 
 
 # Nothing of the content is stored
@@ -371,7 +387,11 @@ def test_after_an_unknown_cost_the_next_call_to_that_provider_is_refused(tmp_pat
         EventStatus.REFUSED,
         "unknown_cost_not_allowed",
     )
-    assert refused.data == {"provider": "scripted", "is_external": True}
+    assert refused.data == {
+        "provider": "scripted",
+        "is_external": True,
+        "max_output_tokens": 16,
+    }
     assert isinstance(UnknownCostNotAllowedError("x"), ModelCallRefusedError)
 
 

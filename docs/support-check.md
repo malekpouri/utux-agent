@@ -48,7 +48,8 @@ it, and the next run starts from an empty staging area.
 
 These make the run's result `incomplete`, never presented as fully
 verified:
-- **A text unit** S1 cannot read twice (`claim_extraction_failed`), or one
+- **A text unit** S1 cannot read twice (`claim_extraction_failed`, or
+  `output_limit_reached` when the second answer was cut off), or one
   citing a key the bibliography lacks (`unknown_citation_key`). It is
   listed in the run's record, with an `error` event.
 - **A claim** whose step failed. It stays `unverified`.

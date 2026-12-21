@@ -417,6 +417,10 @@ class ClaimExtractionError(UtuxError):
     """The model's claims failed the checks of RFC-001 S1 twice."""
 
 
+class OutputLimitError(UtuxError):
+    """A model's answer was cut off by the request's limit on output tokens."""
+
+
 class EvidenceLocalisationError(UtuxError):
     """The model's choice of evidence was not a valid answer twice (RFC-001 S2)."""
 

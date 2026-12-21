@@ -105,7 +105,11 @@ def test_ping_prints_tokens_and_cost_and_logs_the_call(tmp_path: Path, use: Use)
     assert (call.tokens_in, call.tokens_out, call.cost_usd) == (14, 1, 0.0000021)
     assert call.actor == "system:utux"
     assert call.prompt_version == "ping@1"
-    assert call.data == {"provider": "synthetic-provider", "is_external": True}
+    assert call.data == {
+        "provider": "synthetic-provider",
+        "is_external": True,
+        "max_output_tokens": 8,
+    }
     assert validate_project(project).problems == ()
 
 

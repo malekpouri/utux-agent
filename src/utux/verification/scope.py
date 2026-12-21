@@ -50,15 +50,20 @@ from importlib.resources import files
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from utux.errors import ScopeAssessmentError
+from utux.errors import OutputLimitError, ScopeAssessmentError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import FLAG_SEVERITY, AgreementLabel, ScopeFlag, ScopeFlagEntry
-from utux.verification.claims import ModelCaller, Prompt
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    ModelCaller,
+    Prompt,
+    complete_text,
+    retry_reason,
+)
 from utux.verification.semantic import PairLabel
 
 SCOPE_PROMPT = "scope-slots@2"
 ACTOR = "agent:verifier-s4"
-INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
@@ -453,6 +458,7 @@ def assess_scope(
         ScopeAssessmentError: The model's templates failed the checks twice.
         ValueError: A pair's passage is not in `passages`.
         ModelProviderError: The call failed, as the caller raises it.
+        OutputLimitError: The second answer was cut off by the output limit.
     """
     chosen: list[PairLabel] = []
     seen: set[tuple[str, str]] = set()
@@ -476,6 +482,7 @@ def assess_scope(
     )
     problem = ""
     counts: Counter[str] = Counter()
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -494,13 +501,20 @@ def assess_scope(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+            retry_reason=retry_reason(attempt, cut_off),
         )
         try:
-            claim_slots, evidence = _check(claim, texts, response.content, counts)
+            text = complete_text(response)
+        except OutputLimitError as error:
+            problem, cut_off = str(error), error
+            continue
+        cut_off = None
+        try:
+            claim_slots, evidence = _check(claim, texts, text, counts)
         except _Problem as error:
             problem = str(error)
             continue
@@ -519,6 +533,8 @@ def assess_scope(
             ),
             normalised=dict(sorted(counts.items())),
         )
+    if cut_off is not None:
+        raise cut_off
     raise ScopeAssessmentError(
         f"the slot templates failed the checks of RFC-001 S4 twice: {problem}"
     )

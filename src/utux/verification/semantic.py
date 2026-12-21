@@ -27,18 +27,24 @@ from importlib.resources import files
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from utux.errors import SemanticAgreementError
+from utux.errors import OutputLimitError, SemanticAgreementError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import AgreementLabel, SourceLabel
 from utux.schemas.common import NonEmptyText
 from utux.sources.passages import Passage, split_passages
 from utux.sources.store import StoredSource
-from utux.verification.claims import ModelCaller, Prompt, excerpt_places
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    ModelCaller,
+    Prompt,
+    complete_text,
+    excerpt_places,
+    retry_reason,
+)
 from utux.verification.evidence import EvidenceCandidate
 
 AGREEMENT_PROMPT = "semantic-agreement@1"
 ACTOR = "agent:verifier-s3"
-INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
@@ -216,6 +222,7 @@ def assess_agreement(
         SemanticAgreementError: The model's labels failed the checks twice.
         ValueError: A candidate's source or passage is not among `sources`.
         ModelProviderError: The call failed, as the caller raises it.
+        OutputLimitError: The second answer was cut off by the output limit.
     """
     pairs = _pairs(candidates, sources)
     if not pairs:
@@ -236,6 +243,7 @@ def assess_agreement(
         )
     asked = "\n\n".join(blocks)
     problem = ""
+    cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
             asked
@@ -254,13 +262,20 @@ def assess_agreement(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if attempt else None,
+            retry_reason=retry_reason(attempt, cut_off),
         )
         try:
-            labels = _check(pairs, response.content)
+            text = complete_text(response)
+        except OutputLimitError as error:
+            problem, cut_off = str(error), error
+            continue
+        cut_off = None
+        try:
+            labels = _check(pairs, text)
         except _Problem as error:
             problem = str(error)
             continue
@@ -271,6 +286,8 @@ def assess_agreement(
             pairs=tuple(labels),
             sources={source: source_label(found) for source, found in by_source.items()},
         )
+    if cut_off is not None:
+        raise cut_off
     raise SemanticAgreementError(
         f"the labels of the claim's passages failed the checks of RFC-001 S3 twice: {problem}"
     )

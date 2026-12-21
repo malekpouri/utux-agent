@@ -88,6 +88,7 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "provider_error_message",
         "writer_model",
         "checker_model",
+        "max_output_tokens",
     ),
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.STAGE_START: ("node",),
@@ -125,7 +126,8 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
     # out, and the error fields are written only for a failed call. The
-    # writer and checker model came on 2026-11-30.
+    # writer and checker model came on 2026-11-30. The output limit came on
+    # 2026-12-20 and is written only when the request sets one.
     EventType.MODEL_CALL: (
         "estimated_cost_usd",
         "http_status",
@@ -133,6 +135,7 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
         "provider_error_message",
         "writer_model",
         "checker_model",
+        "max_output_tokens",
     ),
 }
 
@@ -234,6 +237,11 @@ _COUNT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.ROUTE_BACK: ("attempt", "cap"),
     EventType.LOCK_REMOVED: ("pid",),
     EventType.COST_ESTIMATE: ("calls",),
+}
+
+# Keys of `data` whose value must be a whole number above zero.
+_POSITIVE_KEYS: dict[EventType, tuple[str, ...]] = {
+    EventType.MODEL_CALL: ("max_output_tokens",),
 }
 
 # Keys of `data` whose value must be a stable code: lower-case letters, digits and _.
@@ -550,6 +558,25 @@ def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str
                         "type": PydanticCustomError(
                             "int_type", "must be a whole number of zero or more"
                         ),
+                        "loc": (key,),
+                        "input": None,
+                    }
+                )
+    for key in _POSITIVE_KEYS.get(kind, ()):
+        if key in value:
+            limit = value[key]
+            if not isinstance(limit, int) or isinstance(limit, bool):
+                errors.append(
+                    {
+                        "type": PydanticCustomError("int_type", "must be a whole number"),
+                        "loc": (key,),
+                        "input": None,
+                    }
+                )
+            elif limit <= 0:
+                errors.append(
+                    {
+                        "type": PydanticCustomError("greater_than", "must be above zero"),
                         "loc": (key,),
                         "input": None,
                     }

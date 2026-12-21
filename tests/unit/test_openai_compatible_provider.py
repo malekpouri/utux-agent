@@ -236,6 +236,16 @@ def test_filtered_answer_without_content_is_empty_text() -> None:
     assert provider.complete(_request()).content == ""
 
 
+def test_an_answer_cut_off_before_any_text_is_empty_text() -> None:
+    """A reasoning model can spend the whole output limit before it writes text."""
+    document = fixture_json("openrouter_completion_with_cost.json")
+    document["choices"][0]["finish_reason"] = "length"  # type: ignore[index]
+    document["choices"][0]["message"]["content"] = None  # type: ignore[index]
+    provider, _ = _provider(response(200, document))
+    answer = provider.complete(_request())
+    assert (answer.content, answer.finish_reason) == ("", FinishReason.LENGTH)
+
+
 def _broken(change: str) -> bytes:
     document: Any = fixture_json("openrouter_completion_with_cost.json")
     if change == "no usage":
