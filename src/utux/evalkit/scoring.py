@@ -330,7 +330,8 @@ class Estimate:
             past = self.past_calls[model]
             noun = "call" if past == 1 else "calls"
             lines.append(
-                f"  {model}: {calls} calls, about {_shown_usd(cost)} USD (mean of {past} past {noun})"
+                f"  {model}: {calls} calls, about {_shown_usd(cost)} USD "
+                f"(mean of {past} past {noun})"
             )
         return lines
 
