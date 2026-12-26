@@ -8,7 +8,7 @@ with the other steps in M2-14.
 
 S4 runs only on the pairs S3 labelled `entails` or `partial`; with none,
 no model is called. A model fills one slot template for the claim and one
-for each such passage. The prompt is `scope-slots@2`, the texts are passed
+for each such passage. The prompt is `scope-slots@3`, the texts are passed
 as data, and the request has temperature 0. A deterministic comparator,
 `compare_slots`, then raises the flags. The model never raises a flag.
 
@@ -75,7 +75,18 @@ rounding both to the claim's shown precision, half up. `%`, `percent` and
 flag is raised.
 
 Every number the model puts in a template must occur in its text, the
-claim or the passage. Otherwise the answer fails the check.
+claim or the passage. Otherwise the answer fails the check. A negative
+number occurs where the text writes it with a minus sign, a hyphen or
+U+2212 that does not follow a letter, digit or dot; so `-0.36` occurs in
+"by -0.36" but not in "10-0.36". The size alone, `0.36`, occurs in both.
+
+`scope-slots@3` (2026-12-26) adds two things to `@2`, from the dev traces
+of the round 2 runs:
+- Whole lists are compared: lists that share a phrase but differ in
+  another still need a relation. Most missing relations were of this kind.
+- The claim's magnitude holds only numbers written in the claim, never one
+  from a passage or a computed difference. A value has a minus sign only
+  where the text writes one.
 
 ## Answers that fail a check
 

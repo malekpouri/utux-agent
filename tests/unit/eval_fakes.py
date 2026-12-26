@@ -241,7 +241,7 @@ def _prompt(package: str, name: str) -> str:
 _STEPS = {
     "s2": ("utux.verification", "evidence-selection@2"),
     "s3": ("utux.verification", "semantic-agreement@2"),
-    "s4": ("utux.verification", "scope-slots@2"),
+    "s4": ("utux.verification", "scope-slots@3"),
     "s5": ("utux.verification", "independent-assessment@2"),
     "baseline": ("utux.evalkit", "baseline-single@1"),
 }
