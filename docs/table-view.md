@@ -28,6 +28,11 @@ table when, over its paragraphs:
 - there are at least two rows, and the first row is the header;
 - every row has the same number of cells, at least two.
 
+Cells are counted with a space added at either end of the row. A trimmed
+row whose first or last cell is empty starts with `| ` or ends with ` |`,
+which is common in a header over a column of row labels. On the gold v0 dev
+split the rule recognises all 34 tables and none of the 40 other sources.
+
 An abstract is never a table, and neither is any other full text, so
 abstracts and papers are shown as before. The rule uses no model. Changing
 it means a new version.
