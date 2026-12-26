@@ -333,3 +333,24 @@ def test_the_first_prompts_are_kept_unchanged() -> None:
     s5 = folder.joinpath("independent-assessment@1.md").read_text("utf-8")
     assert "<table_caption>" not in s3
     assert "column headers" not in s5
+
+
+def test_a_row_with_an_empty_first_or_last_cell_keeps_its_width() -> None:
+    """An empty edge cell leaves "| x" or "x |" once the paragraph is trimmed.
+
+    The header's first cell is often empty over a column of row labels.
+    """
+    text = render_table(
+        {
+            "table_caption": CAPTION,
+            "table_column_names": ["", "Score X", "Score Y"],
+            "table_content_values": [["Method A", "81.0", ""], ["Method B", "74.0", "58.0"]],
+        }
+    )
+    view = table_view(text, CheckedText.FULL_TEXT)
+    assert view is not None
+    assert _text(view.header, text) == "| Score X | Score Y"
+    assert [_text(row, text) for row in view.rows] == [
+        "Method A | 81.0 |",
+        "Method B | 74.0 | 58.0",
+    ]
