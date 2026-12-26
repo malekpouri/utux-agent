@@ -57,8 +57,15 @@ call or file.
 - **The estimate:** before the first call the command estimates the calls.
   The protocol and its variants count one call per step per claim; the
   single-model baseline counts one per pair. Each model's calls are priced
-  at the mean cost of its calls in earlier evaluations under `--out`. There
-  is no price table (ADR-0007).
+  at the mean cost of its own calls, by model id, in earlier evaluations
+  under `--out`, never from another model's. There is no price table
+  (ADR-0007).
+- **Per model:** below the total, one line per model, sorted by model id,
+  gives its calls and its cost, for example
+  `  openai/gpt-4o-mini: 2712 calls, about 0.5791 USD (mean of 293 past calls)`.
+  The cost is rounded up to four decimal places. The refusal over budget
+  repeats these lines, so a model the run should not use is visible before
+  anything is spent.
 - **Unknown prices:** a model with no earlier call of known cost has an
   unknown price. The command refuses unless `--allow-unknown-cost` is given.
 - **Over budget:** an estimate above `--budget-usd` is refused. The upper
