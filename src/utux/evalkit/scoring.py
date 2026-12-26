@@ -44,7 +44,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -274,14 +274,19 @@ def protocol_lock_problem(repository: Path) -> str | None:
 class Estimate:
     """The calls an evaluation is expected to make, and their price from earlier evaluations.
 
-    `usd` is None when a model's price is unknown: no earlier evaluation under
-    `out` has a call of it with a known cost.
+    Each model is priced only from earlier calls of the same model id. `usd`
+    is None when a model's price is unknown: no earlier evaluation under `out`
+    has a call of it with a known cost. `per_model_usd` and `past_calls` hold
+    the models whose price is known, so that the lines can show each model's
+    calls and cost, and a model the run should not use is visible.
     """
 
     calls: int
     per_model: Mapping[str, int]
     usd: Decimal | None
     unknown_models: tuple[str, ...]
+    per_model_usd: Mapping[str, Decimal] = field(default_factory=dict)
+    past_calls: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def upper_calls(self) -> int:
@@ -307,9 +312,27 @@ class Estimate:
         )
         return [
             f"Estimated model calls: {self.calls} ({price}). This is an estimate.",
+            *self.breakdown(),
             f"Upper bound, assuming one re-ask per step: {self.upper_calls} model calls{upper}. "
             "The budget check uses the estimate.",
         ]
+
+    def breakdown(self) -> list[str]:
+        """One indented line per model, sorted by model id: its calls and its cost."""
+        lines = []
+        for model, calls in sorted(self.per_model.items()):
+            if not calls:
+                continue
+            cost = self.per_model_usd.get(model)
+            if cost is None:
+                lines.append(f"  {model}: {calls} calls, unknown price (no past call with a cost)")
+                continue
+            past = self.past_calls[model]
+            noun = "call" if past == 1 else "calls"
+            lines.append(
+                f"  {model}: {calls} calls, about {_shown_usd(cost)} USD (mean of {past} past {noun})"
+            )
+        return lines
 
     def to_json(self) -> dict[str, object]:
         """The estimate as JSON."""
@@ -790,13 +813,26 @@ def estimate_evaluation(
             per_model[model] += count * runs
     costs = _past_costs(out)
     unknown = tuple(sorted(m for m, n in per_model.items() if n and m not in costs))
-    total: Decimal | None = None
-    if not unknown:
-        total = Decimal(0)
-        for model, calls in per_model.items():
-            if calls:
-                total += calls * sum(costs[model], Decimal(0)) / len(costs[model])
-    return Estimate(sum(per_model.values()), dict(per_model), total, unknown)
+    # Each model is priced only from its own past calls, never from another model's.
+    per_model_usd = {
+        model: calls * sum(costs[model], Decimal(0)) / len(costs[model])
+        for model, calls in per_model.items()
+        if calls and model in costs
+    }
+    total = None if unknown else sum(per_model_usd.values(), Decimal(0))
+    return Estimate(
+        sum(per_model.values()),
+        dict(per_model),
+        total,
+        unknown,
+        per_model_usd,
+        {model: len(costs[model]) for model in per_model_usd},
+    )
+
+
+def _shown_usd(amount: Decimal) -> Decimal:
+    """An amount in USD to four decimal places, rounded up so that a cost never shows as 0."""
+    return amount.quantize(Decimal("0.0001"), rounding=ROUND_UP).normalize()
 
 
 MAX_CONSECUTIVE_FAILURES = 5
@@ -1591,7 +1627,7 @@ def evaluate_release(
         raise EvaluationRefusedError(
             f"the evaluation estimates {estimate.usd.normalize()} USD for {estimate.calls} model "
             f"calls, more than the budget of {budget_usd.normalize()} USD. The estimate is the "
-            "mean cost of past calls, not a price"
+            "mean cost of past calls, not a price. Per model:\n" + "\n".join(estimate.breakdown())
         )
     for line in estimate.lines():
         report(line)
