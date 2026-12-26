@@ -305,7 +305,7 @@ def test_the_request_uses_the_versioned_prompt_and_delimits_the_texts() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_scope_prompt().text
-    assert call["prompt_version"] == SCOPE_PROMPT == "scope-slots@2"
+    assert call["prompt_version"] == SCOPE_PROMPT == "scope-slots@3"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     assert f'<passage pair="1">\n{PASSAGE_TEXT}\n</passage>' in user.content
 
@@ -527,3 +527,79 @@ def test_the_trace_step_keeps_the_normalisation_counts() -> None:
     step = _json(result)
     assert isinstance(step, dict)
     assert step["normalised"] == {"magnitude": 1}
+
+
+# The sign of a number, and scope-slots@3 (dev traces of ev-0003, 2026-12-26) ----------------
+
+SIGNED_CLAIM = "Synthetic method A changes the score by -0.36 on dataset X."
+
+
+def _signed(value: float, shown: str, passage: str, claim: str = SIGNED_CLAIM) -> list[object]:
+    number = {"value": value, "unit": None, "kind": "absolute", "shown": shown}
+    answer = {
+        "claim": _template(comparator=None, magnitude=[number] if shown in claim else []),
+        "evidence": [{"pair": "1", **_template(comparator=None, magnitude=[number])}],
+    }
+    texts = {("doi:10.0000/synthetic-a", "p-0000000a-0"): passage}
+    plain = {
+        "claim": _template(comparator=None),
+        "evidence": [{"pair": "1", **_template(comparator=None)}],
+    }
+    caller = _Caller([answer, plain])
+    assess_scope(claim, texts, [_pair(AgreementLabel.ENTAILS)], caller, model=MODEL)
+    return caller.calls
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "Method A changes the score by -0.36 on dataset X.",
+        "Method A changes the score by \u22120.36 on dataset X.",
+        "Method A | -0.36 | 74.0",
+        "Method A (-0.36) on dataset X.",
+    ],
+)
+def test_a_negative_number_the_text_writes_with_its_sign_passes_the_check(passage: str) -> None:
+    """The check read no sign, so -0.36 failed even where the text shows it (bug)."""
+    assert len(_signed(-0.36, "-0.36", passage)) == 1
+
+
+def test_a_number_written_with_a_sign_still_passes_without_it() -> None:
+    """A decrease may be given as its size with the direction; that still passes."""
+    calls = _signed(0.36, "0.36", "Method A lowers the score by -0.36 on dataset X.")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "Method A changes the score by 0.36 on dataset X.",
+        "Method A scores 10-0.36 on dataset X.",
+        "Method A scores x-0.36 on dataset X.",
+    ],
+)
+def test_a_negative_number_the_text_writes_without_a_minus_sign_is_refused(passage: str) -> None:
+    """A hyphen between a word or number and digits is not a minus sign."""
+    calls = _signed(-0.36, "-0.36", passage, claim="Synthetic method A changes the score.")
+    assert len(calls) == 2
+    assert "-0.36 is not in passage 1" in calls[1]["request"].messages[-1].content  # type: ignore[attr-defined]
+
+
+def test_scope_slots_3_compares_whole_lists_and_keeps_claim_numbers_to_the_claim() -> None:
+    """Most missing relations were on lists sharing a phrase; 3 claim numbers were not in it."""
+    text = " ".join(load_scope_prompt().text.split())
+    assert "Compare the whole lists" in text
+    assert "a phrase on one side only" in text
+    assert "only numbers written in the claim itself" in text
+    assert "never a number from a passage" in text
+    assert "a minus sign only when the text writes one" in text
+
+
+def test_the_second_prompt_version_is_kept_unchanged() -> None:
+    """Earlier runs name scope-slots@2; its file stays as it was."""
+    from importlib.resources import files
+
+    old = files("utux.verification").joinpath("prompts/scope-slots@2.md").read_text("utf-8")
+    old = " ".join(old.split())
+    assert 'use "same" when they mean the same' in old
+    assert "Compare the whole lists" not in old
