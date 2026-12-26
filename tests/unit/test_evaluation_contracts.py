@@ -305,4 +305,6 @@ def test_a_trace_names_its_retrieval_settings_and_older_ones_read_as_none() -> N
     assert trace.retrieval is not None
     assert trace.retrieval.tables == "tables@1"
     # A trace written before tables@1 has no such key.
-    assert load_evaluation_trace(folder / "step_failed.json").retrieval is None
+    document = read_valid("evaluation_trace", "completed.json")
+    del document["retrieval"]
+    assert EvaluationTrace.validate_document(document, "older").retrieval is None

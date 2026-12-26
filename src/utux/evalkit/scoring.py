@@ -73,6 +73,7 @@ from utux.evalkit.evaluation_record import (
     EvaluationRecord,
     EvaluationTrace,
     PredictionPairPart,
+    RetrievalPart,
     TraceCallPart,
     TraceErrorPart,
 )
@@ -117,7 +118,7 @@ from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
 from utux.verification.claims import MAX_OUTPUT_TOKENS, OUTPUT_LIMIT_REACHED, ModelCaller
 from utux.verification.decide import SourceInput, SourceVerdict, combine
-from utux.verification.evidence import FULL_TEXT_K
+from utux.verification.evidence import FULL_TEXT_K, retrieval_settings
 from utux.verification.independent import redact_secrets, scrub_provider_text
 from utux.verification.record import CHECK
 from utux.verification.support import (
@@ -1385,6 +1386,7 @@ def _run(
                 claim_id=cid,
                 configuration=configuration,
                 run=number,
+                retrieval=RetrievalPart.model_validate(retrieval_settings()),
                 calls=out.calls,
                 steps={k: _redacted(v) for k, v in out.steps.items()},
                 failed_step=out.failed_step,
@@ -1672,6 +1674,7 @@ def evaluate_release(
             "baseline": BASELINE_PROMPT,
         },
         "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "retrieval": retrieval_settings(),
         "release": {
             "file": release.name,
             "content_hash": content_hash,

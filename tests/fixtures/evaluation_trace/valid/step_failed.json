@@ -3,6 +3,12 @@
   "claim_id": "G9100-c1",
   "configuration": "full",
   "run": 1,
+  "retrieval": {
+    "splitter": "passages@1",
+    "full_text_k": 8,
+    "tables": "tables@1",
+    "table_max_characters": 8000
+  },
   "calls": [
     {
       "actor": "agent:verifier-s2",

@@ -12,6 +12,11 @@ The sentence is then stored as the source's own text at its offsets. An
 answer that fails a check is asked once more; a second failure raises
 `SemanticAgreementError`.
 
+A passage of a table (`tables@1`) is shown with the table's caption and
+header row, and with its whole row when the passage is only part of one
+(`semantic-agreement@2`). These are context too: the sentence must still be
+in the passage itself.
+
 The source-level label is a pure function of its pair labels
 (`source_label`). A supporting passage, `entails` or `partial`, beside a
 contradicting one makes the source `conflicting`. Otherwise the strongest
@@ -33,6 +38,7 @@ from utux.schemas.claim_ledger import AgreementLabel, SourceLabel
 from utux.schemas.common import NonEmptyText
 from utux.sources.passages import Passage, split_passages
 from utux.sources.store import StoredSource
+from utux.sources.tables import table_view
 from utux.verification.claims import (
     MAX_OUTPUT_TOKENS,
     ModelCaller,
@@ -43,7 +49,7 @@ from utux.verification.claims import (
 )
 from utux.verification.evidence import EvidenceCandidate
 
-AGREEMENT_PROMPT = "semantic-agreement@1"
+AGREEMENT_PROMPT = "semantic-agreement@2"
 ACTOR = "agent:verifier-s3"
 TIMEOUT_SECONDS = 120.0
 
@@ -116,6 +122,10 @@ class _Pair:
     passage: Passage
     before: Passage | None
     after: Passage | None
+    caption: str | None = None
+    header: str | None = None
+    row: str | None = None
+    """The table's caption and header row, and the whole row of a fragment (`tables@1`)."""
 
 
 def _pairs(candidates: Sequence[EvidenceCandidate], sources: Sequence[StoredSource]) -> list[_Pair]:
@@ -136,15 +146,45 @@ def _pairs(candidates: Sequence[EvidenceCandidate], sources: Sequence[StoredSour
         )
         if index is None:
             raise ValueError(f"{candidate.passage_id} is not a passage of {candidate.source_id}")
+        passage = passages[index]
+        caption = header = row = None
+        view = table_view(stored.text, stored.record.stored_text)
+        if view is not None:
+            text = stored.text
+            caption = None if view.caption is None else text[view.caption[0] : view.caption[1]]
+            header = text[view.header[0] : view.header[1]]
+            paragraph = view.paragraph_of(passage.offsets)
+            if paragraph is not None and paragraph != passage.offsets:
+                row = text[paragraph[0] : paragraph[1]]
         pairs.append(
             _Pair(
                 source_id=candidate.source_id,
-                passage=passages[index],
+                passage=passage,
                 before=passages[index - 1] if index > 0 else None,
                 after=passages[index + 1] if index + 1 < len(passages) else None,
+                caption=caption,
+                header=header,
+                row=row,
             )
         )
     return pairs
+
+
+def _table_blocks(pair: _Pair) -> tuple[list[str], list[str]]:
+    """The table blocks shown before and after a pair's passage; none outside a table."""
+    if pair.header is None:
+        return [], []
+    before = [
+        _text_block("table_caption", pair.caption),
+        _text_block("column_headers", pair.header),
+    ]
+    after = [] if pair.row is None else [_text_block("row", pair.row)]
+    return before, after
+
+
+def _text_block(tag: str, text: str | None) -> str:
+    shown = " ".join(text.split()) if text is not None else "(none)"
+    return f"<{tag}>\n{shown}\n</{tag}>"
 
 
 def _block(tag: str, passage: Passage | None) -> str:
@@ -230,13 +270,16 @@ def assess_agreement(
     prompt = load_agreement_prompt()
     blocks = [f"<claim>\n{claim}\n</claim>"]
     for number, pair in enumerate(pairs, start=1):
+        table_before, table_after = _table_blocks(pair)
         blocks.append(
             f'<pair number="{number}" source="{pair.source_id}">\n'
             + "\n".join(
                 (
+                    *table_before,
                     _block("context_before", pair.before),
                     _block("passage", pair.passage),
                     _block("context_after", pair.after),
+                    *table_after,
                 )
             )
             + "\n</pair>"

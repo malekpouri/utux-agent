@@ -23,7 +23,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from utux.sources.tables import TABLE_MAX_CHARACTERS, TABLES_VERSION, table_view
 
 from utux.errors import SemanticAgreementError
 from utux.evalkit.public import render_table
@@ -33,6 +32,7 @@ from utux.schemas.claim_ledger import CheckedText, ExtractionQuality
 from utux.schemas.source_record import SourceRecord
 from utux.sources.passages import SPLITTER_VERSION, split_passages
 from utux.sources.store import StoredSource
+from utux.sources.tables import TABLE_MAX_CHARACTERS, TABLES_VERSION, table_view
 from utux.verification.evidence import (
     FULL_TEXT_K,
     EvidenceCandidate,

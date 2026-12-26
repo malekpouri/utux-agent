@@ -5,7 +5,11 @@ For one claim and the stored text of each cited source:
 1. **Retrieval.** The text is split into passages by the shared splitter
    (`passages@1`), and BM25 ranks them against the claim on the standard
    library: the top `FULL_TEXT_K` passages of a full text, every passage of
-   an abstract (RFC-001 section 8). No embedding model is used in M2.
+   an abstract (RFC-001 section 8). A full text that is a table
+   (`tables@1`) shows every passage, in text order, up to
+   `TABLE_MAX_CHARACTERS`; a longer table keeps the top `FULL_TEXT_K` rows,
+   after its caption and header row, which are always shown. No embedding
+   model is used in M2.
 2. **Selection.** A model sees the claim and the retrieved passages, as
    data, and returns a verbatim quote from each passage that bears on the
    claim.
@@ -35,8 +39,9 @@ from utux.errors import EvidenceLocalisationError, OutputLimitError
 from utux.interfaces.model_provider import Message, MessageRole, ModelRequest
 from utux.schemas.claim_ledger import CheckedText, ExtractionQuality, Reason
 from utux.schemas.common import NonEmptyText
-from utux.sources.passages import Passage, split_passages
+from utux.sources.passages import SPLITTER_VERSION, Passage, split_passages
 from utux.sources.store import StoredSource
+from utux.sources.tables import TABLE_MAX_CHARACTERS, TABLES_VERSION, table_view
 from utux.verification.claims import (
     MAX_OUTPUT_TOKENS,
     ModelCaller,
@@ -130,14 +135,34 @@ def bm25_scores(query: Sequence[str], documents: Sequence[Sequence[str]]) -> lis
     return scores
 
 
-def retrieve(claim: str, text: str, kind: CheckedText) -> tuple[Passage, ...]:
-    """The passages of a stored text, ranked by BM25 against the claim; ties in text order.
+def retrieval_settings() -> dict[str, str | int]:
+    """What decides the passages shown: the splitter, k and the table view, as recorded."""
+    return {
+        "splitter": SPLITTER_VERSION,
+        "full_text_k": FULL_TEXT_K,
+        "tables": TABLES_VERSION,
+        "table_max_characters": TABLE_MAX_CHARACTERS,
+    }
 
-    A full text keeps its top `FULL_TEXT_K`; an abstract keeps every passage.
+
+def retrieve(claim: str, text: str, kind: CheckedText) -> tuple[Passage, ...]:
+    """The passages of a stored text shown to S2 and S5 for a claim.
+
+    A full text keeps its top `FULL_TEXT_K` by BM25, ties in text order; an
+    abstract keeps every passage, ranked. A table (`tables@1`) within
+    `TABLE_MAX_CHARACTERS` keeps every passage in text order; a longer one
+    keeps its caption and header row first, then its top `FULL_TEXT_K` rows.
     """
     passages = split_passages(text, kind)
     scores = bm25_scores(tokens(claim), [tokens(p.text) for p in passages])
     ranked = sorted(range(len(passages)), key=lambda i: (-scores[i], i))
+    view = table_view(text, kind)
+    if view is not None:
+        if len(text) <= TABLE_MAX_CHARACTERS:
+            return passages
+        lead = [i for i, p in enumerate(passages) if p.offsets[1] <= view.header[1]]
+        rows = [i for i in ranked if passages[i].offsets[0] >= view.header[1]][:FULL_TEXT_K]
+        return tuple(passages[i] for i in [*lead, *rows])
     if kind is CheckedText.FULL_TEXT:
         ranked = ranked[:FULL_TEXT_K]
     return tuple(passages[i] for i in ranked)
