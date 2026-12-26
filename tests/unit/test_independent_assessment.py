@@ -192,7 +192,7 @@ def test_it_sees_the_claim_and_the_retrieved_passages_only() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_independent_prompt().text
-    assert call["prompt_version"] == INDEPENDENT_PROMPT == "independent-assessment@1"
+    assert call["prompt_version"] == INDEPENDENT_PROMPT == "independent-assessment@2"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     assert f"[{PID}] Method A reached 81.0 percent accuracy on dataset X." in user.content
     # Its signature takes no output of S2 to S4.

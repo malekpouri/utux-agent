@@ -178,7 +178,7 @@ def test_the_request_shows_each_passage_with_its_context_as_data() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_agreement_prompt().text
-    assert call["prompt_version"] == AGREEMENT_PROMPT == "semantic-agreement@1"
+    assert call["prompt_version"] == AGREEMENT_PROMPT == "semantic-agreement@2"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     # One passage of context on either side, marked as context.
     assert "<context_before>\nWe compare synthetic methods.\n</context_before>" in user.content
