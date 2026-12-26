@@ -14,6 +14,10 @@ A stored full text is a table when, over its paragraphs:
 - there are at least two rows, the first of which is the header row;
 - every row has the same number of cells, at least two.
 
+A row's cells are counted with a space added at either end, because a
+trimmed paragraph whose first or last cell is empty starts with `"| "` or
+ends with `" |"`.
+
 Anything else, and every abstract, is not a table. The rule uses no model.
 A change of it is a new `TABLES_VERSION`.
 """
@@ -63,16 +67,25 @@ def table_view(text: str, kind: CheckedText) -> TableView | None:
     if not paragraphs:
         return None
     first = paragraphs[0]
-    caption = None if CELL_SEPARATOR in text[first[0] : first[1]] else first
+    caption = None if _is_row(text[first[0] : first[1]]) else first
     rows = paragraphs[1:] if caption is not None else paragraphs
     if len(rows) < 2:
         return None
     widths = set()
     for start, end in rows:
         row = text[start:end]
-        if CELL_SEPARATOR not in row:
+        if not _is_row(row):
             return None
-        widths.add(len(row.split(CELL_SEPARATOR)))
+        widths.add(_width(row))
     if len(widths) != 1:
         return None
     return TableView(caption=caption, header=rows[0], rows=tuple(rows[1:]))
+
+
+def _is_row(paragraph: str) -> bool:
+    return CELL_SEPARATOR in f" {paragraph} "
+
+
+def _width(row: str) -> int:
+    """The number of cells of a row, counting an empty first or last cell."""
+    return len(f" {row} ".split(CELL_SEPARATOR))
