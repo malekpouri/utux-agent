@@ -51,7 +51,8 @@ bear on a claim.
   model.
 - **Does not establish:** that all the relevant evidence was found.
   Retrieval is by keywords (BM25), and only the top 8 passages of a full
-  text are shown to the model; an abstract may not hold the evidence at
+  text are shown to the model (a table is shown whole up to 8,000
+  characters); an abstract may not hold the evidence at
   all. A claim with no kept quote is `insufficient_evidence`, which says
   nothing about whether the source supports it.
 

@@ -38,9 +38,9 @@ models:
 
 S5 takes only the claim and the cited sources. It runs the same keyword
 retrieval as S2 on its own: BM25, the top 8 passages of a full text and all
-of an abstract. It never receives S2's quotes, S3's labels or rationales,
+of an abstract, and a table as S2 shows it ([the table view](table-view.md)). It never receives S2's quotes, S3's labels or rationales,
 or S4's flags; its signature has no place for them. The prompt is
-`independent-assessment@1`, the texts are passed as data, and the request
+`independent-assessment@2`, which describes how a table is shown, the texts are passed as data, and the request
 has temperature 0.
 
 ## Output and checks

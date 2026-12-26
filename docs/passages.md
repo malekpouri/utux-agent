@@ -61,3 +61,11 @@ annotation page runs in a browser, which counts UTF-16 code units; the two
 differ for a character outside the Basic Multilingual Plane, such as some
 mathematical letters. The page converts on read and on write, so the spans
 and evidence it exports are in code points.
+
+## Tables
+
+A full text that is a table rendered as text keeps these passages. The
+table view `tables@1` only changes what the steps are shown: a row with its
+caption and header row, and a whole table up to a size limit
+([the table view](table-view.md)). `paragraph_bounds` gives the paragraphs
+as this splitter cuts them, for that view.

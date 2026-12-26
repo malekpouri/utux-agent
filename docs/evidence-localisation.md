@@ -15,6 +15,10 @@ It is composed with the other steps in M2-14.
   over the passages of one source. Ties keep text order.
 - **How many:** a full text keeps its top 8 passages, and an abstract keeps
   all (RFC-001 section 8). These are working values.
+- **Tables:** a full text that is a table rendered as text (`tables@1`,
+  [the table view](table-view.md)) shows every passage in text order, up to
+  8,000 characters; a longer table shows its caption and header row, then
+  its top 8 rows.
 - **No embedding model in M2.** If retrieval recall on the gold `dev` split
   is too low, that is a finding for the maintainer, not a reason to add one.
 
