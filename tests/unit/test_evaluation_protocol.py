@@ -1,9 +1,13 @@
 """M0-14: the protocol restates RFC-002's thresholds without changing them."""
 
 import re
+import subprocess
 from pathlib import Path
 
+from mcp_fakes import synthetic_git_identity
+
 from utux.evalkit.intervals import exact_binomial_interval
+from utux.evalkit.scoring import LOCK_TAG, PROTOCOL_FILE, protocol_lock_problem
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -70,3 +74,22 @@ def test_critical_miss_threshold_has_an_interval_condition() -> None:
     )
     critical = next(row for row in rows if row[0] == "critical miss rate")
     assert critical[2] == "at most 2%, with the upper end of the 95% interval at most 5%"
+
+
+def test_the_test_look_gate_accepts_the_repository_protocol(tmp_path: Path) -> None:
+    """M2-19: tagged as it stands, `docs/eval/protocol.md` opens the test-look gate.
+
+    The tag is made in a synthetic repository holding a copy of the file, never
+    in this repository, so that the protocol's H3 section stays parseable by
+    `protocol_lock_problem` before the maintainer tags `eval-protocol-v0.1`.
+    """
+    repository = tmp_path / "repo"
+    target = repository / PROTOCOL_FILE
+    target.parent.mkdir(parents=True)
+    target.write_text((ROOT / PROTOCOL_FILE).read_text(encoding="utf-8"), encoding="utf-8")
+    with synthetic_git_identity(tmp_path):
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repository), "commit", "-q", "-m", "Copy"], check=True)
+        subprocess.run(["git", "-C", str(repository), "tag", LOCK_TAG], check=True)
+    assert protocol_lock_problem(repository) is None
