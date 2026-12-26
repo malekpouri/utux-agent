@@ -1,18 +1,26 @@
 # Evaluation protocol
 
-Version 0, approved by the maintainer and tagged `eval-protocol-v0` on
+Version 0.1, prepared after the v0 pilot (M2-19, decisions of the
+maintainer on 2026-12-26), to be tagged `eval-protocol-v0.1` on its merge
+commit once the maintainer approves it, and before any test look. It locks
+the H3 thresholds (section 4.1), the metrics (section 3), the procedure
+(section 5) and the limited-looks rule (section 5.1). Section 10 lists what
+changed from version 0.
+
+Version 0 was approved by the maintainer and tagged `eval-protocol-v0` on
 commit 92daf82 on 2026-11-18, before any system output was scored (M0-14,
 `docs/plan/M0.md`).
 
 This document gathers what the specification (`docs/spec.md`), RFC-001 and
-RFC-002 fix about the evaluation, in one place. It introduces nothing new.
+RFC-002 fix about the evaluation, in one place. Version 0 introduced nothing
+new; version 0.1 adds only the decisions listed in section 10.
 Every definition cites the section it comes from. The differences the first
 draft found between the sources were decided by the maintainer and the
 sources updated (section 7). What the sources still leave open is listed in
 section 8.
 
-**Protocol v0 sets the initial criteria of H3 only.** The H3 thresholds are
-locked after the v0 pilot with a second tag, `eval-protocol-v0.1`. Protocol
+**Protocol v0 set the initial criteria of H3 only.** Version 0.1 locks them,
+unchanged, with a second tag, `eval-protocol-v0.1`. Protocol
 v1 fixes the criteria of H1, H2, H4 and H5, the level of the paired tests and
 any correction for multiple comparisons, before the first M4 benchmark run.
 
@@ -166,14 +174,15 @@ Human graders of system outputs grade blind to the system, follow a written
 rubric, and their inter-rater agreement is reported (spec section 11, "Human
 evaluation").
 
-## 4. Initial thresholds
+## 4. Thresholds
 
 ### 4.1 Hypothesis H3
 
-Initial targets on the v1 test split (RFC-002 section 8, "Proposed
-thresholds for hypothesis H3"):
+Locked in version 0.1 (maintainer, 2026-12-26). They are the targets
+pre-registered in version 0 (RFC-002 section 8, "Proposed thresholds for
+hypothesis H3"), unchanged after the pilot:
 
-| Metric | Unit and denominator | Initial target |
+| Metric | Unit and denominator | Locked target |
 | --- | --- | --- |
 | False-verified rate | claims the system marks `verified` | at most 5%, with the upper end of the 95% interval at most 10% |
 | Critical miss rate | claims whose reference status is `contradicted` | at most 2%, with the upper end of the 95% interval at most 5% |
@@ -181,10 +190,42 @@ thresholds for hypothesis H3"):
 | Macro-F1 of status | all non-ambiguous claims, four statuses | at least 0.70 |
 | Review load | all claims | at most 25% |
 
-Every interval in a threshold is the two-sided 95% exact binomial interval.
-A threshold is met only if the stated interval condition holds, and only if
-all three runs of the procedure meet it. Comparisons between configurations
+Every interval in a threshold is the two-sided 95% exact binomial interval
+(Clopper-Pearson). Its upper end is the one-sided 97.5% upper bound. A
+threshold is met only if the stated interval condition holds, and only if
+all three runs of the procedure meet it. Coverage, macro-F1 and review load
+are judged on their point estimates. Comparisons between configurations
 rest on the paired test of the procedure (RFC-002 section 8).
+
+The thresholds apply to every test look (section 5.1). The look at the end
+of M2, on the v0 test split, reports whether each is met on v0. H3 is
+decided on the v1 test split, in M4.
+
+#### The perturbed subset
+
+The thresholds must also hold on the perturbed subset: the items whose
+origin is `perturbed` (RFC-002, "Pending for v0.1", applied here). On that
+subset:
+
+- the point-estimate condition of each threshold applies to every metric
+  defined there. A metric whose denominator is empty on the subset, such as
+  verified coverage when no perturbed item is reference-`verified`, is
+  reported as undefined and is not a condition;
+- the interval conditions are reported, and required from gold v1 on. On
+  v0 they cannot be met: the v0 test split holds 34 perturbed items, and
+  with no error at all the upper end on 34 claims is 10.3%.
+
+#### Context, not a reason to change
+
+Recorded beside the thresholds; neither moves them.
+
+- The official kappa of the gold v0 audit is 0.649, on 15 rows, with a
+  single auditor (`docs/eval/gold-v0-strategy.md`). Human agreement is the
+  practical ceiling for the system's scores (section 3.6), and on v0 it is
+  measured on very few rows.
+- The F1 of `partially_supported`, and so the macro-F1 of status, is noisy
+  on v0: the status has 6 items in dev and 4 in test, all of one type,
+  metric swap.
 
 With no misses, the upper end of the interval is 1 − 0.025^(1/n): 2.4% for
 150 items. On 150 reference-`contradicted` claims the critical-miss
@@ -208,7 +249,9 @@ conditions are those of section 1.
 
 ## 5. Procedure
 
-From RFC-002 section 8, "Procedure":
+From RFC-002 section 8, "Procedure". The cluster bootstrap of step 4 uses
+1000 replicates with a fixed seed; both are written in every evaluation
+record (RFC-002, "Pending for v0.1", applied here).
 
 1. Fix the system configuration and log it.
 2. Run the full test split three times, because model output can vary even
@@ -246,6 +289,45 @@ models, k and decision rules are fixed before a test run; every test run is
 logged with the protocol version, prompt versions, model IDs and the gold
 release; test results are computed at the end of M2 on v0 and in M4 on v1.
 
+### 5.1 Limited looks
+
+Locked in version 0.1, from RFC-002 section 6. Test results are computed at
+defined points only: the end of M2 on v0, and the benchmark in M4 on v1.
+Running the test split repeatedly while adjusting the system turns it into
+a second dev set. Every test look is recorded when it starts, and the
+number of earlier looks is reported with its results (`docs/eval-verify.md`,
+"The test split").
+
+### 5.2 What the lock does not freeze
+
+Version 0.1 does not freeze the system configuration: the models, the
+prompts, the output limit, k and the decision rules' implementation may
+still change on the dev split. Before each test look the configuration is
+fixed, as step 1 and the protection of the test split require, and it is
+recorded in that look's evaluation record (maintainer, 2026-12-26).
+
+### 5.3 Rules for the gold set, applied from version 0.1
+
+From the two audits of gold v0 (RFC-002, "Pending for v0.1";
+`docs/eval/gold-v0-strategy.md`, section 8). They govern the perturbation
+types and the annotation of later releases. Results on v0 report them as
+limitations of v0.
+
+- **`causal_overreach`** applies only where the evidence is correlational or
+  observational. Controlled experiments, trials and ablations support causal
+  language and raise no flag. This is already RFC-001's S4 table (amended
+  1 Dec 2026).
+- **`certainty_escalation`:** its severity depends on whether the evidence
+  shows exceptions. Where it does, removing a hedge makes the claim
+  overreach, and a minor flag no longer fits. The annotation guideline
+  defines the severity in that case before the type returns to a release.
+- **`overgeneralisation`** is not in v0.1. It returns only with a
+  deterministic construction or a stronger model, and a fresh audit.
+- **Contradiction against partial mismatch:** the annotation guideline must
+  define when a magnitude or direction mismatch is a contradiction rather
+  than a partial mismatch, before the annotation of gold v1. The second
+  audit judged 3 of 6 constructed contradictions partial.
+
 ## 6. Lock procedure
 
 The thresholds for H3 are fixed in three stages (RFC-002 section 8):
@@ -265,7 +347,7 @@ initial criteria of H3 only.
 | Version | Tag | When | What it fixes |
 | --- | --- | --- | --- |
 | v0 | `eval-protocol-v0` | before any system output is scored (done: commit 92daf82, 2026-11-18) | hypotheses, metrics, initial H3 thresholds, procedure |
-| v0.1 | `eval-protocol-v0.1` | after the v0 pilot, before the first run on the v1 test split | the locked H3 thresholds (stage 2) |
+| v0.1 | `eval-protocol-v0.1` | after the v0 pilot, before any test look (to be tagged on the merge commit of this version) | the locked H3 thresholds (stage 2), the perturbed-subset rule, the metrics, the procedure with the bootstrap replicates, the limited-looks rule, and the rules for the gold set of section 5.3 |
 | v1 | `eval-protocol-v1` | before the first M4 benchmark run | the criteria of H1, H2, H4 and H5, the level of the paired tests, and any correction for multiple comparisons |
 
 After v1 test results have been seen, the H3 thresholds do not change
@@ -330,3 +412,22 @@ They are listed here for review, not as part of the protocol
   groups of the split), with a fixed seed. A cluster joins every source
   group cited by an item, which includes those cited by one claim.
 - The exact interval is Clopper-Pearson, two-sided.
+
+## 10. Changes in version 0.1
+
+Decided by the maintainer on 2026-12-26, after the v0 pilot
+(`docs/eval/pilot-v0.md`), and applied from RFC-002's "Pending for v0.1":
+
+1. The five H3 thresholds are locked unchanged, with the interval stated as
+   the upper end of the two-sided 95% exact interval (section 4.1).
+2. The thresholds must also hold on the perturbed subset, with the
+   point-estimate conditions on v0 and the interval conditions required
+   from gold v1 (section 4.1).
+3. The human audit's kappa and the noisy `partially_supported` F1 are
+   recorded as context, not as reasons to change a threshold (section 4.1).
+4. The cluster bootstrap uses 1000 replicates (section 5).
+5. The limited-looks rule is part of the lock (section 5.1).
+6. The lock does not freeze the system configuration; each test look
+   records it (section 5.2).
+7. The rules for the gold set from the two audits of gold v0, with
+   `overgeneralisation` not in v0.1 (section 5.3).
