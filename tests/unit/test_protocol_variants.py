@@ -51,7 +51,7 @@ def test_s1_s3_asks_s2_and_s3_only(project: Path) -> None:  # noqa: F811
     assert len(caller.calls) == 2
     assert [c["prompt_version"] for c in caller.calls] == [
         "evidence-selection@2",
-        "semantic-agreement@1",
+        "semantic-agreement@2",
     ]
     assert "s4" not in steps
     assert "s5" not in steps

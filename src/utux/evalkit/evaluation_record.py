@@ -291,6 +291,15 @@ class EarlierLooksPart(ContractPart):
 # The files ---------------------------------------------------------------------------------------
 
 
+class RetrievalPart(ContractPart):
+    """What decided the passages shown to the steps: the splitter, k and the table view."""
+
+    splitter: NonEmptyText
+    full_text_k: PositiveInt
+    tables: NonEmptyText
+    table_max_characters: PositiveInt
+
+
 class EvaluationRecord(ContractDocument):
     """The record of one evaluation, `evaluation.json`.
 
@@ -306,6 +315,9 @@ class EvaluationRecord(ContractDocument):
       a record written before the limit has no such key and reads as none.
     - `paired` holds the paired bootstrap of cost and model time (M2-20); a
       record written before it has no such key and reads as none.
+    - `retrieval` names the passage splitter, k and the table view
+      (`tables@1`, M2-18); a record written before it has no such key and
+      reads as none.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -316,6 +328,7 @@ class EvaluationRecord(ContractDocument):
     protocol: NonEmptyText
     prompt_versions: dict[str, NonEmptyText]
     max_output_tokens: PositiveInt | None = None
+    retrieval: RetrievalPart | None = None
     release: ReleasePart
     claims: Count
     ambiguous_claims: Count
@@ -508,7 +521,9 @@ class EvaluationTrace(ContractDocument):
     written for a test evaluation.
 
     Rules: `failed_step` and `failure` are both set or both null
-    (`failure_without_step`, `step_without_failure`).
+    (`failure_without_step`, `step_without_failure`). `retrieval` names the
+    splitter, k and the table view; a trace written before `tables@1` has
+    no such key and reads as none.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -516,6 +531,7 @@ class EvaluationTrace(ContractDocument):
     claim_id: NonEmptyText
     configuration: Configuration
     run: Annotated[int, Field(ge=1, le=3, strict=True)]
+    retrieval: RetrievalPart | None = None
     calls: tuple[TraceCallPart, ...]
     steps: dict[str, JsonValue]
     failed_step: NonEmptyText | None

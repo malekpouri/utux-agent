@@ -14,6 +14,9 @@ again.
   The same-model baseline of M2-17 is the exception: it runs, and the
   result records it. The result records both families and how each was
   determined.
+- **Tables.** A source that is a table (`tables@1`) is shown as S2 shows
+  it: every passage up to `TABLE_MAX_CHARACTERS`, else its caption and
+  header row and the top-k rows (`independent-assessment@2`).
 - **Checked quotes.** A source's quote must be an exact substring of the
   named passage after whitespace normalisation. A quote that fails is
   discarded with that source's label, and counted: the source then has no
@@ -58,7 +61,7 @@ from utux.verification.claims import (
 )
 from utux.verification.evidence import retrieve
 
-INDEPENDENT_PROMPT = "independent-assessment@1"
+INDEPENDENT_PROMPT = "independent-assessment@2"
 ACTOR = "agent:verifier-s5"
 TIMEOUT_SECONDS = 120.0
 

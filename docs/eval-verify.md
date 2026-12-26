@@ -222,6 +222,10 @@ no trace (maintainer, 2026-12-20).
 `evaluation.json` holds:
 
 - the protocol version (`support_check@1`) and the prompt versions;
+- the retrieval settings (`retrieval`): the passage splitter
+  (`passages@1`), k for a full text (8), the table view (`tables@1`) and
+  its size limit (8,000 characters). Each dev trace names them too.
+  Records and traces written before `tables@1` have no such key;
 - each configuration's model ids, and whether it is the same-model baseline;
 - the release's file name, content hash and version, the split, the seed
   and the runs;

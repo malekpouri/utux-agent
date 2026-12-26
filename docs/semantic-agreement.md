@@ -11,7 +11,12 @@ found evidence in. It is composed with the other steps in M2-14.
 - **The request:** a model sees the claim and every pair, each passage with
   one passage of context on either side (`(none)` at the start or end of a
   text). All of it is inside delimited blocks, as data.
-- **The prompt** is `semantic-agreement@1`, with the four labels of RFC-001
+- **Tables:** a passage of a table (`tables@1`) is also shown with the
+  table's caption (`<table_caption>`) and header row (`<column_headers>`),
+  and with its whole row (`<row>`) when the passage is only part of one
+  ([the table view](table-view.md)). These are context: the sentence must
+  be in the passage.
+- **The prompt** is `semantic-agreement@2`, with the four labels of RFC-001
   S3, and the request has temperature 0.
 - **The answer:** for every pair, a label, the one sentence of the passage
   that justifies it, and a short rationale.

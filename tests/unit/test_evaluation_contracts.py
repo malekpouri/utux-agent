@@ -55,6 +55,7 @@ RECORD_INVALID: list[Row] = [
     ),
     ("more_runs_than_stated.json", "configurations.full.runs", "more_runs_than_stated"),
     ("output_limit_zero.json", "max_output_tokens", "greater_than"),
+    ("retrieval_k_zero.json", "retrieval.full_text_k", "greater_than"),
     ("paired_run_zero.json", "paired.single_model.0.run", "greater_than"),
     (
         "paired_cost_with_unknown_calls.json",
@@ -228,6 +229,7 @@ TRACE_INVALID: list[Row] = [
     ("call_with_neither.json", "calls.0.raw_output", "output_or_error"),
     ("failure_without_step.json", "failed_step", "failure_without_step"),
     ("step_without_failure.json", "failure", "step_without_failure"),
+    ("retrieval_without_splitter.json", "retrieval.splitter", "missing"),
 ]
 
 
@@ -283,3 +285,26 @@ def test_a_record_without_an_output_limit_still_reads() -> None:
     document.pop("max_output_tokens", None)
     record = EvaluationRecord.validate_document(document, "dev.json")
     assert record.max_output_tokens is None
+
+
+# Retrieval settings: k, the splitter and the table view (tables@1, 2026-12-26) -------------------
+
+
+def test_a_record_names_its_retrieval_settings() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "dev.json")
+    assert record.retrieval is not None
+    assert record.retrieval.splitter == "passages@1"
+    assert record.retrieval.full_text_k == 8
+    assert record.retrieval.tables == "tables@1"
+    assert record.retrieval.table_max_characters == 8000
+
+
+def test_a_trace_names_its_retrieval_settings_and_older_ones_read_as_none() -> None:
+    folder = FIXTURES_ROOT / "evaluation_trace" / "valid"
+    trace = load_evaluation_trace(folder / "completed.json")
+    assert trace.retrieval is not None
+    assert trace.retrieval.tables == "tables@1"
+    # A trace written before tables@1 has no such key.
+    document = read_valid("evaluation_trace", "completed.json")
+    del document["retrieval"]
+    assert EvaluationTrace.validate_document(document, "older").retrieval is None

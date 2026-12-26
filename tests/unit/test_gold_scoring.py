@@ -332,7 +332,15 @@ def test_the_run_record(project: Path, release: tuple[Path, Path], tmp_path: Pat
     }
     assert record["split"] == "dev"
     assert record["seed"] == 7
-    assert record["prompt_versions"]["s3"] == "semantic-agreement@1"
+    assert record["prompt_versions"]["s3"] == "semantic-agreement@2"
+    assert record["prompt_versions"]["s5"] == "independent-assessment@2"
+    # k, the passage splitter and the table view (2026-12-26).
+    assert record["retrieval"] == {
+        "splitter": "passages@1",
+        "full_text_k": 8,
+        "tables": "tables@1",
+        "table_max_characters": 8000,
+    }
     assert record["prompt_versions"]["baseline"] == "baseline-single@1"
     assert record["configurations"]["full"]["models"] == {
         "s2": MODELS["light"],
@@ -837,6 +845,13 @@ def test_a_dev_run_keeps_a_trace_per_claim(project: Path, tmp_path: Path) -> Non
     assert set(clean.steps) >= {"s2", "s3", "s4", "s5", "s6"}
     assert clean.failed_step is None
     assert clean.failure is None
+    assert clean.retrieval is not None
+    assert clean.retrieval.model_dump() == {
+        "splitter": "passages@1",
+        "full_text_k": 8,
+        "tables": "tables@1",
+        "table_max_characters": 8000,
+    }
     failed = load_evaluation_trace(traces / "G9100-c1.json")
     assert [c.actor for c in failed.calls] == [
         "agent:verifier-s2",

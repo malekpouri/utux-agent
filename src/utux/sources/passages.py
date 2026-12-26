@@ -105,6 +105,22 @@ def _paragraphs(text: str, kind: CheckedText) -> list[tuple[int, int]]:
     return bounds
 
 
+def paragraph_bounds(text: str) -> tuple[tuple[int, int], ...]:
+    """The paragraphs of a full text, as `passages@1` cuts them, without surrounding whitespace.
+
+    Blank paragraphs are left out. The rules are those of `split_passages`;
+    this only exposes the paragraphs, for the table view (`utux.sources.tables`).
+    """
+    found: list[tuple[int, int]] = []
+    for start, end in _paragraphs(text, CheckedText.FULL_TEXT):
+        piece = text[start:end]
+        stripped = piece.strip()
+        if stripped:
+            begin = start + (len(piece) - len(piece.lstrip()))
+            found.append((begin, begin + len(stripped)))
+    return tuple(found)
+
+
 def _abbreviation_before(text: str, stop: int, start: int) -> bool:
     """Whether the full stop at `stop` belongs to an abbreviation of the list."""
     found = _WORD_BEFORE.search(text, start, stop)
