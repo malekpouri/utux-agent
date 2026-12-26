@@ -35,6 +35,9 @@ S4 runs only on pairs that S3 labelled `entails` or `partial`.
 
 Numbers are compared by code, never by the model. Every number the model
 puts in a template must occur in that text, or the answer fails the check.
+A negative number occurs where the text writes it with a minus sign (a
+hyphen or U+2212, not after a letter, digit or dot); its size alone also
+occurs there.
 An answer that fails a check is asked once more; a second failure raises
 `ScopeAssessmentError`.
 """
@@ -62,12 +65,14 @@ from utux.verification.claims import (
 )
 from utux.verification.semantic import PairLabel
 
-SCOPE_PROMPT = "scope-slots@2"
+SCOPE_PROMPT = "scope-slots@3"
 ACTOR = "agent:verifier-s4"
 TIMEOUT_SECONDS = 120.0
 
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# A minus sign, hyphen or U+2212, not after a word character or a dot.
+_MINUS = re.compile(r"(?<![\w.])[-\u2212]$")
 _PERCENT = {"%", "percent", "per cent", "percentage", "pct"}
 NONE = "(none)"
 
@@ -354,7 +359,14 @@ class _Problem(Exception):  # noqa: N818 - an internal signal with the problem t
 
 
 def _in_text(numbers: Sequence[Number], text: str, where: str) -> None:
-    present = {float(m.group()) for m in _NUMBER.finditer(re.sub(r"(?<=\d),(?=\d{3})", "", text))}
+    text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+    present: set[float] = set()
+    for m in _NUMBER.finditer(text):
+        value = float(m.group())
+        present.add(value)
+        # A number written with a minus sign is there with and without it.
+        if _MINUS.search(text[max(0, m.start() - 2) : m.start()]):
+            present.add(-value)
     for number in numbers:
         if not any(abs(number.value - p) < 1e-9 for p in present):
             raise _Problem(f"the number {number.value!r} is not in {where}")
