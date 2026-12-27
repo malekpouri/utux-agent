@@ -178,13 +178,17 @@ def test_past_calls_of_both_directories_count(tmp_path: Path, items: list[GoldIt
 
 
 def _evaluate_dev(tmp_path: Path, **options: object) -> Path:
-    project = new_project(tmp_path / "system")
-    _configure(
-        project,
-        tiers={"light": CHEAP, "standard": CHEAP, "strong": SECOND},
-        families={CHEAP: "first", SECOND: "second"},
-    )
-    release = write_release(tmp_path / "release", DEV_SPECS)
+    project = tmp_path / "system" / "project"
+    release = (tmp_path / "release" / "synthetic-release.jsonl", tmp_path / "release" / "sources")
+    if not project.exists():
+        # Created once per test: a test may evaluate twice.
+        project = new_project(tmp_path / "system")
+        _configure(
+            project,
+            tiers={"light": CHEAP, "standard": CHEAP, "strong": SECOND},
+            families={CHEAP: "first", SECOND: "second"},
+        )
+        release = write_release(tmp_path / "release", DEV_SPECS)
     settings: dict[str, object] = {
         "split": GoldSplit.DEV,
         "project": project,

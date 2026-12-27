@@ -64,8 +64,8 @@ RECORD_INVALID: list[Row] = [
     ),
     ("paired_cost_missing.json", "paired.single_model.0.cost_usd", "cost_missing"),
     ("code_commit_malformed.json", "code.commit", "string_pattern_mismatch"),
-    ("test_code_tree_changed.json", "code", "code_not_fixed_on_test"),
-    ("test_without_code.json", "code", "code_not_fixed_on_test"),
+    ("test_code_tree_changed.json", "code.tree_clean", "tree_changed_on_test"),
+    ("test_without_code.json", "code", "code_missing_on_test"),
 ]
 PREDICTION_INVALID: list[Row] = [
     ("missing_status.json", "status", "missing"),
