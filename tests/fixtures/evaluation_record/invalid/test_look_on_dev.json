@@ -36,7 +36,10 @@
       "openai/gpt-4o-mini"
     ],
     "upper_calls": 40,
-    "upper_cost_usd": null
+    "upper_cost_usd": null,
+    "priced_from": [
+      "/synthetic/out"
+    ]
   },
   "reweighted_false_verified_rate": {
     "computable": false,
@@ -2236,5 +2239,10 @@
   },
   "test_look": {
     "earlier_looks": 0
+  },
+  "code": {
+    "utux_version": "0.0.0",
+    "commit": "1111111111111111111111111111111111111111",
+    "tree_clean": false
   }
 }

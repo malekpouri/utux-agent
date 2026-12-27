@@ -7,6 +7,7 @@ cost of each model, so that a model the run should not use is visible.
 Synthetic models, events and releases only.
 """
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -143,3 +144,87 @@ def test_a_refusal_over_the_budget_names_each_models_calls_and_cost(tmp_path: Pa
     assert "synthetic/cheap: 4 calls, about 0.004 USD" in message
     assert "synthetic/second: 4 calls, about 0.008 USD" in message
     assert provider.requests == []
+
+
+# Pricing from another directory: --price-from (maintainer, 2026-12-27) -------------------------
+
+
+def test_the_estimate_may_be_priced_from_another_directory(
+    tmp_path: Path, items: list[GoldItem]
+) -> None:
+    """A new directory, such as one for test looks, has no past calls of its own."""
+    out = tmp_path / "looks"
+    pilot = tmp_path / "pilot"
+    _past(pilot, [(CHEAP, 0.001), (CHEAP, 0.003), (SECOND, 0.002)])
+    alone = estimate_evaluation(out, items, ROLES, [Configuration.FULL], 1)
+    assert alone.unknown_models == (CHEAP, SECOND)
+    assert alone.priced_from == (str(out.resolve()),)
+    estimate = estimate_evaluation(out, items, ROLES, [Configuration.FULL], 1, price_from=pilot)
+    assert estimate.unknown_models == ()
+    assert estimate.usd == Decimal("0.032")
+    assert estimate.priced_from == (str(out.resolve()), str(pilot.resolve()))
+    assert estimate.to_json()["priced_from"] == [str(out.resolve()), str(pilot.resolve())]
+    assert f"Priced from past calls in: {out.resolve()}, {pilot.resolve()}" in estimate.lines()
+
+
+def test_past_calls_of_both_directories_count(tmp_path: Path, items: list[GoldItem]) -> None:
+    out = tmp_path / "looks"
+    pilot = tmp_path / "pilot"
+    _past(out, [(CHEAP, 0.001)])
+    _past(pilot, [(CHEAP, 0.003), (SECOND, 0.002)])
+    estimate = estimate_evaluation(out, items, ROLES, [Configuration.FULL], 1, price_from=pilot)
+    assert estimate.past_calls == {CHEAP: 2, SECOND: 1}
+    assert estimate.usd == Decimal("0.032")
+
+
+def _evaluate_dev(tmp_path: Path, **options: object) -> Path:
+    project = tmp_path / "system" / "project"
+    release = (tmp_path / "release" / "synthetic-release.jsonl", tmp_path / "release" / "sources")
+    if not project.exists():
+        # Created once per test: a test may evaluate twice.
+        project = new_project(tmp_path / "system")
+        _configure(
+            project,
+            tiers={"light": CHEAP, "standard": CHEAP, "strong": SECOND},
+            families={CHEAP: "first", SECOND: "second"},
+        )
+        release = write_release(tmp_path / "release", DEV_SPECS)
+    settings: dict[str, object] = {
+        "split": GoldSplit.DEV,
+        "project": project,
+        "out": tmp_path / "looks",
+        "budget_usd": Decimal(1),
+        "configurations": (Configuration.FULL,),
+        "runs": 1,
+        "allow_unknown_cost": False,
+        "test_look": False,
+        "repository": None,
+        "provider": FakeProvider(list(DEV_SPECS)),
+        **options,
+    }
+    result = evaluate_release(release[0], sources=release[1], **settings)  # type: ignore[arg-type]
+    return result.directory
+
+
+def test_price_from_keeps_the_budget_check_without_allow_unknown_cost(tmp_path: Path) -> None:
+    pilot = tmp_path / "pilot"
+    _past(pilot, [(CHEAP, 0.001), (SECOND, 0.002)])
+    with pytest.raises(EvaluationRefusedError, match="more than the budget"):
+        _evaluate_dev(tmp_path, price_from=pilot, budget_usd=Decimal("0.001"))
+    assert not (tmp_path / "looks").exists()
+    directory = _evaluate_dev(tmp_path, price_from=pilot)
+    record = json.loads((directory / "evaluation.json").read_text(encoding="utf-8"))
+    looks = str((tmp_path / "looks").resolve())
+    assert record["estimate"]["priced_from"] == [looks, str(pilot.resolve())]
+    assert record["estimate"]["unknown_models"] == []
+
+
+def test_the_unknown_price_refusal_names_price_from(tmp_path: Path) -> None:
+    with pytest.raises(EvaluationRefusedError, match="--price-from"):
+        _evaluate_dev(tmp_path)
+
+
+def test_price_from_must_be_an_existing_directory(tmp_path: Path) -> None:
+    with pytest.raises(EvaluationRefusedError, match="--price-from"):
+        _evaluate_dev(tmp_path, price_from=tmp_path / "missing")
+    assert not (tmp_path / "looks").exists()

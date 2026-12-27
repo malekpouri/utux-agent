@@ -68,6 +68,13 @@ def verify(
         bool,
         typer.Option("--allow-unknown-cost", help="Go on when a model's price is unknown."),
     ] = False,
+    price_from: Annotated[
+        Path | None,
+        typer.Option(
+            "--price-from",
+            help="Also price the estimate from earlier evaluations in this directory.",
+        ),
+    ] = None,
     test_look: Annotated[
         bool, typer.Option("--test-look", help="Confirm a run on the test split; it is recorded.")
     ] = False,
@@ -93,6 +100,7 @@ def verify(
             configurations=chosen,
             runs=runs,
             allow_unknown_cost=allow_unknown_cost,
+            price_from=price_from,
             test_look=test_look,
             repository=scoring.default_repository(),
             seed=seed,

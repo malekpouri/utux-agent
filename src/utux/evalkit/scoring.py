@@ -17,7 +17,9 @@ RFC-002 sections 7 and 8, with the maintainer's decisions of 2026-12-16:
   `runs` may be lowered on the dev split only.
 - **Budget.** Before the first call, the calls are estimated per model and
   priced at the mean cost of the same model's calls in earlier evaluations
-  under `out`. A model with no such call has an unknown price, which is
+  under `out`, and under `price_from` when given (a new directory, such as
+  one for test looks, has none of its own); the record lists both
+  (`priced_from`). A model with no such call has an unknown price, which is
   refused unless `allow_unknown_cost`. The estimate is refused over the
   budget; an upper bound, twice the estimate, is reported beside it. Each
   run's caller holds the budget left.
@@ -27,6 +29,12 @@ RFC-002 sections 7 and 8, with the maintainer's decisions of 2026-12-16:
   numbers only: no item id, label or text is printed or written. Every
   test look is recorded in `out/test-looks.jsonl`, and the number of
   earlier looks is reported.
+- **The code that ran.** Every record names the utux version, the git
+  commit and whether the tree was clean (`code`); each look's line names
+  the version and the commit. A test look is refused from a tree with a
+  change to a tracked file or an untracked file under `src/`, so that its
+  configuration is the commit's (protocol v0.1, section 5.2; maintainer,
+  2026-12-27).
 
 Every run is recorded in `out/<evaluation id>/evaluation.json` with the
 protocol version, prompt versions, model ids and the release's hash, its
@@ -49,6 +57,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+import utux
 from utux.budget.accounting import CostTotals, summarize_costs, usd
 from utux.errors import (
     BaselineAnswerError,
@@ -67,6 +76,7 @@ from utux.evalkit.baseline import BASELINE_PROMPT, BASELINE_STATUS, label_claim
 from utux.evalkit.evaluation_record import (
     MIN_GROUP_ON_TEST,
     SMALL_GROUP,
+    CodePart,
     Configuration,
     EvaluationLook,
     EvaluationPrediction,
@@ -225,6 +235,28 @@ def _git(repository: Path, *arguments: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def code_identity(repository: Path) -> CodePart:
+    """The utux version, the commit of `repository` and whether its tree is clean.
+
+    A clean tree has no change to a tracked file and no untracked file under
+    `src/`. Outside a git work tree the commit and the cleanliness are None.
+    """
+    head = _git(repository, "rev-parse", "HEAD")
+    commit = head.strip() if head is not None else None
+    if commit is None or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        return CodePart(utux_version=utux.__version__, commit=None, tree_clean=None)
+    status = _git(repository, "status", "--porcelain", "--untracked-files=all")
+    clean: bool | None = None
+    if status is not None:
+        changed = [
+            line
+            for line in status.splitlines()
+            if line and (not line.startswith("?? ") or line[3:].startswith("src/"))
+        ]
+        clean = not changed
+    return CodePart(utux_version=utux.__version__, commit=commit, tree_clean=clean)
+
+
 def protocol_lock_problem(repository: Path) -> str | None:
     """Why no test look is possible yet, or None when the protocol is locked.
 
@@ -288,6 +320,7 @@ class Estimate:
     unknown_models: tuple[str, ...]
     per_model_usd: Mapping[str, Decimal] = field(default_factory=dict)
     past_calls: Mapping[str, int] = field(default_factory=dict)
+    priced_from: tuple[str, ...] = ()
 
     @property
     def upper_calls(self) -> int:
@@ -311,8 +344,14 @@ class Estimate:
             if self.upper_usd is None
             else f", about {self.upper_usd.normalize()} USD"
         )
+        where = (
+            [f"Priced from past calls in: {', '.join(self.priced_from)}"]
+            if self.priced_from
+            else []
+        )
         return [
             f"Estimated model calls: {self.calls} ({price}). This is an estimate.",
+            *where,
             *self.breakdown(),
             f"Upper bound, assuming one re-ask per step: {self.upper_calls} model calls{upper}. "
             "The budget check uses the estimate.",
@@ -345,6 +384,7 @@ class Estimate:
             "unknown_models": list(self.unknown_models),
             "upper_calls": self.upper_calls,
             "upper_cost_usd": None if self.upper_usd is None else str(self.upper_usd),
+            "priced_from": list(self.priced_from),
         }
 
 
@@ -799,11 +839,14 @@ def estimate_evaluation(
     roles: Mapping[str, str],
     configurations: Sequence[Configuration],
     runs: int,
+    *,
+    price_from: Path | None = None,
 ) -> Estimate:
     """Estimate the calls of an evaluation, priced at the mean cost of earlier ones.
 
     One call per step per claim for the protocol and its variants, and one
-    per pair for the single-model baseline.
+    per pair for the single-model baseline. The earlier evaluations are
+    those under `out` and, when given, under `price_from`.
     """
     claims = [claim for item in items for claim in item.claims]
     pairs = sum(len(claim.pairs) for claim in claims)
@@ -813,7 +856,11 @@ def estimate_evaluation(
         for model in models.values():
             count = pairs if configuration is Configuration.SINGLE_MODEL else len(claims)
             per_model[model] += count * runs
-    costs = _past_costs(out)
+    directories = [out] if price_from is None else [out, price_from]
+    costs: dict[str, list[Decimal]] = {}
+    for directory in directories:
+        for model, found in _past_costs(directory).items():
+            costs.setdefault(model, []).extend(found)
     unknown = tuple(sorted(m for m, n in per_model.items() if n and m not in costs))
     # Each model is priced only from its own past calls, never from another model's.
     per_model_usd = {
@@ -829,6 +876,7 @@ def estimate_evaluation(
         unknown,
         per_model_usd,
         {model: len(costs[model]) for model in per_model_usd},
+        tuple(str(directory.resolve()) for directory in directories),
     )
 
 
@@ -1561,6 +1609,7 @@ def evaluate_release(
     configurations: Sequence[Configuration] = tuple(Configuration),
     runs: int = RUNS,
     allow_unknown_cost: bool = False,
+    price_from: Path | None = None,
     test_look: bool = False,
     repository: Path | None = None,
     seed: int = DEFAULT_SEED,
@@ -1582,6 +1631,8 @@ def evaluate_release(
         configurations: The configurations to score, run in the order of `Configuration`.
         runs: Runs per configuration: three, or fewer on dev.
         allow_unknown_cost: Go on when a model's price is unknown.
+        price_from: Another directory of evaluations whose past calls also
+            price the estimate.
         test_look: Confirm a run on the test split.
         repository: The repository whose tag locks the protocol; by default
             the one this package was loaded from.
@@ -1593,7 +1644,9 @@ def evaluate_release(
 
     Raises:
         EvaluationRefusedError: The run may not start: a test look not
-            confirmed or before the lock, runs out of range, an unknown price,
+            confirmed or before the lock, a test look from a tree with
+            uncommitted changes, runs out of range, `price_from` not a
+            directory, an unknown price,
             an estimate over the budget, or the profile's API key not set.
             Nothing was called or written.
         GoldSetError: `out` is inside a git work tree, a source text is
@@ -1604,6 +1657,15 @@ def evaluate_release(
             model-call logs are kept; no evaluation.json is.
     """
     _refuse_before_start(split, runs, test_look, repository)
+    code = code_identity(repository or default_repository())
+    if split is GoldSplit.TEST and (code.commit is None or code.tree_clean is not True):
+        raise EvaluationRefusedError(
+            "no test look: the working tree has uncommitted changes (a tracked file, or an "
+            "untracked file under src/), or no commit could be read. Commit or stash them, so "
+            "that the look's configuration is the commit's"
+        )
+    if price_from is not None and not price_from.is_dir():
+        raise EvaluationRefusedError(f"--price-from {price_from} is not a directory")
     if budget_usd <= 0:
         raise EvaluationRefusedError("--budget-usd must be more than zero")
     ensure_outside_git(out)
@@ -1619,12 +1681,15 @@ def evaluate_release(
     texts = read_source_texts(items, sources)
     started = _stamp(clock())
     stored = stored_sources(items, texts, retrieved_at=started)
-    estimate = estimate_evaluation(out, items, roles, chosen_configurations, runs)
+    estimate = estimate_evaluation(
+        out, items, roles, chosen_configurations, runs, price_from=price_from
+    )
     if estimate.unknown_models and not allow_unknown_cost:
         raise EvaluationRefusedError(
             f"the price of {', '.join(estimate.unknown_models)} is unknown: no earlier "
-            f"evaluation in {out} has a call of it with a known cost. Give --allow-unknown-cost "
-            "to go on without an estimate"
+            f"evaluation in {', '.join(estimate.priced_from)} has a call of it with a known "
+            "cost. Give --price-from DIR to price it from earlier evaluations in another "
+            "directory, or --allow-unknown-cost to go on without an estimate"
         )
     if estimate.usd is not None and estimate.usd > budget_usd:
         raise EvaluationRefusedError(
@@ -1654,6 +1719,8 @@ def evaluate_release(
             gold_version=items[0].gold_version,
             configurations=tuple(chosen_configurations),
             runs=3,
+            utux_version=code.utux_version,
+            commit=code.commit,
         )
         # A look counts once it starts, whether or not it finishes.
         atomic_write_text(looks, "".join(f"{line}\n" for line in previous) + look.to_json_line())
@@ -1675,6 +1742,7 @@ def evaluate_release(
         },
         "max_output_tokens": MAX_OUTPUT_TOKENS,
         "retrieval": retrieval_settings(),
+        "code": code.model_dump(mode="json"),
         "release": {
             "file": release.name,
             "content_hash": content_hash,

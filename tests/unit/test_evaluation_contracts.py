@@ -63,6 +63,9 @@ RECORD_INVALID: list[Row] = [
         "cost_with_unknown_calls",
     ),
     ("paired_cost_missing.json", "paired.single_model.0.cost_usd", "cost_missing"),
+    ("code_commit_malformed.json", "code.commit", "string_pattern_mismatch"),
+    ("test_code_tree_changed.json", "code.tree_clean", "tree_changed_on_test"),
+    ("test_without_code.json", "code", "code_missing_on_test"),
 ]
 PREDICTION_INVALID: list[Row] = [
     ("missing_status.json", "status", "missing"),
@@ -84,6 +87,7 @@ LOOK_INVALID: list[Row] = [
     ("unknown_key.json", "comment", "unknown_key"),
     ("newer_schema_version.json", "schema_version", "schema_version_newer"),
     ("malformed_json.json", "<document>", "invalid_json"),
+    ("commit_malformed.json", "commit", "string_pattern_mismatch"),
 ]
 
 
@@ -308,3 +312,49 @@ def test_a_trace_names_its_retrieval_settings_and_older_ones_read_as_none() -> N
     document = read_valid("evaluation_trace", "completed.json")
     del document["retrieval"]
     assert EvaluationTrace.validate_document(document, "older").retrieval is None
+
+
+# The code that ran, and where the estimate was priced (maintainer, 2026-12-27) -------------------
+
+
+def test_a_record_names_the_code_that_ran_and_where_its_estimate_was_priced() -> None:
+    folder = FIXTURES_ROOT / "evaluation_record" / "valid"
+    test = load_evaluation_record(folder / "test.json")
+    assert test.code is not None
+    assert (test.code.utux_version, test.code.commit, test.code.tree_clean) == (
+        "0.0.0",
+        "1" * 40,
+        True,
+    )
+    assert test.estimate.priced_from == ("/synthetic/out",)
+    # On dev a changed tree is recorded, not refused.
+    dev = load_evaluation_record(folder / "dev.json")
+    assert dev.code is not None
+    assert dev.code.tree_clean is False
+
+
+def test_an_older_dev_record_without_code_or_priced_from_still_reads() -> None:
+    document = read_valid("evaluation_record", "dev.json")
+    del document["code"]
+    del document["estimate"]["priced_from"]
+    record = EvaluationRecord.validate_document(document, "older")
+    assert record.code is None
+    assert record.estimate.priced_from == ()
+
+
+def test_a_dev_record_outside_a_git_tree_has_no_commit() -> None:
+    document = read_valid("evaluation_record", "dev.json")
+    document["code"] = {"utux_version": "0.0.0", "commit": None, "tree_clean": None}
+    record = EvaluationRecord.validate_document(document, "installed")
+    assert record.code is not None
+    assert record.code.commit is None
+
+
+def test_a_look_names_the_utux_version_and_commit_and_older_lines_read_as_none() -> None:
+    look = load_evaluation_look(FIXTURES_ROOT / "test_look" / "valid" / "full_only.json")
+    assert (look.utux_version, look.commit) == ("0.0.0", "1" * 40)
+    document = read_valid("test_look", "full_only.json")
+    del document["utux_version"]
+    del document["commit"]
+    older = EvaluationLook.validate_document(document, "older")
+    assert (older.utux_version, older.commit) == (None, None)

@@ -199,8 +199,17 @@ class ConfigurationPart(ContractPart):
     mean_cost_usd: UsdText | None
 
 
+GitCommit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$", strict=True)]
+"""A full git commit id, 40 lower-case hex digits."""
+
+
 class EstimatePart(ContractPart):
-    """The estimate made before the first call."""
+    """The estimate made before the first call.
+
+    `priced_from` lists the directories whose earlier evaluations priced it:
+    `--out`, then `--price-from` if given. A record written before it has no
+    such key and reads as empty.
+    """
 
     calls: Count
     per_model: dict[str, Count]
@@ -208,6 +217,7 @@ class EstimatePart(ContractPart):
     unknown_models: tuple[NonEmptyText, ...]
     upper_calls: Count
     upper_cost_usd: UsdText | None
+    priced_from: tuple[NonEmptyText, ...] = ()
 
 
 class McNemarPart(ContractPart):
@@ -300,6 +310,19 @@ class RetrievalPart(ContractPart):
     table_max_characters: PositiveInt
 
 
+class CodePart(ContractPart):
+    """The code that ran: the utux version, and the git commit with whether the tree was clean.
+
+    `commit` and `tree_clean` are null when the package was not loaded from
+    a git work tree. A clean tree has no change to a tracked file and no
+    untracked file under `src/`.
+    """
+
+    utux_version: NonEmptyText
+    commit: GitCommit | None
+    tree_clean: StrictBool | None
+
+
 class EvaluationRecord(ContractDocument):
     """The record of one evaluation, `evaluation.json`.
 
@@ -315,6 +338,10 @@ class EvaluationRecord(ContractDocument):
       a record written before the limit has no such key and reads as none.
     - `paired` holds the paired bootstrap of cost and model time (M2-20); a
       record written before it has no such key and reads as none.
+    - `code` names the code that ran (maintainer, 2026-12-27). A test
+      evaluation has a commit (`code_missing_on_test`) and a clean tree
+      (`tree_changed_on_test`);
+      a dev record written before it has no such key and reads as none.
     - `retrieval` names the passage splitter, k and the table view
       (`tables@1`, M2-18); a record written before it has no such key and
       reads as none.
@@ -343,11 +370,27 @@ class EvaluationRecord(ContractDocument):
     mcnemar: dict[Configuration, tuple[McNemarPart, ...]]
     test_look: EarlierLooksPart | None
     paired: dict[Configuration, tuple[PairedPart, ...]] = Field(default_factory=dict)
+    code: CodePart | None = None
 
     @model_validator(mode="after")
     def _rules(self) -> Self:
         problems: list[InitErrorDetails] = []
         test = self.split is GoldSplit.TEST
+        if test and (self.code is None or self.code.commit is None):
+            problems.append(
+                field_problem(
+                    "code_missing_on_test", "a test evaluation records its commit", "code"
+                )
+            )
+        elif test and self.code is not None and self.code.tree_clean is not True:
+            problems.append(
+                field_problem(
+                    "tree_changed_on_test",
+                    "a test evaluation runs from a tree with no uncommitted change",
+                    "code",
+                    "tree_clean",
+                )
+            )
         if test and self.test_look is None:
             problems.append(
                 field_problem(
@@ -398,7 +441,11 @@ class EvaluationRecord(ContractDocument):
 
 
 class EvaluationLook(ContractDocument):
-    """One line of `test-looks.jsonl`: a test look, recorded when it starts."""
+    """One line of `test-looks.jsonl`: a test look, recorded when it starts.
+
+    `utux_version` and `commit` name the code that ran (maintainer,
+    2026-12-27); a line written before them has neither and reads as none.
+    """
 
     SCHEMA_VERSION: ClassVar[int] = 1
 
@@ -408,6 +455,8 @@ class EvaluationLook(ContractDocument):
     gold_version: NonEmptyText
     configurations: Annotated[tuple[Configuration, ...], Field(json_schema_extra={"minItems": 1})]
     runs: Literal[3]
+    utux_version: NonEmptyText | None = None
+    commit: GitCommit | None = None
 
     @field_validator("configurations")
     @classmethod

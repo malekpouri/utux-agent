@@ -7,5 +7,7 @@
   "configurations": [
     "full"
   ],
-  "runs": 3
+  "runs": 3,
+  "utux_version": "0.0.0",
+  "commit": "1111111111111111111111111111111111111111"
 }
