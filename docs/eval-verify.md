@@ -9,7 +9,8 @@ the decisions are the maintainer's of 2026-12-16. The code is
 ```text
 utux eval verify --gold RELEASE --split dev|test --out DIR --budget-usd USD
                  [--sources DIR] [--project DIR] [--config all|full|single_model|s1_s3|same_model]
-                 [--runs N] [--allow-unknown-cost] [--test-look] [--seed N]
+                 [--runs N] [--allow-unknown-cost] [--price-from DIR] [--test-look]
+                 [--seed N]
 ```
 
 - `--gold` is a release written by `utux gold freeze`. `--sources` is the
@@ -66,8 +67,18 @@ call or file.
   The cost is rounded up to four decimal places. The refusal over budget
   repeats these lines, so a model the run should not use is visible before
   anything is spent.
+- **Another directory's prices:** `--price-from DIR` also reads the
+  earlier evaluations in `DIR`. A new directory, such as one kept for test
+  looks, has no calls of its own, so a test look can keep its budget check
+  without `--allow-unknown-cost`. The estimate prints the directories it
+  was priced from, and `evaluation.json` records them as
+  `estimate.priced_from` (`--out` first). A `DIR` that is not a directory
+  is refused (maintainer, 2026-12-27).
 - **Unknown prices:** a model with no earlier call of known cost has an
   unknown price. The command refuses unless `--allow-unknown-cost` is given.
+  A refusal at the estimate comes before anything is written: no evaluation
+  folder, and on the test split no line in `test-looks.jsonl`, so it counts
+  no look.
 - **Over budget:** an estimate above `--budget-usd` is refused. The upper
   bound, twice the estimate (one re-ask per step), is printed beside it and
   is not used for the check.
@@ -119,6 +130,10 @@ A run on the test split is a test look, and the command refuses one unless
 all of these hold:
 
 - `--test-look` is given;
+- the working tree has no uncommitted change: no change to a tracked file
+  and no untracked file under `src/` (untracked files elsewhere are
+  allowed), so that the look's configuration is its commit's (protocol
+  v0.1, section 5.2; maintainer, 2026-12-27);
 - the repository has the tag `eval-protocol-v0.1`;
 - `docs/eval/protocol.md` at that tag has a section headed with
   "Hypothesis H3" whose table has a row with a number for each of
@@ -135,7 +150,7 @@ claims is written as `"<10"`, with no counts or metrics, so that a small
 group's numbers cannot tell how the system did on its few claims. The dev
 split shows every group. Each look is appended to
 `--out/test-looks.jsonl` (time, evaluation id, release hash, configurations,
-runs) when it starts, and the command prints the number of earlier looks.
+runs, utux version and commit) when it starts, and the command prints the number of earlier looks.
 
 ## What is computed
 
@@ -221,6 +236,10 @@ no trace (maintainer, 2026-12-20).
 
 `evaluation.json` holds:
 
+- the code that ran (`code`): the utux version, the git commit and whether
+  the tree was clean (null outside a git work tree). On dev a changed tree
+  is recorded and the run goes on; a test record must have a commit and a
+  clean tree. Records written before 2026-12-27 have no such key;
 - the protocol version (`support_check@1`) and the prompt versions;
 - the retrieval settings (`retrieval`): the passage splitter
   (`passages@1`), k for a full text (8), the table view (`tables@1`) and
