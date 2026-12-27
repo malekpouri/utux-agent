@@ -39,6 +39,7 @@ from eval_fakes import write_release as _write_release
 from mcp_fakes import new_project, synthetic_git_identity
 from test_support_check import MODELS, _configure
 
+import utux
 from utux.errors import (
     BudgetExhaustedError,
     EvaluationRefusedError,
@@ -1063,3 +1064,109 @@ def test_a_success_of_the_same_model_resets_its_count(project: Path, tmp_path: P
     assert (
         result.summaries[Configuration.FULL].runs[0].evaluation.claims.failure_rate.numerator == 8
     )
+
+
+# The code that ran (maintainer, 2026-12-27) ------------------------------------------------------
+
+
+def _head(repository: Path) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def test_a_test_look_records_the_utux_version_and_the_commit(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _test_look(project, release, tmp_path, DEV_SPECS + TEST_SPECS)
+    head = _head(tmp_path / "repo")
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.code is not None
+    assert (record.code.utux_version, record.code.commit, record.code.tree_clean) == (
+        utux.__version__,
+        head,
+        True,
+    )
+    (line,) = (tmp_path / "out" / "test-looks.jsonl").read_text(encoding="utf-8").splitlines()
+    look = EvaluationLook.from_json(line)
+    assert (look.utux_version, look.commit) == (utux.__version__, head)
+
+
+@pytest.mark.parametrize("change", ["tracked file", "untracked file under src"])
+def test_a_test_look_is_refused_on_uncommitted_changes(
+    project: Path, release: tuple[Path, Path], tmp_path: Path, change: str
+) -> None:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    if change == "tracked file":
+        (repository / "docs" / "eval" / "protocol.md").write_text("# Changed\n", encoding="utf-8")
+    else:
+        (repository / "src" / "utux").mkdir(parents=True)
+        (repository / "src" / "utux" / "extra.py").write_text("", encoding="utf-8")
+    provider = _provider()
+    with pytest.raises(EvaluationRefusedError, match="uncommitted"):
+        _evaluate(
+            project, release, tmp_path / "out", provider,
+            split=GoldSplit.TEST, runs=3, test_look=True, repository=repository,
+        )  # fmt: skip
+    assert provider.requests == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_an_untracked_file_outside_src_does_not_stop_a_test_look(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    (repository / "notes.txt").write_text("synthetic\n", encoding="utf-8")
+    result = _evaluate(
+        project, release, tmp_path / "out", _provider(),
+        split=GoldSplit.TEST, runs=3, test_look=True, repository=repository,
+    )  # fmt: skip
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.code is not None
+    assert record.code.tree_clean is True
+
+
+def test_a_dev_run_records_a_changed_tree_and_goes_on(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    (repository / "docs" / "eval" / "protocol.md").write_text("# Changed\n", encoding="utf-8")
+    result = _evaluate(project, release, tmp_path / "out", _provider(), repository=repository)
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.code is not None
+    assert (record.code.commit, record.code.tree_clean) == (_head(repository), False)
+
+
+def test_a_dev_run_outside_a_git_tree_records_no_commit(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    result = _evaluate(
+        project, release, tmp_path / "out", _provider(), repository=tmp_path / "no-repository"
+    )
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.code is not None
+    assert (record.code.utux_version, record.code.commit, record.code.tree_clean) == (
+        utux.__version__,
+        None,
+        None,
+    )
+
+
+def test_a_refusal_at_the_estimate_writes_nothing_and_counts_no_look(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """The maintainer's first test-look attempt was refused at an unknown price (2026-12-27)."""
+    repository = _repository(tmp_path / "repo", H3_PROTOCOL)
+    provider = _provider()
+    with pytest.raises(EvaluationRefusedError, match="unknown"):
+        _evaluate(
+            project, release, tmp_path / "out", provider,
+            split=GoldSplit.TEST, runs=3, test_look=True, repository=repository,
+            allow_unknown_cost=False,
+        )  # fmt: skip
+    assert provider.requests == []
+    assert not (tmp_path / "out").exists()

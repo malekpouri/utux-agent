@@ -131,3 +131,11 @@ def test_a_stopped_evaluation_is_one_line_with_no_traceback(
     assert "5 consecutive failed model calls" in errors[0]
     assert "False-verified rate" not in result.output
     assert len(provider.requests) == 5
+
+
+def test_price_from_is_passed_on(setup: list[str], tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, [*setup, "--split", "dev", "--runs", "1", "--price-from", str(tmp_path / "missing")]
+    )
+    assert result.exit_code == 1
+    assert "--price-from" in result.output
