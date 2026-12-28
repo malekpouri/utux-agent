@@ -1369,6 +1369,7 @@ def _run(
         streak,
     )
     calls_of: dict[str, int] = {}
+    own = profiles.models_for(config)
     run_roles = dict(roles)
     if configuration is Configuration.SAME_MODEL:
         run_roles["verifier_s5"] = run_roles["verifier_s3"]
@@ -1380,7 +1381,11 @@ def _run(
             before = caller.calls
             if configuration is Configuration.SINGLE_MODEL:
                 output = _baseline_claim(
-                    claim, stored, tracer, models["baseline"], config.models.output_limits
+                    claim,
+                    stored,
+                    tracer,
+                    models["baseline"],
+                    own.output_limits,
                 )
             else:
                 output = _protocol_claim(
@@ -1388,9 +1393,9 @@ def _run(
                     stored,
                     tracer,
                     run_roles,
-                    config.models.families,
+                    own.families,
                     _VARIANTS[configuration],
-                    config.models.output_limits,
+                    own.output_limits,
                 )
             output.calls = tuple(tracer.calls)
             outputs[claim.claim_id] = output
@@ -1753,7 +1758,7 @@ def evaluate_release(
             _models(c, roles),
             c is Configuration.SAME_MODEL,
             output_limits={
-                model: output_limit(model, config.models.output_limits)
+                model: output_limit(model, profiles.models_for(config).output_limits)
                 for model in sorted(set(_models(c, roles).values()))
             },
         )
