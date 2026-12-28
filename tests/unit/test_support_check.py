@@ -380,3 +380,19 @@ def test_invalid_run_records_are_refused(path: Path) -> None:
 
     with pytest.raises(ContractValidationError):
         VerificationRun.from_json(path.read_text(encoding="utf-8"), path.name)
+
+
+def test_a_verifier_step_asks_again_at_its_own_tier_and_never_escalates(project: Path) -> None:
+    """M3-03 (maintainer, 2026-12-28): S1 to S5 keep RFC-001's same-tier re-ask (ADR-0025)."""
+    caller = _Caller([S1, S2, "not json", S3, S4, S5])
+    verify_units(project, [_unit()], CITATIONS, caller)
+    models = [c["request"].model for c in caller.calls]  # type: ignore[attr-defined]
+    assert models == [
+        MODELS["light"],
+        MODELS["light"],
+        MODELS["standard"],
+        MODELS["standard"],
+        MODELS["standard"],
+        MODELS["strong"],
+    ]
+    assert all(c.get("escalated_from") is None for c in caller.calls)

@@ -37,7 +37,8 @@ INVALID = [
         "budget.per_stage_usd.experiment",
         "stage_budget_exceeds_total",
     ),
-    ("unknown_tier_for_role.yaml", "models.roles.writer", "enum"),
+    ("unknown_tier_for_role.yaml", "models.roles.analyst", "enum"),
+    ("unknown_role.yaml", "models.roles.planner", "unknown_role"),
     ("verification_not_boolean.yaml", "verification.enabled", "bool_type"),
     ("newer_schema_version.yaml", "schema_version", "schema_version_newer"),
     ("not_a_mapping.yaml", "<document>", "not_a_mapping"),
@@ -142,9 +143,9 @@ def test_full_file_reads_every_field() -> None:
     assert config.resources.output_mb == 2048
     assert config.models.tiers[Tier.STRONG] == "example/strong-model"
     assert config.models.roles == {
-        "planner": Tier.STRONG,
-        "writer": Tier.STANDARD,
-        "summariser": Tier.LIGHT,
+        "methodologist": Tier.STRONG,
+        "analyst": Tier.LIGHT,
+        "verifier_s4": Tier.STRONG,
     }
     assert config.models.output_limits == {"example/strong-model": 25000}
 
