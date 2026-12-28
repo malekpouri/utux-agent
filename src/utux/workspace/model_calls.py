@@ -316,7 +316,7 @@ def ping_model(project: Path, tier: Tier) -> Ping:
 
 def _ping(project: Path, tier: Tier) -> Ping:
     config = load_project_config(project / CONFIG_FILE)
-    model = config.models.tiers.get(tier)
+    model = profiles.models_for(config).tiers.get(tier)
     if model is None:
         raise ModelProviderConfigError(
             f"no model is configured for the tier {tier.value} in {CONFIG_FILE} (models.tiers)"

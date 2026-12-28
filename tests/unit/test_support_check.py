@@ -53,10 +53,12 @@ MODELS = {
 }
 
 
-def _configure(project: Path, **models: Any) -> None:
+def _configure(project: Path, profile: str | None = None, **models: Any) -> None:
     path = project / CONFIG_FILE
     config = ProjectConfig.from_yaml(path.read_text(encoding="utf-8"))
     document = config.model_dump(mode="json")
+    if profile is not None:
+        document["profile"] = profile
     document["models"] = {"tiers": MODELS, "roles": {}, "families": {}, **models}
     path.write_text(ProjectConfig.validate_document(document, "c").to_yaml(), encoding="utf-8")
 
@@ -212,7 +214,9 @@ def test_the_family_check_runs_on_the_resolved_models(project: Path) -> None:
 
 
 def test_a_tier_without_a_model_is_refused(project: Path) -> None:
-    _configure(project, tiers={"light": MODELS["light"], "standard": MODELS["standard"]})
+    # The `local` profile supplies no models; `default` would supply the
+    # strong tier's (M3-02).
+    _configure(project, "local", tiers={"light": MODELS["light"], "standard": MODELS["standard"]})
     with pytest.raises(ModelProviderConfigError, match="strong"):
         verify_units(project, [_unit()], CITATIONS, _Caller([]))
 

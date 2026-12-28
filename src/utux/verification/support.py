@@ -68,6 +68,7 @@ from utux.errors import (
 from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.interfaces.tool_provider import JsonValue
+from utux.providers.profiles import models_for
 from utux.schemas.base import ContractDocument, ContractPart
 from utux.schemas.claim_ledger import (
     ClaimKind,
@@ -187,19 +188,18 @@ def resolve_routing(config: ProjectConfig) -> Routing:
         AssessorConfigError: S3's and S5's models share a family, or one's is
             unknown (ADR-0021).
     """
-    tiers = {role: config.models.roles.get(role, DEFAULT_TIERS[role]) for role in ROLES}
+    own = models_for(config)
+    tiers = {role: own.roles.get(role, DEFAULT_TIERS[role]) for role in ROLES}
     models: dict[str, str] = {}
     for role, tier in tiers.items():
-        model = config.models.tiers.get(tier)
+        model = own.tiers.get(tier)
         if model is None:
             raise ModelProviderConfigError(
                 f"no model is configured for the tier {tier.value} of the role {role} in "
                 f"{CONFIG_FILE} (models.tiers)"
             )
         models[role] = model
-    independence = check_independence(
-        models["verifier_s3"], models["verifier_s5"], config.models.families
-    )
+    independence = check_independence(models["verifier_s3"], models["verifier_s5"], own.families)
     return Routing(tiers, models, independence)
 
 
@@ -432,10 +432,10 @@ def _run_steps(
         stored,
         caller,
         models=models,
-        families=state.config.models.families,
+        families=models_for(state.config).families,
         steps=steps,
         failed_references=failed,
-        output_limits=state.config.models.output_limits,
+        output_limits=models_for(state.config).output_limits,
     )
     return outcome.verdict, outcome.evidence
 
@@ -851,7 +851,7 @@ def _verify_unit(
         model=state.routing.models["verifier_s1"],
         first_number=state.next_claim,
         max_output_tokens=output_limit(
-            state.routing.models["verifier_s1"], state.config.models.output_limits
+            state.routing.models["verifier_s1"], models_for(state.config).output_limits
         ),
     )
     state.next_claim += len(extraction.claims)

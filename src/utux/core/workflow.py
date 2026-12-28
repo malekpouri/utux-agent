@@ -80,6 +80,7 @@ from utux.interfaces.model_provider import (
     ModelProvider,
     ModelRequest,
 )
+from utux.providers.profiles import models_for
 from utux.schemas.approval import (
     ApprovalKind,
     ApprovalRequest,
@@ -403,8 +404,9 @@ INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 
 def _call(context: _Context, node: str, prompt: Prompt, inputs: str, retry: bool) -> str:
     role = _ROLE_OF[node]
-    tier = context.config.models.roles.get(role, Tier.STANDARD)
-    model = context.config.models.tiers.get(tier)
+    models = models_for(context.config)
+    tier = models.roles.get(role, Tier.STANDARD)
+    model = models.tiers.get(tier)
     if model is None:
         raise ModelProviderConfigError(
             f"no model is configured for the tier {tier.value} of the role {role} in "

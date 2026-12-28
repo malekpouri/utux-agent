@@ -59,10 +59,13 @@ def use(monkeypatch: pytest.MonkeyPatch) -> Use:
     return Use(monkeypatch)
 
 
-def _project(tmp_path: Path, policy: str = "external_allowed", tiers: str = TIERS) -> Path:
+def _project(
+    tmp_path: Path, policy: str = "external_allowed", tiers: str = TIERS, profile: str = "default"
+) -> Path:
     project = tmp_path / "p"
     result = runner.invoke(
-        app, ["init", str(project), "--budget-usd", "5", "--data-policy", policy]
+        app,
+        ["init", str(project), "--budget-usd", "5", "--data-policy", policy, "--profile", profile],
     )
     assert result.exit_code == 0, result.output
     config = project / "utux.yaml"
@@ -182,10 +185,20 @@ def test_ping_after_the_budget_is_exhausted_is_refused_and_makes_no_call(
     assert validate_project(project).problems == ()
 
 
-def test_tier_without_a_model_is_an_error_and_nothing_is_logged(tmp_path: Path, use: Use) -> None:
+def test_a_default_project_pings_its_profiles_model(tmp_path: Path, use: Use) -> None:
     provider = ScriptedModelProvider([ScriptedReply()])
     use(provider)
     project = _project(tmp_path, tiers=EMPTY_TIERS)
+    result = runner.invoke(app, ["model", "ping", "--tier", "strong", str(project)])
+    assert result.exit_code == 0, result.output
+    assert [r.model for r in provider.requests] == ["anthropic/claude-sonnet-5.6"]
+
+
+def test_tier_without_a_model_is_an_error_and_nothing_is_logged(tmp_path: Path, use: Use) -> None:
+    provider = ScriptedModelProvider([ScriptedReply()])
+    use(provider)
+    # The `local` profile supplies no models (M3-02); `default` supplies one per tier.
+    project = _project(tmp_path, tiers=EMPTY_TIERS, profile="local")
     before = (project / "events.jsonl").read_bytes()
     result = runner.invoke(app, ["model", "ping", "--tier", "strong", str(project)])
     assert result.exit_code == 1

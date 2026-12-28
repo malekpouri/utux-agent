@@ -43,9 +43,9 @@ These three values are required. Everything else has a default.
 | `resources.max_processes` | integer above 0 | not set | Process-count limit per run |
 | `resources.output_mb` | integer above 0 | not set | Size limit of a run's output directory, in MiB; the executor's default is 1024. See [The sandbox](sandbox.md) |
 | `models.tiers` | mapping of `light`, `standard`, `strong` to a model id | empty | Model for each tier. What is not set comes from the profile |
-| `models.roles` | mapping of role name to tier | empty | Tier for each agent role |
-| `models.families` | mapping of model id to a family name | empty | The family of a model, for S5's independence from S3 (ADR-0021). A declared family wins over the id's vendor prefix; declare fine-tunes and distills as their base model's family. See [S5](independent-assessment.md) |
-| `models.output_limits` | mapping of model id to an integer above 0 | empty | The output limit of every request to that model; a model not listed gets 4,096 tokens. A reasoning model's reasoning counts towards it. See [The output limit](eval-verify.md#the-output-limit) |
+| `models.roles` | mapping of role name to tier | empty | Tier for each agent role. What is not set comes from the profile, then from the role's default tier |
+| `models.families` | mapping of model id to a family name | empty | The family of a model, for S5's independence from S3 (ADR-0021). A declared family wins over the id's vendor prefix; declare fine-tunes and distills as their base model's family. What is not set comes from the profile. See [S5](independent-assessment.md) |
+| `models.output_limits` | mapping of model id to an integer above 0 | empty | The output limit of every request to that model; a model listed by neither this file nor the profile gets 4,096 tokens. A reasoning model's reasoning counts towards it. See [The output limit](eval-verify.md#the-output-limit) |
 | `workflow.retry_cap` | integer, 0 or more | `2` | How many times a run may be routed back to one stage before it pauses and asks; the same cap for every loop. See [How a run works](run.md) |
 | `literature.contact_email` | an email address, or null | null | The address some literature APIs ask for. utux never requires it, and sends it only to a service whose current documentation says it helps; OpenAlex and arXiv get it never. An API key is never read from `utux.yaml`. See [The data policy](data-policy.md) |
 | `mcp.binaries` | mapping of server name to an absolute path | empty | The executable of a server of the domain pack, for one installed outside `PATH`. The only MCP setting of a project: servers are defined only in domain packs. See [MCP servers](mcp.md) |
@@ -58,6 +58,56 @@ next command that writes to the project ([Creating a project](project.md)).
 
 In `guided` mode every gate is on. In `auto` mode only the final-manuscript
 gate is on. A per-gate switch overrides the mode for that gate.
+
+## The models of each profile
+
+Each of `models.tiers`, `models.roles`, `models.families` and
+`models.output_limits` is merged with the profile's on its own: what
+`utux.yaml` sets wins, key by key, and the rest comes from the profile. The
+`local` profile supplies no models; name your local models in `utux.yaml`.
+
+The `default` profile (M3-02, chosen by the maintainer on 2026-12-28):
+
+| Tier | Model | Family | Output limit | Takes `temperature` |
+| --- | --- | --- | --- | --- |
+| `light` | `openai/gpt-4o-mini` | openai | 4,096 | yes |
+| `standard` | `openai/gpt-6.2-sol` | openai | 25,000 | no |
+| `strong` | `anthropic/claude-sonnet-5.6` | anthropic | 25,000 | no |
+
+- **Cost:** with the verifier's default tiers (S2 light, S3 and S4
+  standard, S5 strong), the support check cost $0.0098 to $0.0102 per claim
+  on gold v0's dev split.
+- **Evidence:** the model-sensitivity study, arm C
+  ([`eval/models-v0.md`](eval/models-v0.md)). It measured the verification
+  roles only, on dev; the other roles have no measurement yet (M4).
+- **Output limits:** 25,000 follows OpenAI's advice for reasoning models
+  ("reserving at least 25,000 tokens for reasoning and outputs"). Anthropic
+  gives no figure, so 25,000 for Sonnet 5.6 is our choice.
+- **Temperature:** utux sends `temperature` 0 on every verification step.
+  A model that does not take it runs at its own default
+  ([The model provider](model-provider.md)), so its runs are not
+  deterministic.
+
+### A cheaper choice
+
+Arm B of the study keeps the `light` and `standard` models and puts
+`anthropic/claude-haiku-5.5` on `strong`. It cost $0.0055 to $0.0063 per
+claim on dev, against $0.0098 to $0.0102. Its verification scores were
+close to the default's: coverage 4 of 30 in each run for both, and
+contradictions found 17 to 19 of 39 against 18 to 21. Set it in `utux.yaml`:
+
+```yaml
+models:
+  tiers:
+    strong: anthropic/claude-haiku-5.5
+  families:
+    anthropic/claude-haiku-5.5: anthropic
+  output_limits:
+    anthropic/claude-haiku-5.5: 4096
+```
+
+Haiku 5.5 takes no `temperature` either. The strong tier also serves
+planning, methodology and review from M3, where the study measured nothing.
 
 ## A complete file
 
