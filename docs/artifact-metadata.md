@@ -103,9 +103,12 @@ has been replaced (ADR-0026, M3-05). A later version of the same path is the
 replacement, not something built from the old one, so it is never marked.
 A version is replaced in three ways:
 
-- **A hand edit before a run.** When a run starts, under the project lock,
+- **A hand edit before a command.** When a run starts, and first in
+  `utux approve`, `review`, `verify` and `accept`, under the project lock,
   every artifact whose file no longer matches its current sidecar becomes a
-  new version, made by `human:unknown` from the old one. A missing file is
+  new version, made by `human:unknown` from the old one. The file of an
+  open approval request, one no run has taken an answer to, is left alone:
+  an edit saved at a gate is recorded from its answer, as the person's. A missing file is
   not a change: a file kept out of git is missing in a fresh clone. A run
   `--from` a later stage is then refused if a file it needs has gone stale.
 - **A hand edit while a run is paused**, of a file a finished node wrote:

@@ -1702,7 +1702,7 @@ def run_workflow(
     with writing_command(project, "run"):
         # Files win (ADR-0026): what changed by hand is a new version, and what
         # was built from the old one is stale. Then the inputs are checked again.
-        staleness.record_changed_artifacts(project)
+        staleness.detect_edits(project)
         _check_from_inputs(project, start)
         config = load_project_config(project / CONFIG_FILE)
         log = EventLog(project / EVENT_LOG_FILE)

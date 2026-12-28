@@ -114,7 +114,7 @@ from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 from utux.workspace.model_calls import LoggedModelCaller
-from utux.workspace.staleness import stale_artifacts
+from utux.workspace.staleness import detect_edits, stale_artifacts
 from utux.workspace.writer import writing_command
 
 REPORT_FILE = "verification.md"
@@ -780,6 +780,8 @@ def verify_project(
     if (document is None) != (bib is None):
         raise VerifyInputError("--document and --bib go together")
     with writing_command(project, COMMAND):
+        # First, so that a hand edit makes the evidence built after it stale.
+        detect_edits(project)
         return _verify(project, caller, sources, document, bib, clock)
 
 
