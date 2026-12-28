@@ -107,6 +107,28 @@ def test_run_starts_a_run_and_reports_that_it_finished(
     assert _nodes(project) == ["methodology", "implementation", "experiment", "analysis"]
 
 
+def test_run_prints_the_estimate_before_each_stage_that_asks_a_model(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3-03: one call at the start tier, and the bound with re-asks and escalations."""
+    switch_gates_off(project)
+    _script(monkeypatch)
+    code, output = _utux("run", str(project))
+    assert code == 0, output
+    lines = [line for line in output.splitlines() if line.startswith("Estimate before ")]
+    assert [line.split(":")[0] for line in lines] == [
+        "Estimate before methodology (methodologist)",
+        "Estimate before implementation (implementer)",
+        "Estimate before experiment (analyst)",
+    ]
+    assert "1 model call, at most 2 with re-asks and escalations" in lines[0]
+    assert "1 model call, at most 4 with re-asks and escalations" in lines[1]
+    # Before the first call no model has a past cost, so no price is invented.
+    assert "unknown price for " in lines[0]
+    # The scripted calls cost a known 0 USD; by the analysis both tiers have one.
+    assert "about 0 USD, at most 0 USD, from the mean cost of past calls" in lines[2]
+
+
 def test_run_pauses_at_a_gate_and_says_how_to_answer(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

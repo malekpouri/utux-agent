@@ -11,11 +11,24 @@ from typing import Annotated, ClassVar, Self
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import Field, StrictBool, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
-from utux.schemas.base import ContractDocument, ContractPart
+from utux.schemas.base import (
+    ContractDocument,
+    ContractPart,
+    field_problem,
+    raise_field_problems,
+)
 from utux.schemas.common import Identifier, NonNegativeInt, PositiveInt, PositiveUsd, Stage, Tier
+from utux.schemas.roles import ROLE_TIERS
 from utux.schemas.yaml_io import parse_yaml, read_yaml
 
 FILE_NAME = "utux.yaml"
@@ -208,6 +221,24 @@ class Models(ContractPart):
     output_limits: dict[Annotated[str, Field(min_length=1)], PositiveInt] = Field(
         default_factory=dict
     )
+
+    @model_validator(mode="after")
+    def _known_roles(self) -> Self:
+        unknown = sorted(set(self.roles) - set(ROLE_TIERS))
+        if unknown:
+            raise_field_problems(
+                type(self).__name__,
+                [
+                    field_problem(
+                        "unknown_role",
+                        f"{role} is not a role; the roles are {', '.join(sorted(ROLE_TIERS))}",
+                        "roles",
+                        role,
+                    )
+                    for role in unknown
+                ],
+            )
+        return self
 
 
 class Workflow(ContractPart):

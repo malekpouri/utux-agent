@@ -214,7 +214,7 @@ def test_specification_example_validates() -> None:
     assert event.event_id == "e-000913"
     assert event.parent_id == "e-000907"
     assert event.type is EventType.MODEL_CALL
-    assert event.actor == "agent:planner"
+    assert event.actor == "agent:methodologist"
     assert event.stage is Stage.METHODOLOGY
     assert event.cost_usd == 0.012
     assert event.artifacts == ("method-v003",)

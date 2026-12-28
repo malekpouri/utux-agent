@@ -7,6 +7,10 @@ RFC-001's re-ask at the same tier: S3 one tier up would be on S5's family
 """
 
 import pytest
+
+from utux.errors import ContractValidationError
+from utux.schemas.common import Tier
+from utux.schemas.project_config import ProjectConfig
 from utux.schemas.roles import (
     PIPELINE_ROLES,
     ROLE_TIERS,
@@ -14,10 +18,6 @@ from utux.schemas.roles import (
     escalated_tier,
     step_up,
 )
-
-from utux.errors import ContractValidationError
-from utux.schemas.common import Tier
-from utux.schemas.project_config import ProjectConfig
 from utux.verification.support import DEFAULT_TIERS
 
 

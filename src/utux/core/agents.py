@@ -32,7 +32,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from utux.errors import AgentOutputError, PromptError
+from utux.errors import AgentOutputError, AnswerRejectedError, PromptError
 from utux.schemas.result_record import ResultRecord
 
 PROMPTS_DIRECTORY = "packs/generic/prompts"
@@ -251,6 +251,11 @@ def render_method(plan: MethodPlan) -> str:
     return "".join(parts)
 
 
+UNKNOWN_REFERENCE = "unknown_reference"
+NUMBER_WITHOUT_REFERENCE = "number_without_reference"
+"""The codes of the analysis check's rejections, logged as `retry_reason` (M3-03)."""
+
+
 def check_analysis_text(text: str, record_ids: set[str]) -> None:
     """Refuse an analysis that has a number without a result id.
 
@@ -261,19 +266,21 @@ def check_analysis_text(text: str, record_ids: set[str]) -> None:
     fold with a hyphen (five-fold).
 
     Raises:
-        AgentOutputError: An unknown reference, or a digit outside one.
+        AnswerRejectedError: An unknown reference, or a digit outside one.
     """
     unknown = sorted(set(_REFERENCE.findall(text)) - record_ids)
     if unknown:
-        raise AgentOutputError(
-            f"the analysis refers to {', '.join(unknown)}, not a record of the run"
+        raise AnswerRejectedError(
+            UNKNOWN_REFERENCE,
+            f"the analysis refers to {', '.join(unknown)}, not a record of the run",
         )
     refusal = _refusal(text, _REFERENCE.sub(lambda found: "#" * len(found.group(0)), text))
     if refusal is not None:
-        raise AgentOutputError(
+        raise AnswerRejectedError(
+            NUMBER_WITHOUT_REFERENCE,
             f"the analysis writes a number out: {refusal}. Every number must be a reference "
             "such as [R0001]; words for zero to ten are allowed, but not before percent, "
-            "times, fold or points"
+            "times, fold or points",
         )
 
 
