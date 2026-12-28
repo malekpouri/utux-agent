@@ -20,6 +20,7 @@ from pathlib import Path
 
 from utux.errors import ArtifactAcceptError
 from utux.events.log import EventLog
+from utux.schemas.approval import load_approval_request
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
 from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
@@ -151,19 +152,58 @@ def _record_edit(project: Path, current: ArtifactMetadata, content_hash: str) ->
     return artifact_id
 
 
-def record_changed_artifacts(project: Path) -> tuple[str, ...]:
+def record_changed_artifacts(
+    project: Path, *, skip: frozenset[str] = frozenset()
+) -> tuple[str, ...]:
     """Record every artifact changed since its current version; return the new ids.
 
     A missing file is not a change: a file kept out of git is missing from a
-    fresh clone, and `utux validate` reports it. The caller holds the
-    project lock.
+    fresh clone, and `utux validate` reports it. Paths in `skip` are left as
+    they are. The caller holds the project lock.
     """
     recorded = []
     for current in current_versions(project):
+        if current.path in skip:
+            continue
         actual = _actual_hash(project, current.path)
         if actual is not None and actual != current.content_hash:
             recorded.append(_record_edit(project, current, actual))
     return tuple(recorded)
+
+
+APPROVALS_DIRECTORY = "approvals"
+
+
+def open_request_paths(project: Path) -> frozenset[str]:
+    """The files of approval requests that no run has taken an answer to yet.
+
+    A request is open until its `approval_answered` event: before it is
+    answered, and after `utux approve` wrote the answer but before the run
+    took it. Its file may be changed on purpose, as the edit a person saves
+    at a gate, which the answer names.
+    """
+    taken = {
+        str(event.data.get("approval_id"))
+        for event in EventLog(project / EVENT_LOG_FILE)
+        if event.type is EventType.APPROVAL_ANSWERED
+    }
+    paths = set()
+    for path in sorted((project / APPROVALS_DIRECTORY).glob("a-*.request.json")):
+        if path.name.removesuffix(".request.json") in taken:
+            continue
+        request = load_approval_request(path)
+        if request.path is not None:
+            paths.add(request.path)
+    return frozenset(paths)
+
+
+def detect_edits(project: Path) -> tuple[str, ...]:
+    """Record hand edits, as every command that writes to a project does first (ADR-0026).
+
+    The files of open approval requests are left to the run that takes the
+    answer. The caller holds the project lock. Return the new versions' ids.
+    """
+    return record_changed_artifacts(project, skip=open_request_paths(project))
 
 
 def stale_artifacts(project: Path) -> tuple[ArtifactMetadata, ...]:
@@ -191,6 +231,7 @@ def accept_artifact(project: Path, artifact_id: str, *, person: str) -> Artifact
             f"{person!r} is not an id: use lower-case letters, digits, '.', '_' and '-'"
         )
     with writing_command(project, "accept"):
+        detect_edits(project)
         by_id = {s.artifact_id: s for s in sidecars(project)}
         sidecar = by_id.get(artifact_id)
         if sidecar is None:

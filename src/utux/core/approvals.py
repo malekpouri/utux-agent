@@ -25,6 +25,7 @@ from utux.schemas.approval import (
 )
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_file
+from utux.workspace.staleness import detect_edits
 from utux.workspace.writer import writing_command
 
 _PERSON = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
@@ -99,6 +100,9 @@ def answer_approval(
     if feedback is not None and not feedback.strip():
         feedback = None
     with writing_command(project, "approve"):
+        # Hand edits elsewhere are recorded; the files of open requests are
+        # not, since an edit saved at a gate is named by its answer.
+        detect_edits(project)
         directory = project / APPROVALS_DIRECTORY
         request_path = directory / f"{approval_id}.request.json"
         relative = f"{APPROVALS_DIRECTORY}/{approval_id}.response.json"

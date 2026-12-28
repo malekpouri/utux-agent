@@ -26,6 +26,7 @@ from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus, Confidence,
 from utux.schemas.event import HUMAN_REVIEW, EventStatus, EventType, NewEvent
 from utux.verification.support import read_ledger, write_ledger
 from utux.workspace.layout import EVENT_LOG_FILE
+from utux.workspace.staleness import detect_edits
 from utux.workspace.writer import writing_command
 
 _PERSON = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
@@ -58,6 +59,7 @@ def review_claim(
         )
     reviewer = f"human:{person}"
     with writing_command(project, "review"):
+        detect_edits(project)
         ledger = read_ledger(project)
         entry = ledger.get(claim_id)
         if entry is None:
