@@ -39,11 +39,14 @@ uv run utux validate my-project
 [Creating a project](project.md). Under `--data-policy local_only`,
 every call to an external provider such as OpenRouter is refused.
 
-`utux model ping` and `utux run` need models under `models.tiers` in
-`utux.yaml`: the ping uses the tier it is given, and the roles of a run use
-`standard` unless `models.roles` says otherwise.
-`utux init` already writes a `models` section with an empty tier mapping, so
-edit that section in `my-project/utux.yaml`. Replace this line:
+`utux model ping` uses the tier it is given, and the roles of a run use
+`standard` unless `models.roles` says otherwise. With the `default` profile
+every tier already has a model ([the models of each
+profile](utux-yaml.md#the-models-of-each-profile)): `standard` is
+`openai/gpt-6.2-sol`, a reasoning model. The toy task needs no more than
+`openai/gpt-4o-mini`, which costs far less, so set it for the two tiers the
+toy task uses. `utux init` writes a `models` section with an empty tier
+mapping; edit that section in `my-project/utux.yaml`. Replace this line:
 
 ```yaml
   tiers: {}
