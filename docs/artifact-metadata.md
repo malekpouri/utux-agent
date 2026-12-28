@@ -19,7 +19,7 @@ A sidecar is a JSON file. Every field is required.
 | `created_at` | UTC timestamp, ISO 8601, ending in `Z` | When it was produced |
 | `input_artifacts` | list of artifact ids; may be empty | The exact versions it was built from. An entry may not be the artifact itself (`self_reference`) or be repeated (`duplicate_input`); each such entry is reported on its own position, for example `input_artifacts.2` |
 | `content_hash` | `sha256:` and 64 lower-case hexadecimal digits | Hash of the content |
-| `state` | `valid` or `stale` | Whether the artifact may still be used |
+| `state` | `valid` or `stale` | Whether the artifact may still be used. See [Stale artifacts](#stale-artifacts) |
 
 A complete sidecar, `.utux/meta/method-v003.json`:
 
@@ -95,3 +95,47 @@ printf 'a.txt\0%s\nsub/b.txt\0%s\n' \
   "$(sha256sum < a.txt | cut -d' ' -f1)" \
   "$(sha256sum < sub/b.txt | cut -d' ' -f1)" | sha256sum
 ```
+
+## Stale artifacts
+
+An artifact is `stale` when a version it was built from, directly or not,
+has been replaced (ADR-0026, M3-05). A later version of the same path is the
+replacement, not something built from the old one, so it is never marked.
+A version is replaced in three ways:
+
+- **A hand edit before a run.** When a run starts, under the project lock,
+  every artifact whose file no longer matches its current sidecar becomes a
+  new version, made by `human:unknown` from the old one. A missing file is
+  not a change: a file kept out of git is missing in a fresh clone. A run
+  `--from` a later stage is then refused if a file it needs has gone stale.
+- **A hand edit while a run is paused**, of a file a finished node wrote:
+  recorded when the run resumes ([How a run works](run.md)).
+- **An edit at a gate:** the person's version.
+
+Each artifact newly marked gets one `artifact_stale` event naming it, its
+path and the version that changed ([The event log](event-log.md)). Re-running
+a stage rebuilds its artifacts as new versions; the stale ones stay as they
+were, as a record.
+
+**Stale evidence.** A result record whose source file's current version is
+stale backs no verified claim: `utux verify` makes such a number
+`unverified` with the reason `stale_evidence`
+([utux verify](verify.md#numbers-in-the-ledger)).
+
+**`utux status`** lists the current versions that are stale, and
+**`utux validate`** warns about each (`stale_artifact`, on its sidecar); the
+project stays valid.
+
+### utux accept
+
+```text
+utux accept ARTIFACT_ID [DIR] [--by ID]
+```
+
+Re-accepts one stale artifact version as a person: its sidecar's state
+becomes `valid`, and an `artifact_reaccepted` event names the version, its
+path and the person as its actor, `human:<id>` (`--by`, default the login
+name, as for `utux review`). Nothing built from it changes: each is accepted
+on its own, so no result is accepted that the person did not look at. It
+takes the project lock, and refuses an artifact that does not exist or is
+not stale (`ArtifactAcceptError`, exit status 1).

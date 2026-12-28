@@ -28,11 +28,13 @@ from utux.schemas.approval import (
     Decision,
     load_approval_request,
 )
+from utux.schemas.artifact_metadata import ArtifactMetadata
 from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, event_number
 from utux.schemas.run_manifest import load_run_manifest
 from utux.workspace.layout import EVENT_LOG_FILE
+from utux.workspace.staleness import stale_artifacts
 from utux.workspace.writer import LockState, read_lock
 
 _RUN_DIRECTORY = re.compile(r"^r([0-9]+)$")
@@ -143,6 +145,7 @@ class ProjectStatus:
             not yet reviewed (M2-16).
         last_checked_at: When the last `utux verify` checked a claim: the
             latest `checked_at` of the ledger, or None without a claim.
+        stale: The current artifact versions that are stale (M3-05).
     """
 
     run: RunStatus | None
@@ -153,6 +156,7 @@ class ProjectStatus:
     claims: Mapping[ClaimStatus, int] = field(default_factory=dict)
     waiting: tuple[ClaimLedgerEntry, ...] = ()
     last_checked_at: str | None = None
+    stale: tuple[ArtifactMetadata, ...] = ()
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -288,6 +292,7 @@ def project_status(project: Path) -> ProjectStatus:
         claims={status: counts[status] for status in CLAIM_STATUS_ORDER if counts[status]},
         waiting=tuple(e for e in ledger.values() if e.needs_human and e.human is None),
         # Timestamps are UTC with a Z suffix, so the latest is the greatest text.
+        stale=stale_artifacts(project),
         last_checked_at=max(
             (e.checked_at for e in ledger.values() if e.checked_at is not None), default=None
         ),

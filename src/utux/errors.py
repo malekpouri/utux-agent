@@ -340,6 +340,10 @@ class AnswerRejectedError(AgentOutputError):
         self.code = code
 
 
+class ArtifactAcceptError(UtuxError):
+    """`utux accept` could not re-accept an artifact: unknown, not stale, or a bad id."""
+
+
 class InvalidProjectError(UtuxError):
     """The project fails `utux validate`, so a command does not act on it."""
 

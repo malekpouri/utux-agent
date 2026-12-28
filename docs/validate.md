@@ -129,6 +129,13 @@ committed, or if git cannot tell, as outside a git repository, the warning
 source text that may not be redistributed. It is a warning, not a problem;
 the project stays valid. Without a cache there is no warning.
 
+### Stale artifacts
+
+A current artifact version that is `stale` gives the warning
+`stale_artifact` on its sidecar, naming `utux accept`
+([Stale artifacts](artifact-metadata.md#stale-artifacts)). The project
+stays valid.
+
 ### Files kept out of git
 
 Under ADR-0009, files under `inputs/` other than `*.md`, and everything

@@ -248,6 +248,9 @@ def test_event_types_are_the_ones_named_in_the_specification_and_the_plan() -> N
         "mcp_server_approved",
         # M2-16: the cost estimate of utux verify, logged as an estimate (ADR-0007).
         "cost_estimate",
+        # ADR-0026 (M3-05): an artifact marked stale, and one a person re-accepted.
+        "artifact_stale",
+        "artifact_reaccepted",
     }
 
 
@@ -536,6 +539,9 @@ def test_types_without_defined_keys_accept_only_an_empty_object() -> None:
             EventType.ROUTE_BACK,
             # M2-16; tested in test_cost_estimate_event below.
             EventType.COST_ESTIMATE,
+            # M3-05; tested in test_staleness_events below.
+            EventType.ARTIFACT_STALE,
+            EventType.ARTIFACT_REACCEPTED,
         ):
             continue
         document = _with(type=kind.value, data={})
@@ -975,6 +981,30 @@ def test_cost_estimate_event() -> None:
     nothing_left = _with(type="cost_estimate", data={**data, "remaining_usd": None})
     assert [f for f, _ in _problems(nothing_left)] == ["data.remaining_usd"]
     assert _problems(_with(type="cost_estimate", data={**data, "extra": 1})) == [
+        ("data.extra", "unknown_key")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        (
+            "artifact_stale",
+            {"artifact_id": "code-v001", "path": "code/main.py", "changed": "method-v001"},
+        ),
+        ("artifact_reaccepted", {"artifact_id": "code-v001", "path": "code/main.py"}),
+    ],
+)
+def test_staleness_events(kind: str, data: dict[str, str]) -> None:
+    """M3-05 (ADR-0026): every key required, each non-empty text."""
+    assert Event.from_json(json.dumps(_with(type=kind, data=data))).data == data
+    for key in data:
+        missing = {k: v for k, v in data.items() if k != key}
+        assert [f for f, _ in _problems(_with(type=kind, data=missing))] == [f"data.{key}"]
+        assert [f for f, _ in _problems(_with(type=kind, data={**data, key: ""}))] == [
+            f"data.{key}"
+        ]
+    assert _problems(_with(type=kind, data={**data, "extra": "x"})) == [
         ("data.extra", "unknown_key")
     ]
 

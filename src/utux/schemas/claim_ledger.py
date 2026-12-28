@@ -128,7 +128,7 @@ FLAG_SEVERITY: dict[ScopeFlag, Severity] = {
 
 
 class Reason(StrEnum):
-    """Machine-readable causes of a verdict: the scope flags and nine others."""
+    """Machine-readable causes of a verdict: the scope flags and the others."""
 
     DIRECTION_MISMATCH = "direction_mismatch"
     CAUSAL_OVERREACH = "causal_overreach"
@@ -151,6 +151,8 @@ class Reason(StrEnum):
     CONTEXT_MISMATCH = "context_mismatch"
     INCONSISTENT_NUMBER = "inconsistent_number"
     UNKNOWN_RECORD = "unknown_record"
+    # Staleness (M3-05, ADR-0026): the evidence is a result of a stale run.
+    STALE_EVIDENCE = "stale_evidence"
 
 
 class CheckedText(StrEnum):

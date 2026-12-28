@@ -110,6 +110,9 @@ it can be read while a run holds it. It shows:
   any. For exit status 137 with no reported limit, a note says that the
   process was killed and that this is often the memory limit. The note is
   only shown; the run manifest names no limit Docker did not report;
+- the stale artifacts: each current version that is stale, with its path
+  and what to do (re-run its stage, or `utux accept`), or "Stale artifacts:
+  none" ([Stale artifacts](artifact-metadata.md#stale-artifacts));
 - the last verification: when `utux verify` last checked a claim (the
   latest `checked_at` of the ledger), the number of claims and how many
   wait for review, or "Last verification: none";
@@ -128,6 +131,7 @@ Pending approvals:
     image: sha256:...
     read-only paths: code, inputs
     limits: cpus 2, memory 4096 MB, gpus 0, disk 1024 MB, processes 256, output 100 MB, timeout 3600 s
+Stale artifacts: none
 Last verification: 2026-12-28T09:00:00Z, 4 claims, 1 waiting for review
 Claims: 3 verified, 1 insufficient_evidence
 Waiting for human review: 1

@@ -153,7 +153,13 @@ escalations, starting on …". The run does not stop on it.
 
 ## Starting a run, and commits
 
-A run first makes the test commit of ADR-0010 in a temporary repository with
+A new run first takes the project lock and records every artifact whose
+file changed since its current version as a new version, made by
+`human:unknown`; what was built from the old version is marked `stale`
+([Stale artifacts](artifact-metadata.md#stale-artifacts)). A run `--from` a
+later stage is then refused if a file it needs is stale.
+
+It then makes the test commit of ADR-0010 in a temporary repository with
 the project's git configuration: standard input closed,
 `GIT_TERMINAL_PROMPT=0`, and a 10-second timeout. Then it writes a
 `run_started` event with `mode`, `commits` and `commit_check_reason`.
@@ -201,8 +207,8 @@ recorded as an `approval_answered` event by the person:
   `edited_content_hash` (otherwise `ApprovalMismatchError`, and nothing is
   recorded). The version gets its sidecar, made by the person from the
   requested version, and every artifact built from the requested version,
-  directly or not, is marked `stale`. The run continues with the edited
-  version.
+  directly or not, is marked `stale`, with an `artifact_stale` event each.
+  The run continues with the edited version.
 
 **Budget.** When a model call is refused because the budget is exhausted,
 the run writes a `budget_exhausted` request with the stage and the
@@ -334,7 +340,10 @@ node's stage, the changed path and both hashes. For example:
 
 A file that a finished node wrote and that changed outside utux is recorded
 as a new version, made by `human:unknown` from the version before it, so
-that the chain of artifacts stays whole. `human:unknown` is used for nothing
+that the chain of artifacts stays whole, and what was built from the old
+version is marked `stale`. Only the outputs of finished nodes are compared
+here: an unfinished node may have left a file half-moved, and it runs
+again. `human:unknown` is used for nothing
 else: `utux validate` reports a sidecar made by it that is not built from one
 earlier version of the same artifact (`edit_actor_misused`).
 

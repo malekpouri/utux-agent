@@ -37,7 +37,7 @@ from utux.schemas.approval import (
     ApprovalResponse,
     check_response_matches_request,
 )
-from utux.schemas.artifact_metadata import ArtifactMetadata
+from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
 from utux.schemas.base import ContractDocument
 from utux.schemas.claim_ledger import (
     ClaimEvidence,
@@ -514,6 +514,18 @@ class _Validator:
                     )
                 continue
             self.check_content(first_file, first)
+            if first.state is ArtifactState.STALE:
+                # A warning: the project is valid, but the artifact backs no
+                # verified claim until it is rebuilt or re-accepted (ADR-0026).
+                self.warn(
+                    first_file,
+                    None,
+                    "state",
+                    "stale_artifact",
+                    f"{first.artifact_id} ({first.path}) was built from a version that has "
+                    f"changed; re-run its stage, or re-accept it with utux accept "
+                    f"{first.artifact_id}",
+                )
 
     def check_content(self, file: str, sidecar: ArtifactMetadata) -> None:
         """Compare a sidecar's content hash with the file or directory at its path."""

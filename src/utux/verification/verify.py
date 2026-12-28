@@ -114,6 +114,7 @@ from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 from utux.workspace.model_calls import LoggedModelCaller
+from utux.workspace.staleness import stale_artifacts
 from utux.workspace.writer import writing_command
 
 REPORT_FILE = "verification.md"
@@ -463,6 +464,9 @@ def _numeric_ledger(
     checked again.
     """
     by_id = {r.id: r for r in records}
+    # A record whose source file's current version is stale backs no verified
+    # claim (ADR-0026, M3-05), whatever its value.
+    stale_sources = {s.path for s in stale_artifacts(project)}
     ledger = read_ledger(project)
     previous = {
         e.claim_hash: e
@@ -494,6 +498,9 @@ def _numeric_ledger(
         codes = by_start.get(start, [])
         if "unknown_record" in codes:
             status, reasons, evidence = ClaimStatus.UNVERIFIED, [Reason.UNKNOWN_RECORD], []
+        elif by_id[record_id].source in stale_sources:
+            status, reasons = ClaimStatus.UNVERIFIED, [Reason.STALE_EVIDENCE]
+            evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
         elif any(code in _ERROR_CODES for code in codes):
             status = ClaimStatus.CONTRADICTED
             reasons = list(dict.fromkeys(_ERROR_CODES[c] for c in codes if c in _ERROR_CODES))
