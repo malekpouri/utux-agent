@@ -91,6 +91,12 @@ class LabelScoresPart(ContractPart):
     micro: LabelScorePart | None
 
 
+class ExpertReviewPart(LabelScorePart):
+    """The review flag against `expert_would_review`: `utux.evalkit.metrics.ExpertReview`."""
+
+    claims: Count
+
+
 class ClaimMetricsPart(ContractPart):
     """Claim-level metrics: `utux.evalkit.metrics.ClaimMetrics`."""
 
@@ -103,6 +109,8 @@ class ClaimMetricsPart(ContractPart):
     failure_rate: RatePart
     failure_reasons: dict[str, Count]
     wrong_status_flagged: RatePart
+    # Absent from records written before 2026-12-28.
+    expert_review: ExpertReviewPart | None = None
 
 
 class PairMetricsPart(ContractPart):
