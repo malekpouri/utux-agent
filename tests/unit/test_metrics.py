@@ -172,6 +172,56 @@ def test_headline_metrics() -> None:
     )
 
 
+def _with_expert_review(items: list[GoldItem], flags: dict[str, bool | None]) -> list[GoldItem]:
+    result = []
+    for item in items:
+        claims = tuple(
+            claim.model_copy(update={"expert_would_review": flags[claim.claim_id]})
+            if claim.claim_id in flags
+            else claim
+            for claim in item.claims
+        )
+        result.append(item.model_copy(update={"claims": claims}))
+    return result
+
+
+def test_the_review_flag_is_compared_with_expert_would_review() -> None:
+    """RFC-002 section 7, "Human-review flag" (M2 exit criterion 5, maintainer 2026-12-28)."""
+    items = _with_expert_review(
+        _items(),
+        {"G9001-c1": True, "G9005-c1": True, "G9007-c1": True, "G9004-c1": None},
+    )
+    expert = evaluate(items, _predictions()).claims.expert_review
+    # Scored: the 9 claims with expert_would_review set (G9004 has none).
+    assert expert.claims == 9
+    # Sent to review: G9001 G9003 G9007. Expert would review: G9001 G9005 G9007.
+    # TP G9001 G9007 = 2; FP G9003 = 1; FN G9005 = 1; negatives 9 - 3 = 6.
+    assert (expert.score.tp, expert.score.fp, expert.score.fn) == (2, 1, 1)
+    assert expert.score.precision == pytest.approx(2 / 3)
+    assert expert.score.recall == pytest.approx(2 / 3)
+    assert expert.score.f1 == pytest.approx(2 / 3)
+    assert expert.score.false_positive_rate == pytest.approx(1 / 6)
+    assert evaluate(items, _predictions()).claims.to_json()["expert_review"] == {
+        "claims": 9,
+        "tp": 2,
+        "fp": 1,
+        "fn": 1,
+        "precision": pytest.approx(2 / 3),
+        "recall": pytest.approx(2 / 3),
+        "f1": pytest.approx(2 / 3),
+        "false_positive_rate": pytest.approx(1 / 6),
+    }
+
+
+def test_without_expert_would_review_the_comparison_is_undefined() -> None:
+    # Public items carry no expert_would_review (RFC-002 section 4), as all of v0's.
+    items = _with_expert_review(_items(), {c.claim_id: None for i in _items() for c in i.claims})
+    expert = evaluate(items, _predictions()).claims.expert_review
+    assert expert.claims == 0
+    assert (expert.score.precision, expert.score.recall, expert.score.f1) == (None, None, None)
+    assert expert.score.false_positive_rate is None
+
+
 def test_an_unverified_claim_counts_against_verified_coverage() -> None:
     claims = evaluate(_items(), _predictions()).claims
     # G9005 is reference verified and left unverified: it is a false negative.

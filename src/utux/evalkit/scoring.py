@@ -704,6 +704,16 @@ def _run_lines(run: RunScore) -> list[str]:
             text = f"{_number(rate.value)} ({rate.numerator}/{rate.denominator})"
         shown = [_interval_text(i) for i in run.intervals.get(name, {}).values()]
         lines.append(f"  {_TITLES[name]}: {text}" + (", " + ", ".join(shown) if shown else ""))
+    expert = claims.expert_review
+    lines.append(
+        f"  Review flag against expert_would_review: {expert.claims} claims with the field"
+        + (
+            ""
+            if not expert.claims
+            else f", precision {_number(expert.score.precision)}, "
+            f"recall {_number(expert.score.recall)}"
+        )
+    )
     if run.s3_s5_kappa is not None or run.s5_pairs is not None:
         lines.append(f"  Kappa, S3 against S5: {_number(run.s3_s5_kappa)}")
     lines.append(

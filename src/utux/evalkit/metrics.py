@@ -207,6 +207,24 @@ def _flag_scores(
 
 
 @dataclass(frozen=True)
+class ExpertReview:
+    """The review flag against `expert_would_review` (RFC-002 section 7, "Human-review flag").
+
+    A positive is a claim the reference says an expert would review; the
+    system's flag is `sent_to_review`. Only claims whose reference gives
+    `expert_would_review` are scored: public items give none (RFC-002
+    section 4), so on such a release `claims` is 0 and every score is None.
+    """
+
+    claims: int
+    score: LabelScore
+
+    def to_json(self) -> dict[str, object]:
+        """Return the comparison as a JSON object."""
+        return {"claims": self.claims, **self.score.to_json()}
+
+
+@dataclass(frozen=True)
 class ClaimMetrics:
     """Metrics on claims (RFC-002, section 7).
 
@@ -224,6 +242,7 @@ class ClaimMetrics:
         failure_reasons: The count of each failure reason.
         wrong_status_flagged: Of the claims given a wrong status (unverified
             is not wrong), those sent to human review.
+        expert_review: The review flag against `expert_would_review`.
     """
 
     claims: int
@@ -235,6 +254,7 @@ class ClaimMetrics:
     failure_rate: Rate
     failure_reasons: dict[str, int] = field(default_factory=dict)
     wrong_status_flagged: Rate = Rate(0, 0)
+    expert_review: ExpertReview = ExpertReview(0, LabelScore(0, 0, 0, 0))
 
     def to_json(self) -> dict[str, object]:
         """Return the metrics as a JSON object."""
@@ -248,6 +268,7 @@ class ClaimMetrics:
             "failure_rate": self.failure_rate.to_json(),
             "failure_reasons": dict(sorted(self.failure_reasons.items())),
             "wrong_status_flagged": self.wrong_status_flagged.to_json(),
+            "expert_review": self.expert_review.to_json(),
         }
 
 
@@ -342,6 +363,24 @@ def claim_metrics(claims: Sequence[GoldClaim], predictions: Predictions) -> Clai
         failure_rate=Rate(sum(p.status is ClaimStatus.UNVERIFIED for p in found), len(found)),
         failure_reasons=reasons,
         wrong_status_flagged=Rate(sum(p.sent_to_review for p in wrong), len(wrong)),
+        expert_review=_expert_review(claims, found),
+    )
+
+
+def _expert_review(claims: Sequence[GoldClaim], found: Sequence[ClaimPrediction]) -> ExpertReview:
+    scored = [
+        (claim.expert_would_review, p.sent_to_review)
+        for claim, p in zip(claims, found, strict=True)
+        if claim.expert_would_review is not None
+    ]
+    return ExpertReview(
+        claims=len(scored),
+        score=LabelScore(
+            tp=sum(expert and flagged for expert, flagged in scored),
+            fp=sum(not expert and flagged for expert, flagged in scored),
+            fn=sum(expert and not flagged for expert, flagged in scored),
+            negatives=sum(not expert for expert, _ in scored),
+        ),
     )
 
 
