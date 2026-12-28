@@ -78,9 +78,11 @@ class _Caller:
             [ScriptedReply(content=json.dumps(a)) for a in answers]
         )
         self.calls = 0
+        self.models: list[str] = []
 
     def call(self, request: ModelRequest, **options: object) -> ModelResponse:
         self.calls += 1
+        self.models.append(request.model)
         return self.provider.complete(request)
 
 
@@ -147,7 +149,8 @@ def test_the_readme_document_example_works_as_written(
     (markdown,) = _blocks(section, "markdown")
     (bibtex,) = _blocks(section, "bibtex")
     assert len(bash) == 2, "expected the init command, then verify and status"
-    assert len(yaml) == 4, "expected two edits, each a text to replace and its replacement"
+    # One edit: unknown prices. The models come from the `default` profile (M3-02).
+    assert len(yaml) == 2, "expected one edit: a text to replace and its replacement"
     assert "10.1038/s41586-020-2649-2" in bibtex
     assert "@harris2020" in markdown
     monkeypatch.chdir(tmp_path)
@@ -175,6 +178,14 @@ def test_the_readme_document_example_works_as_written(
     assert result.exit_code == 0, result.output
     assert "Result: complete" in result.output
     assert caller.calls == 5
+    # S1 and S2 light, S3 and S4 standard, S5 strong: the default profile's models.
+    assert caller.models == [
+        "openai/gpt-4o-mini",
+        "openai/gpt-4o-mini",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.2-sol",
+        "anthropic/claude-sonnet-5.6",
+    ]
     (entry,) = [
         ClaimLedgerEntry.from_json(line, "ledger")
         for line in (project / CLAIM_LEDGER_FILE).read_text(encoding="utf-8").splitlines()
