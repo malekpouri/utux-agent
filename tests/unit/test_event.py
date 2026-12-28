@@ -1030,3 +1030,26 @@ def test_a_model_call_may_record_its_output_limit() -> None:
     document["data"]["max_output_tokens"] = 4096
     event = Event.validate_document(document, "model_call.json")
     assert event.data["max_output_tokens"] == 4096
+
+
+_RUN_STARTED = {"mode": "guided", "commits": True, "commit_check_reason": None}
+
+
+def test_run_started_names_its_entry_and_first_stage() -> None:
+    """M3-06: both may be absent, from before M3-06; an entry that cannot be inferred is null."""
+    for more in (
+        {},
+        {"entry_stage": "ideation", "first_stage": "methodology"},
+        {"entry_stage": None, "first_stage": "experiment"},
+    ):
+        data = {**_RUN_STARTED, **more}
+        assert Event.from_json(json.dumps(_with(type="run_started", data=data))).data == data
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("entry_stage", "analysis"), ("first_stage", "analysis"), ("first_stage", None)],
+)
+def test_run_started_refuses_what_is_not_a_stage(key: str, value: object) -> None:
+    data = {**_RUN_STARTED, "entry_stage": "ideation", "first_stage": "methodology", key: value}
+    assert _problems(_with(type="run_started", data=data)) == [(f"data.{key}", "unknown_stage")]
