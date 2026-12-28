@@ -129,3 +129,18 @@ def test_a_stage_commit_never_takes_a_trace_even_without_the_ignore_line(project
         ["git", "-C", str(project), "ls-files"], capture_output=True, text=True, check=True
     ).stdout.split()
     assert tracked == ["method.md"]
+
+
+def test_a_stage_commit_never_takes_the_model_cache_even_without_the_ignore_line(
+    project: Path,
+) -> None:
+    # M3-04: the cache holds model answers, which stay on the machine (ADR-0025).
+    cache = project / ".utux" / "cache" / "responses" / "ab"
+    cache.mkdir(parents=True)
+    (cache / "ab12").write_text("synthetic stored answer\n", encoding="utf-8")
+    (project / "method.md").write_text("synthetic\n", encoding="utf-8")
+    commit_stage(project, "utux: methodology (e-000004)")
+    tracked = subprocess.run(
+        ["git", "-C", str(project), "ls-files"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert tracked == ["method.md"]
