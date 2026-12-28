@@ -4,6 +4,7 @@ Scripted model answers (those of the M2-14 tests) and scripted literature
 sources; every document, reference and record is synthetic. No network.
 """
 
+import json
 import sys
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -560,3 +561,36 @@ def test_a_review_of_an_unknown_claim_is_refused(results_project: Path) -> None:
         review_claim(
             results_project, "C999", ClaimStatus.VERIFIED, note=None, person="jane", clock=_clock
         )
+
+
+def test_a_number_backed_by_a_stale_record_is_unverified(results_project: Path) -> None:
+    """M3-05 (ADR-0026): stale evidence backs no verified claim."""
+    from utux.workspace.hashing import hash_file
+
+    metrics = results_project / "runs" / "r001" / "outputs" / "metrics.json"
+    metrics.parent.mkdir(parents=True, exist_ok=True)
+    metrics.write_text('{"accuracy": 0.9512}\n', encoding="utf-8")
+    sidecar = {
+        "artifact_id": "metrics-v001",
+        "path": "runs/r001/outputs/metrics.json",
+        "stage": "experiment",
+        "schema_version": 1,
+        "created_by": "system:utux",
+        "created_at": "2026-12-28T09:00:00Z",
+        "input_artifacts": [],
+        "content_hash": hash_file(metrics),
+        "state": "stale",
+    }
+    meta = results_project / ".utux" / "meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    (meta / "metrics-v001.json").write_text(json.dumps(sidecar), encoding="utf-8")
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    entries = {e.text: e for e in _ledger(results_project)}
+    right = entries["Under 5-fold cross-validation, logistic regression reached 0.95 [R0001]."]
+    assert right.status is ClaimStatus.UNVERIFIED
+    assert [r.value for r in right.reasons] == ["stale_evidence"]
+    assert [e.model_dump(mode="json") for e in right.evidence] == [
+        {"evidence_type": "result_record", "id": "R0001"}
+    ]
+    report = (results_project / "verification.md").read_text(encoding="utf-8")
+    assert "stale_evidence" in report
