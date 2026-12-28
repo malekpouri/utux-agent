@@ -137,8 +137,23 @@ addresses (`127.0.0.0/8`, `::1`) are local; every other host is external,
 including addresses on the local network.
 
 `openrouter()` is the client with `https://openrouter.ai/api/v1`, the key from
-`OPENROUTER_API_KEY`, and `{"usage": {"include": true}}` in every request
-body, which asks OpenRouter to report the cost of the call.
+`OPENROUTER_API_KEY`, and two fields in every request body:
+
+- `{"usage": {"include": true}}` asks OpenRouter to report the cost of the
+  call.
+- `{"provider": {"data_collection": "deny"}}` asks it to "use only providers
+  which do not collect user data"; the default, `allow`, also allows
+  "providers which store user data non-transiently and may train on it"
+  (https://openrouter.ai/docs/features/provider-routing, read 2026-12-27;
+  maintainer, 2026-12-27). OpenRouter notes that its data-policy tags are
+  "not a definitive source of third party data policies". A model with no
+  such provider is refused by OpenRouter, not routed elsewhere.
+
+OpenRouter ignores a parameter a provider does not support unless the
+request sets `provider.require_parameters`, which utux does not. A model
+that does not accept `temperature` therefore runs at its own default,
+although every step asks for 0.0: its answers are not deterministic, and
+repeated runs differ.
 
 ### Request
 
