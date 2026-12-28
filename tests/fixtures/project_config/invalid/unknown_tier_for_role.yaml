@@ -4,4 +4,4 @@ budget:
   total_usd: 20
 models:
   roles:
-    writer: enormous
+    analyst: enormous

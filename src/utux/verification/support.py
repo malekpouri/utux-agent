@@ -84,6 +84,7 @@ from utux.schemas.claim_ledger import (
 from utux.schemas.common import ClaimId, NonEmptyText, Tier, UtcTimestamp
 from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.schemas.project_config import ProjectConfig, load_project_config
+from utux.schemas.roles import VERIFIER_TIERS
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource, read_source
 from utux.verification.claims import (
@@ -124,14 +125,10 @@ from utux.workspace.atomic import atomic_write_text
 from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
 
 ROLES = ("verifier_s1", "verifier_s2", "verifier_s3", "verifier_s4", "verifier_s5")
-DEFAULT_TIERS: Mapping[str, Tier] = {
-    "verifier_s1": Tier.LIGHT,
-    "verifier_s2": Tier.LIGHT,
-    "verifier_s3": Tier.STANDARD,
-    "verifier_s4": Tier.STANDARD,
-    "verifier_s5": Tier.STRONG,
-}
-"""The default tier of each step's role (maintainer, 2026-12-01)."""
+DEFAULT_TIERS: Mapping[str, Tier] = VERIFIER_TIERS
+"""The default tier of each step's role (maintainer, 2026-12-01), from the role registry.
+
+The steps never escalate: a re-ask stays at the step's tier (ADR-0025, M3-03)."""
 
 PROMPTS: Mapping[str, str] = {
     "s1": CLAIM_PROMPT,

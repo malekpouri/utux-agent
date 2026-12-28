@@ -146,12 +146,14 @@ class LoggedModelCaller:
         stage: Stage | None = None,
         run_id: str | None = None,
         retry_reason: str | None = None,
+        escalated_from: Tier | None = None,
     ) -> ModelResponse:
         """Make one model call and log it as exactly one event.
 
         The answer is returned only after its event is written, so that no
         result is used without a record. `run_id` names the run the call
-        belongs to, if any, in the event.
+        belongs to, if any, in the event. `escalated_from` is the tier the call
+        was moved up from, for a rejected output asked again (ADR-0025).
 
         Raises:
             ModelCallRefusedError: The data policy does not allow the call.
@@ -186,6 +188,7 @@ class LoggedModelCaller:
                 stage=stage,
                 run_id=run_id,
                 retry_reason=retry_reason,
+                escalated_from=escalated_from,
                 prompt_version=prompt_version,
                 input_hash=input_hash(request),
                 data=data,

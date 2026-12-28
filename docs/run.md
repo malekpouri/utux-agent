@@ -61,9 +61,10 @@ with the run's id.
 
 ## The roles
 
-Three roles answer the model calls of the run, each with its prompt and the
-tier `models.roles` gives it (default `standard`; there is no escalation in
-M1).
+Three roles answer the model calls of the run, each with its prompt and
+its tier: `models.roles` in `utux.yaml` if it names the role, else the
+role's default, `strong` for the methodologist and `standard` for the
+implementer and the analyst (M3-03). See [Escalation](#escalation).
 
 | Role | Node | Reads | Answers |
 | --- | --- | --- | --- |
@@ -83,10 +84,10 @@ after trimming whitespace, is exactly one block fenced with ```` ```json ````
 or ```` ``` ````, its content is read; anything else stays as it is and is
 invalid if it is not JSON: text before or after the block, more than one
 block, or a block of another language. An answer that is not valid is asked
-for once more, with the problems in the request and `retry_reason`
-`invalid_structured_output` on the call's event. A second invalid answer
-fails the stage with `AgentOutputError`, records an `error` event with that
-reason, and writes nothing.
+for once more at the same tier, with the problems in the request and
+`retry_reason` `invalid_structured_output` on the call's event. A second
+invalid answer at that tier fails the stage with `AgentOutputError`, records
+an `error` event with that reason, and writes nothing.
 
 **Traces.** The raw text of every answer that is not valid is kept in
 `.utux/traces/<event_id>.txt`, named by the answer's `model_call` event, and
@@ -117,6 +118,38 @@ reach an external provider. Remove them when they are no longer needed.
   it. The check catches digits and these words; it is not a proof that no number was written ("a dozen", a number
   in another language). Configuration numbers, such as the number of folds,
   belong in `method.md`, and the analyst's prompt says so.
+
+## Escalation
+
+A role's answer that a deterministic check rejects is asked again one tier
+up (ADR-0025): `light` to `standard` to `strong`. Today the check is the
+analyst's, with the codes `number_without_reference` and
+`unknown_reference`. The escalated call's `model_call` event has
+`escalated_from` set to the tier it left and `retry_reason` set to the
+rejection's code. Each tier is tried at most once, and an answer that is not
+valid gets its one re-ask at each tier. At `strong` the rejection stands:
+the stage fails with `AgentOutputError` and an `error` event whose
+`status_reason` is the rejection's code.
+
+A route back from [the check after the analysis](#the-check-after-the-analysis-and-routing-back)
+reruns its stage one tier up for each such route back in the run, up to
+`strong`; the first call has `escalated_from` set and the finding, such as
+`run_failed`, as its `retry_reason`. A person's rejection at a gate reruns
+the stage at its own tier.
+
+The roles of the verification steps S1 to S5 never escalate: they keep
+RFC-001's re-ask at the same tier, so that S3 and S5 stay on different model
+families (ADR-0021) and the measured protocol does not change.
+
+**The estimate.** Before each stage that asks a model, utux logs a
+`cost_estimate` event with `command` `run` and the stage: `calls` is one
+answer at the start tier, and `upper_calls` asks twice at every tier from
+the start to `strong`, the most the stage can ask with its re-asks and its
+escalations. The prices are the mean cost of past calls of each model in the
+project; a model with no past call of known cost has no price, and the
+estimate is null rather than zero. `utux run` prints it, as "Estimate before
+implementation (implementer): 1 model call, at most 4 with re-asks and
+escalations, starting on …". The run does not stop on it.
 
 ## Starting a run, and commits
 

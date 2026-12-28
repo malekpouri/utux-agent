@@ -110,6 +110,8 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "estimated_cost_usd",
         "remaining_usd",
         "unknown_models",
+        "upper_calls",
+        "upper_cost_usd",
     ),
     EventType.MCP_SERVER_APPROVED: (
         "server",
@@ -137,6 +139,9 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
         "checker_model",
         "max_output_tokens",
     ),
+    # The upper bound of a stage's estimate, with its escalations (M3-03);
+    # `utux verify` writes no such bound.
+    EventType.COST_ESTIMATE: ("upper_calls", "upper_cost_usd"),
 }
 
 # Keys of `data` whose value must be non-empty text.
@@ -236,7 +241,7 @@ _COUNT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.LOG_REPAIRED: ("fragment_bytes",),
     EventType.ROUTE_BACK: ("attempt", "cap"),
     EventType.LOCK_REMOVED: ("pid",),
-    EventType.COST_ESTIMATE: ("calls",),
+    EventType.COST_ESTIMATE: ("calls", "upper_calls"),
 }
 
 # Keys of `data` whose value must be a whole number above zero.
@@ -255,13 +260,13 @@ _CODE_KEYS: dict[EventType, tuple[str, ...]] = {
 _USD_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.MODEL_CALL: ("estimated_cost_usd",),
-    EventType.COST_ESTIMATE: ("estimated_cost_usd", "remaining_usd"),
+    EventType.COST_ESTIMATE: ("estimated_cost_usd", "remaining_usd", "upper_cost_usd"),
 }
 
 # Keys of `_USD_KEYS` that may also be null.
 _NULLABLE_USD_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MODEL_CALL: ("estimated_cost_usd",),
-    EventType.COST_ESTIMATE: ("estimated_cost_usd",),
+    EventType.COST_ESTIMATE: ("estimated_cost_usd", "upper_cost_usd"),
 }
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")

@@ -43,7 +43,7 @@ These three values are required. Everything else has a default.
 | `resources.max_processes` | integer above 0 | not set | Process-count limit per run |
 | `resources.output_mb` | integer above 0 | not set | Size limit of a run's output directory, in MiB; the executor's default is 1024. See [The sandbox](sandbox.md) |
 | `models.tiers` | mapping of `light`, `standard`, `strong` to a model id | empty | Model for each tier. What is not set comes from the profile |
-| `models.roles` | mapping of role name to tier | empty | Tier for each agent role. What is not set comes from the profile, then from the role's default tier |
+| `models.roles` | mapping of role name to tier | empty | Tier for each agent role. What is not set comes from the profile, then from the role's default tier. A role that does not exist is refused (`unknown_role`). See [The roles](#the-roles) |
 | `models.families` | mapping of model id to a family name | empty | The family of a model, for S5's independence from S3 (ADR-0021). A declared family wins over the id's vendor prefix; declare fine-tunes and distills as their base model's family. What is not set comes from the profile. See [S5](independent-assessment.md) |
 | `models.output_limits` | mapping of model id to an integer above 0 | empty | The output limit of every request to that model; a model listed by neither this file nor the profile gets 4,096 tokens. A reasoning model's reasoning counts towards it. See [The output limit](eval-verify.md#the-output-limit) |
 | `workflow.retry_cap` | integer, 0 or more | `2` | How many times a run may be routed back to one stage before it pauses and asks; the same cap for every loop. See [How a run works](run.md) |
@@ -58,6 +58,25 @@ next command that writes to the project ([Creating a project](project.md)).
 
 In `guided` mode every gate is on. In `auto` mode only the final-manuscript
 gate is on. A per-gate switch overrides the mode for that gate.
+
+## The roles
+
+The roles are a registry in code (`utux.schemas.roles`, M3-03). Each starts
+at its default tier unless `models.roles` moves it:
+
+| Role | Default tier | Escalates |
+| --- | --- | --- |
+| `methodologist` | `strong` | yes |
+| `implementer` | `standard` | yes |
+| `analyst` | `standard` | yes |
+| `verifier_s1`, `verifier_s2` | `light` | no |
+| `verifier_s3`, `verifier_s4` | `standard` | no |
+| `verifier_s5` | `strong` | no |
+
+A rejected answer of a role that escalates is asked again one tier up; the
+verifier roles keep their re-ask at the same tier (ADR-0025,
+[Escalation](run.md#escalation)). Later roles, such as the writer and the
+reviewer, join the registry in the tasks that add them.
 
 ## The models of each profile
 
@@ -156,9 +175,9 @@ models:
     standard: example/standard-model
     strong: example/strong-model
   roles:
-    planner: strong
-    writer: standard
-    summariser: light
+    methodologist: strong
+    analyst: light
+    verifier_s4: strong
   output_limits:
     example/strong-model: 25000
 workflow:

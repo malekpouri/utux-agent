@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn, TypedDict
 
@@ -41,6 +42,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ValidationError
 
+from utux.budget.accounting import project_cost_report, remaining, usd
 from utux.core.agents import (
     AnalysisOutput,
     CodeOutput,
@@ -57,6 +59,7 @@ from utux.core.agents import (
 from utux.core.checkpoints import StrictCheckpointSerializer
 from utux.errors import (
     AgentOutputError,
+    AnswerRejectedError,
     ApprovalMismatchError,
     BudgetExhaustedError,
     CheckpointMismatchError,
@@ -98,6 +101,7 @@ from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
 from utux.schemas.project_config import Gate, OversightMode, ProjectConfig, load_project_config
 from utux.schemas.result_record import ResultRecord
+from utux.schemas.roles import ROLE_TIERS, escalated_tier
 from utux.schemas.run_manifest import (
     Container,
     GitState,
@@ -146,6 +150,8 @@ class WorkflowServices:
         prompts: The directory of the pack's prompts.
         image_directory: The pack's image directory, whose recorded image
             the step must use; None leaves the check to the executor.
+        estimate_shown: Called with the estimate before a stage that asks a
+            model; `utux run` prints it (M3-03).
         before_stage: Called with a node's name before it starts; tests use
             it to look at the log or to stop a run.
         inside_stage: Called with a node's name and `staged` once its outputs
@@ -162,6 +168,7 @@ class WorkflowServices:
     before_stage: Callable[[str], None] | None = None
     image_directory: Path | None = None
     inside_stage: Callable[[str, str], None] | None = None
+    estimate_shown: Callable[["StageEstimate"], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -402,16 +409,151 @@ _ROLE_OF = {
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 
 
-def _call(context: _Context, node: str, prompt: Prompt, inputs: str, retry: bool) -> str:
+@dataclass(frozen=True)
+class StageEstimate:
+    """The model calls a stage is expected to make, before it starts (M3-03).
+
+    `calls` is one answer at the start tier. `upper_calls` asks twice at
+    every tier from the start to `strong`, the most the stage's role can be
+    asked with its re-ask and its escalations (ADR-0025). Prices are the
+    mean cost of the model's past calls in the project; None when a model
+    has no past call of known cost, never zero.
+    """
+
+    stage: Stage
+    role: str
+    model: str
+    calls: int
+    upper_calls: int
+    usd: Decimal | None
+    upper_usd: Decimal | None
+    unknown_models: tuple[str, ...]
+    remaining_usd: Decimal
+
+
+def _mean_costs(context: _Context) -> dict[str, Decimal]:
+    costs: dict[str, list[Decimal]] = {}
+    for event in context.log:
+        if event.type is EventType.MODEL_CALL and event.model and event.cost_usd is not None:
+            costs.setdefault(event.model, []).append(usd(event.cost_usd))
+    return {model: sum(found, Decimal(0)) / len(found) for model, found in costs.items()}
+
+
+def _estimate(context: _Context, node: str) -> StageEstimate:
     role = _ROLE_OF[node]
-    models = models_for(context.config)
-    tier = models.roles.get(role, Tier.STANDARD)
-    model = models.tiers.get(tier)
+    start = _start(context, node).tier
+    tiers = [start]
+    while (up := escalated_tier(role, tiers[-1])) is not None:
+        tiers.append(up)
+    models = [_model_of(context, role, tier) for tier in tiers]
+    means = _mean_costs(context)
+    unknown = tuple(sorted({m for m in models if m not in means}))
+    report = project_cost_report(context.project)
+    return StageEstimate(
+        stage=STAGE_OF[node],
+        role=role,
+        model=models[0],
+        calls=1,
+        upper_calls=RE_ASKS_PER_TIER * len(tiers),
+        usd=means.get(models[0]),
+        upper_usd=None
+        if unknown
+        else sum((RE_ASKS_PER_TIER * means[m] for m in models), Decimal(0)),
+        unknown_models=unknown,
+        remaining_usd=remaining(report.summary.total, usd(report.budget.total_usd)),
+    )
+
+
+RE_ASKS_PER_TIER = 2
+"""An answer and its one re-ask, at each tier a role may reach."""
+
+
+def _log_estimate(context: _Context, node: str) -> None:
+    estimate = _estimate(context, node)
+    context.log.append(
+        NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.COST_ESTIMATE,
+            status=EventStatus.OK,
+            run_id=context.run_id,
+            stage=estimate.stage,
+            data={
+                "command": "run",
+                "calls": estimate.calls,
+                "estimated_cost_usd": None if estimate.usd is None else float(estimate.usd),
+                "upper_calls": estimate.upper_calls,
+                "upper_cost_usd": None if estimate.upper_usd is None else float(estimate.upper_usd),
+                "remaining_usd": float(estimate.remaining_usd),
+                "unknown_models": " ".join(estimate.unknown_models) or None,
+            },
+        )
+    )
+    if context.services.estimate_shown is not None:
+        context.services.estimate_shown(estimate)
+
+
+def _model_of(context: _Context, role: str, tier: Tier) -> str:
+    model = models_for(context.config).tiers.get(tier)
     if model is None:
         raise ModelProviderConfigError(
             f"no model is configured for the tier {tier.value} of the role {role} in "
             f"{CONFIG_FILE} (models.tiers)"
         )
+    return model
+
+
+def _base_tier(context: _Context, role: str) -> Tier:
+    """The role's tier: `models.roles`, else the registry's default (M3-03)."""
+    return models_for(context.config).roles.get(role, ROLE_TIERS[role])
+
+
+def _check_routes(context: _Context, stage: Stage) -> list[str]:
+    """The findings of this run's route backs to a stage from the check, in order.
+
+    A person's rejection at a gate is a route back too, but not a rejection
+    by a check, so it does not escalate (ADR-0025).
+    """
+    return [
+        str(event.data.get("finding"))
+        for event in context.log
+        if event.type is EventType.ROUTE_BACK
+        and event.run_id == context.run_id
+        and event.status is EventStatus.OK
+        and event.data.get("to_stage") == stage.value
+        and event.data.get("finding") != REJECTED_AT_GATE
+    ]
+
+
+@dataclass(frozen=True)
+class _Start:
+    tier: Tier
+    escalated_from: Tier | None
+    reason: str | None
+
+
+def _start(context: _Context, node: str) -> _Start:
+    """Where a node's role starts: one tier up per route back from the check, up to strong."""
+    role = _ROLE_OF[node]
+    tier, below, reason = _base_tier(context, role), None, None
+    for finding in _check_routes(context, STAGE_OF[node]):
+        up = escalated_tier(role, tier)
+        if up is None:
+            break
+        tier, below, reason = up, tier, finding
+    return _Start(tier, below, reason)
+
+
+def _call(
+    context: _Context,
+    node: str,
+    prompt: Prompt,
+    inputs: str,
+    tier: Tier,
+    retry_reason: str | None,
+    escalated_from: Tier | None,
+) -> str:
+    role = _ROLE_OF[node]
+    model = _model_of(context, role, tier)
     try:
         response = context.caller.call(
             ModelRequest(
@@ -427,7 +569,8 @@ def _call(context: _Context, node: str, prompt: Prompt, inputs: str, retry: bool
             prompt_version=prompt.version,
             stage=STAGE_OF[node],
             run_id=context.run_id,
-            retry_reason=INVALID_STRUCTURED_OUTPUT if retry else None,
+            retry_reason=retry_reason,
+            escalated_from=escalated_from,
         )
     except BudgetExhaustedError as error:
         _pause_for_budget(context, node, error)
@@ -441,27 +584,28 @@ def _ask[T: BaseModel](
     output: type[T],
     check: Callable[[T], None] | None = None,
 ) -> T:
-    """Ask a role for its JSON answer, validate it, and ask once more if it fails.
+    """Ask a role for its JSON answer, validate it, and ask again if it fails.
+
+    An answer that is not valid is asked once more at the same tier. A
+    rejection by the role's check is asked again one tier up, and at
+    `strong` it stands (ADR-0025, M3-03). The start tier is one up per route
+    back from the check after the experiment.
 
     Raises:
-        AgentOutputError: The second answer is not valid either. An `error`
-            event records it.
+        AgentOutputError: The answer is still not valid, or still rejected
+            at the last tier. An `error` event records it, with the code of
+            the last problem.
     """
     role = _ROLE_OF[node]
     prompt = load_prompt(context.services.prompts, role)
+    start = _start(context, node)
+    tier, escalated_from, retry_reason = start.tier, start.escalated_from, start.reason
     problem = ""
-    for attempt in range(2):
-        asked = (
-            inputs
-            if attempt == 0
-            else (
-                inputs
-                + "\n\nYour previous answer was not valid: "
-                + problem
-                + "\nAnswer again with a single JSON object and nothing else."
-            )
-        )
-        content = _call(context, node, prompt, asked, retry=attempt > 0)
+    code = INVALID_STRUCTURED_OUTPUT
+    asked = inputs
+    invalid_at_tier = 0
+    while True:
+        content = _call(context, node, prompt, asked, tier, retry_reason, escalated_from)
         call = context.caller.last_event
         try:
             answer = output.model_validate_json(unwrap_code_fence(content))
@@ -473,22 +617,41 @@ def _ask[T: BaseModel](
                 f"{'.'.join(str(p) for p in e['loc']) or 'answer'}: {e['msg']}"
                 for e in error.errors()
             )
+            code = INVALID_STRUCTURED_OUTPUT
+        except AnswerRejectedError as error:
+            problem, code = str(error), error.code
         except AgentOutputError as error:
-            problem = str(error)
+            problem, code = str(error), INVALID_STRUCTURED_OUTPUT
         trace = _keep_trace(context, call, content)
+        asked = (
+            inputs
+            + "\n\nYour previous answer was not valid: "
+            + problem
+            + "\nAnswer again with a single JSON object and nothing else."
+        )
+        if code == INVALID_STRUCTURED_OUTPUT:
+            invalid_at_tier += 1
+            if invalid_at_tier > 1:
+                break
+            retry_reason, escalated_from = INVALID_STRUCTURED_OUTPUT, None
+            continue
+        up = escalated_tier(role, tier)
+        if up is None:
+            break
+        tier, escalated_from, retry_reason, invalid_at_tier = up, tier, code, 0
     context.log.append(
         NewEvent(
             actor=SYSTEM_ACTOR,
             type=EventType.ERROR,
             status=EventStatus.ERROR,
-            status_reason=INVALID_STRUCTURED_OUTPUT,
+            status_reason=code,
             run_id=context.run_id,
             stage=STAGE_OF[node],
             data={"trace": trace},
         )
     )
     raise AgentOutputError(
-        f"the {role}'s answer was not valid twice, so the {node} stage failed: {problem}"
+        f"the {role}'s answer was not valid, so the {node} stage failed: {problem}"
     )
 
 
@@ -851,6 +1014,8 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
             if context.config.oversight.gate_enabled(gate):
                 _pass_gate(context, gate, path)
         stage = STAGE_OF[node]
+        if node in _ROLE_OF:
+            _log_estimate(context, node)
         context.log.append(
             NewEvent(
                 actor=SYSTEM_ACTOR,

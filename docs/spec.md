@@ -313,7 +313,7 @@ models:
   tiers:
     light: example/light-model
   roles:
-    planner: light
+    analyst: light
 workflow:
   retry_cap: 2
 literature:
@@ -434,8 +434,8 @@ A complete manifest, on one line:
 
 ```json
 {"schema_version": 1, "event_id": "e-000913", "run_id": "p-7f3a", "request_id": "q-0412", "parent_id": "e-000907",
- "ts": "2026-11-15T10:42:07Z", "actor": "agent:planner", "stage": "methodology",
- "type": "model_call", "model": "<model id>", "prompt_version": "planner@3", "tool_version": null,
+ "ts": "2026-11-15T10:42:07Z", "actor": "agent:methodologist", "stage": "methodology",
+ "type": "model_call", "model": "<model id>", "prompt_version": "methodologist@3", "tool_version": null,
  "input_hash": "sha256:...", "output_hash": "sha256:...",
  "tokens_in": 5120, "tokens_out": 830, "cost_usd": 0.012, "duration_ms": 8400,
  "status": "ok", "status_reason": null, "retry_reason": null, "escalated_from": null,
@@ -551,7 +551,8 @@ Each agent role maps to a tier, and each tier maps to a model in the profile. Th
 | `standard` | Drafting, routine code, literature synthesis | Mid-priced model |
 | `strong` | Planning, methodology, debugging, review | Best available model |
 
-- **Escalation.** A task starts at its role's tier. If a deterministic check or a reviewer rejects the output, it is retried one tier up.
+- **Escalation.** A task starts at its role's tier. If a deterministic check or a reviewer rejects the output, it is retried one tier up. Only the pipeline roles escalate; the verification steps of RFC-001 keep their re-ask at the same tier (ADR-0025).
+- **Roles.** The roles are a registry in code, each with its default tier: `methodologist` strong, `implementer` and `analyst` standard, `verifier_s1` and `verifier_s2` light, `verifier_s3` and `verifier_s4` standard, `verifier_s5` strong. `utux.yaml` may move a role to another tier but may not name a role that does not exist. Later roles join the registry with their tasks.
 - **Reviewer independence.** The reviewer's model must come from a different model family than the writer's.
 - **Caching.** Model responses are cached by input hash, so re-running an unchanged step costs nothing.
 

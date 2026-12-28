@@ -1,5 +1,6 @@
 """Root command of the `utux` CLI."""
 
+import dataclasses
 import getpass
 import json
 from collections.abc import Mapping, Sequence
@@ -18,7 +19,7 @@ from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
-from utux.core.workflow import run_or_resume, run_stage
+from utux.core.workflow import StageEstimate, run_or_resume, run_stage
 from utux.errors import (
     ApprovalAnswerError,
     ClaimReviewError,
@@ -419,9 +420,10 @@ def run(
         require_valid(directory, "run")
         start = None if from_stage is None else run_stage(from_stage, "--from")
         stop = None if to_stage is None else run_stage(to_stage, "--to")
-        outcome = run_or_resume(
-            directory, services_for_run(directory), from_stage=start, to_stage=stop
+        services = dataclasses.replace(
+            services_for_run(directory), estimate_shown=_show_stage_estimate
         )
+        outcome = run_or_resume(directory, services, from_stage=start, to_stage=stop)
     except RunPausedError as paused:
         typer.echo(f"Run paused: {paused}.")
         typer.echo(
@@ -445,6 +447,21 @@ def run(
             f"utux run {directory} continues it."
         )
     typer.echo(_spend(directory))
+
+
+def _show_stage_estimate(estimate: StageEstimate) -> None:
+    price = (
+        "unknown price for " + ", ".join(estimate.unknown_models)
+        if estimate.upper_usd is None or estimate.usd is None
+        else f"about {estimate.usd.normalize()} USD, at most "
+        f"{estimate.upper_usd.normalize()} USD, from the mean cost of past calls"
+    )
+    typer.echo(
+        f"Estimate before {estimate.stage.value} ({estimate.role}): "
+        f"{_count(estimate.calls, 'model call')}, at most "
+        f"{estimate.upper_calls} with re-asks and escalations, starting on {estimate.model} "
+        f"({price}). This is an estimate."
+    )
 
 
 def _approve_arguments(arguments: list[str]) -> tuple[Path, str, Decision]:

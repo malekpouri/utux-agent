@@ -44,6 +44,17 @@ Accepted by the maintainer on 2026-12-28:
 4. **Not-deterministic models are cached like any other.** A re-run
    repeats the stored answer; `utux cache clear --project` clears a
    project's cache to ask again.
+5. **Only the pipeline roles escalate** (maintainer, 2026-12-28, M3-03):
+   the roles of stages 1 to 6, such as the methodologist, the implementer
+   and the analyst. The verifier roles of RFC-001's steps S1 to S5 keep
+   their re-ask at the same tier. Two reasons:
+   - S3 one tier up, at `strong`, would be on S5's model family, breaking
+     the independence that ADR-0021 requires between them.
+   - It would change the protocol measured on gold v0's dev split; each
+     step's tier is part of what was measured.
+   A route back to a stage from the check after the experiment (such as
+   `run_failed`) reruns the stage one tier up, as a rejection by a
+   deterministic check; a person's rejection at a gate does not escalate.
 
 ## Alternatives rejected
 

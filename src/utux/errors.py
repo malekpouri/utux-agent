@@ -329,6 +329,17 @@ class AgentOutputError(UtuxError):
     """
 
 
+class AnswerRejectedError(AgentOutputError):
+    """A deterministic check rejected a role's answer; `code` names the rejection.
+
+    A pipeline role's rejected answer is asked again one tier up (ADR-0025).
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class InvalidProjectError(UtuxError):
     """The project fails `utux validate`, so a command does not act on it."""
 

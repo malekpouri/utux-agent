@@ -39,9 +39,9 @@ models:
     standard: example/standard-model
     strong: example/strong-model
   roles:
-    planner: strong
-    writer: standard
-    summariser: light
+    methodologist: strong
+    analyst: light
+    verifier_s4: strong
   output_limits:
     example/strong-model: 25000
 workflow:
