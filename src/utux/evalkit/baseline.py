@@ -100,7 +100,14 @@ def _check(source: str, content: str) -> BaselineLabel:
     return BaselineLabel(answer.label, source[start:end], " ".join(answer.rationale.split()))
 
 
-def label_claim(claim: str, source: str, caller: ModelCaller, *, model: str) -> BaselineLabel:
+def label_claim(
+    claim: str,
+    source: str,
+    caller: ModelCaller,
+    *,
+    model: str,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
+) -> BaselineLabel:
     """Ask one model for one label of a claim against a source's text.
 
     Raises:
@@ -130,7 +137,7 @@ def label_claim(claim: str, source: str, caller: ModelCaller, *, model: str) -> 
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,

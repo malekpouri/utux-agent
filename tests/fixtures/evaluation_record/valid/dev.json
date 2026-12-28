@@ -1222,7 +1222,12 @@
           ]
         }
       },
-      "mean_cost_usd": "0.015"
+      "mean_cost_usd": "0.015",
+      "output_limits": {
+        "anthropic/claude-haiku-5.5": 4096,
+        "openai/gpt-4.1-mini": 4096,
+        "openai/gpt-4o-mini": 4096
+      }
     },
     "single_model": {
       "models": {
@@ -2231,7 +2236,10 @@
           ]
         }
       },
-      "mean_cost_usd": "0.004"
+      "mean_cost_usd": "0.004",
+      "output_limits": {
+        "openai/gpt-4.1-mini": 4096
+      }
     }
   },
   "mcnemar": {

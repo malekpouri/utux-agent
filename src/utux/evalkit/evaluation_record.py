@@ -190,13 +190,37 @@ class SummaryPart(ContractPart):
 
 
 class ConfigurationPart(ContractPart):
-    """A configuration's models, runs and summary."""
+    """A configuration's models, the output limit of each, its runs and summary.
+
+    `output_limits` holds the limit every request to a model asked for, by
+    model id (maintainer, 2026-12-27). When it is given, each model of
+    `models` has one (`output_limit_missing`). A record written before it
+    has no such key and reads as empty; its limit is the record's
+    `max_output_tokens`.
+    """
 
     models: dict[str, NonEmptyText]
+    output_limits: dict[NonEmptyText, PositiveInt] = Field(default_factory=dict)
     same_model_baseline: StrictBool
     runs: tuple[RunPart, ...]
     summary: dict[str, SummaryPart]
     mean_cost_usd: UsdText | None
+
+    @model_validator(mode="after")
+    def _a_limit_for_each_model(self) -> Self:
+        missing = sorted(set(self.models.values()) - set(self.output_limits))
+        if self.output_limits and missing:
+            raise_field_problems(
+                type(self).__name__,
+                [
+                    field_problem(
+                        "output_limit_missing",
+                        f"no output limit is recorded for {', '.join(missing)}",
+                        "output_limits",
+                    )
+                ],
+            )
+        return self
 
 
 GitCommit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$", strict=True)]
@@ -334,8 +358,10 @@ class EvaluationRecord(ContractDocument):
       is `SMALL_GROUP` (`small_group_on_test`); on dev no group is
       (`small_group_on_dev`).
     - No configuration has more runs than `runs` (`more_runs_than_stated`).
-    - `max_output_tokens` is the limit every request of the evaluation set;
-      a record written before the limit has no such key and reads as none.
+    - `max_output_tokens` is the default limit, asked for by every request
+      to a model without its own in `models.output_limits`; each
+      configuration's `output_limits` gives the limit of each of its models.
+      A record written before the limit has no such key and reads as none.
     - `paired` holds the paired bootstrap of cost and model time (M2-20); a
       record written before it has no such key and reads as none.
     - `code` names the code that ran (maintainer, 2026-12-27). A test

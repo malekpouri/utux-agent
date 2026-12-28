@@ -109,10 +109,28 @@ call or file.
 ## The output limit
 
 Every request of S1 to S5 and of the single-model baseline asks for at most
-4,096 output tokens (`MAX_OUTPUT_TOKENS`; maintainer, 2026-12-20). Without a
-limit, a provider may hold credit for the model's largest answer on every
-call. Each `model_call` event records the limit, and so does
-`evaluation.json` (`max_output_tokens`).
+its model's limit: `models.output_limits.<model id>` in `utux.yaml`, or else
+4,096 output tokens (`MAX_OUTPUT_TOKENS`; maintainer, 2026-12-20 and
+2026-12-27). Without a limit, a provider may hold credit for the model's
+largest answer on every call. Each `model_call` event records the limit of
+its request. `evaluation.json` records the default as `max_output_tokens`,
+and each configuration the limit of each of its models as `output_limits`.
+A record that gives `output_limits` gives one for every model of its
+configuration; a record written before them has none.
+
+```yaml
+models:
+  output_limits:
+    openai/gpt-6.2-sol: 25000
+```
+
+Set a model's limit from its provider's documentation, and cite it where
+the evaluation is recorded. For example, OpenAI recommends "reserving at
+least 25,000 tokens for reasoning and outputs when you start experimenting
+with these models" (https://developers.openai.com/api/docs/guides/reasoning);
+Anthropic says that thinking "counts toward `max_tokens`, so leave room for
+both" and names no figure
+(https://platform.claude.com/docs/en/build-with-claude/thinking).
 
 An answer that stops for its length is never used, even if its text happens
 to be valid. The step asks once more, as after an invalid answer (RFC-001

@@ -66,6 +66,16 @@ RECORD_INVALID: list[Row] = [
     ("code_commit_malformed.json", "code.commit", "string_pattern_mismatch"),
     ("test_code_tree_changed.json", "code.tree_clean", "tree_changed_on_test"),
     ("test_without_code.json", "code", "code_missing_on_test"),
+    (
+        "configuration_output_limit_zero.json",
+        "configurations.full.output_limits.openai/gpt-4.1-mini",
+        "greater_than",
+    ),
+    (
+        "output_limit_missing_for_a_model.json",
+        "configurations.full.output_limits",
+        "output_limit_missing",
+    ),
 ]
 PREDICTION_INVALID: list[Row] = [
     ("missing_status.json", "status", "missing"),
@@ -289,6 +299,30 @@ def test_a_record_without_an_output_limit_still_reads() -> None:
     document.pop("max_output_tokens", None)
     record = EvaluationRecord.validate_document(document, "dev.json")
     assert record.max_output_tokens is None
+
+
+# Output limits per model (maintainer, 2026-12-27) ----------------------------------------------
+
+
+def test_a_configuration_records_the_output_limit_of_each_of_its_models() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "dev.json")
+    full = record.configurations[Configuration.FULL]
+    assert full.output_limits == {
+        "anthropic/claude-haiku-5.5": 4096,
+        "openai/gpt-4.1-mini": 4096,
+        "openai/gpt-4o-mini": 4096,
+    }
+    assert record.configurations[Configuration.SINGLE_MODEL].output_limits == {
+        "openai/gpt-4.1-mini": 4096
+    }
+
+
+def test_a_record_written_before_per_model_limits_reads_them_as_empty() -> None:
+    document = read_valid("evaluation_record", "dev.json")
+    for configuration in document["configurations"].values():
+        configuration.pop("output_limits")
+    record = EvaluationRecord.validate_document(document, "dev.json")
+    assert record.configurations[Configuration.FULL].output_limits == {}
 
 
 # Retrieval settings: k, the splitter and the table view (tables@1, 2026-12-26) -------------------

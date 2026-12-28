@@ -24,7 +24,7 @@ Citations are Pandoc citations: `[@key]`, `[@key1; @key2, p. 3]`, and
 
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Protocol
@@ -69,11 +69,21 @@ class ModelCaller(Protocol):
 
 
 MAX_OUTPUT_TOKENS = 4096
-"""The most output tokens any request of the protocol asks for (maintainer, 2026-12-20).
+"""The output limit of a request whose model has none in `models.output_limits` (2026-12-20).
 
 Without a limit, a provider may hold credit for the model's largest answer on
 every call. A reasoning model's reasoning counts towards the limit.
 """
+
+
+def output_limit(model: str, limits: Mapping[str, int] | None) -> int:
+    """The output limit of a model: its entry in `models.output_limits`, or `MAX_OUTPUT_TOKENS`.
+
+    A reasoning model needs room for its reasoning and its answer, so a
+    project may give it a larger limit (maintainer, 2026-12-27).
+    """
+    return (limits or {}).get(model, MAX_OUTPUT_TOKENS)
+
 
 OUTPUT_LIMIT_REACHED = "output_limit_reached"
 """The failure reason of an answer cut off by the limit, distinct from an invalid answer."""
@@ -296,6 +306,7 @@ def extract_claims(
     *,
     model: str,
     first_number: int = 1,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Extraction:
     """The atomic claims of a text unit, checked by the rules of RFC-001 S1.
 
@@ -340,7 +351,7 @@ def extract_claims(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,

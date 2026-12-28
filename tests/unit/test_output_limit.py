@@ -1,10 +1,11 @@
 """The protocol's output limit, and answers cut off by it (maintainer, 2026-12-20).
 
 Every request of S1 to S5 and of the single-model baseline asks for at most
-`MAX_OUTPUT_TOKENS`. An answer that stops for its length has its own failure
-reason, `output_limit_reached`, once a second answer is cut off too: a step
-retries once, as after an invalid answer (RFC-001 section 2). All answers here are
-synthetic.
+its model's limit, `models.output_limits` in `utux.yaml`, or else
+`MAX_OUTPUT_TOKENS` (maintainer, 2026-12-27). An answer that stops for
+its length has its own failure reason, `output_limit_reached`, once a
+second answer is cut off too: a step retries once, as after an invalid
+answer (RFC-001 section 2). All answers here are synthetic.
 """
 
 import json
@@ -15,7 +16,16 @@ import pytest
 from eval_fakes import FakeProvider, Spec
 from mcp_fakes import new_project
 from test_gold_scoring import _evaluate, _write_release
-from test_support_check import ALL, CITATIONS, _Caller, _configure, _ledger, _unit, project
+from test_support_check import (
+    ALL,
+    CITATIONS,
+    _Caller,
+    _configure,
+    _ledger,
+    _store,
+    _unit,
+    project,
+)
 
 from utux.evalkit.evaluation_record import (
     Configuration,
@@ -110,6 +120,75 @@ def test_every_request_of_the_support_check_sets_the_limit(project: Path) -> Non
     verify_units(project, [_unit()], CITATIONS, caller)
     limits = [c["request"].max_output_tokens for c in caller.calls]  # type: ignore[attr-defined]
     assert limits == [4096] * 5
+
+
+# Output limits per model (maintainer, 2026-12-27) ----------------------------------------------
+
+LIMITS = {"openai/gpt-4.1-mini": 25000, "anthropic/claude-haiku-5.5": 16000}
+"""Synthetic limits for S3's and S4's model and for S5's; S2's model has none."""
+
+
+def test_each_step_asks_for_its_own_models_limit(tmp_path: Path) -> None:
+    """S3 and S4 share a model and its limit; S2's model, without one, keeps the default."""
+    made = new_project(tmp_path / "system")
+    _configure(made, output_limits=LIMITS)
+    release = _write_release(tmp_path / "release", SPECS)
+    provider = CutOffProvider(SPECS, None)
+    result = _evaluate(
+        made,
+        release,
+        tmp_path / "out",
+        provider,
+        configurations=(Configuration.FULL, Configuration.SINGLE_MODEL),
+        budget_usd=Decimal(1),
+    )
+    assert [step for step, _ in provider.requests] == ["s2", "s3", "s4", "s5", "baseline"]
+    # The baseline runs on S3's model, so it has that model's limit.
+    assert [r.max_output_tokens for r in provider.sent] == [4096, 25000, 25000, 16000, 25000]
+    logged = [
+        json.loads(line)["data"]["max_output_tokens"]
+        for path in sorted(result.directory.glob("runs/*/events.jsonl"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["type"] == "model_call"
+    ]
+    assert logged == [4096, 25000, 25000, 16000, 25000]
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.max_output_tokens == 4096
+    assert record.configurations[Configuration.FULL].output_limits == {
+        "openai/gpt-4o-mini": 4096,
+        "openai/gpt-4.1-mini": 25000,
+        "anthropic/claude-haiku-5.5": 16000,
+    }
+    assert record.configurations[Configuration.SINGLE_MODEL].output_limits == {
+        "openai/gpt-4.1-mini": 25000
+    }
+
+
+def test_same_model_records_s3s_limit_for_s5(tmp_path: Path) -> None:
+    made = new_project(tmp_path / "system")
+    _configure(made, output_limits=LIMITS)
+    release = _write_release(tmp_path / "release", SPECS)
+    provider = CutOffProvider(SPECS, None)
+    result = _evaluate(
+        made, release, tmp_path / "out", provider, configurations=(Configuration.SAME_MODEL,)
+    )
+    assert [r.max_output_tokens for r in provider.sent] == [4096, 25000, 25000, 25000]
+    record = load_evaluation_record(result.directory / "evaluation.json")
+    assert record.configurations[Configuration.SAME_MODEL].output_limits == {
+        "openai/gpt-4o-mini": 4096,
+        "openai/gpt-4.1-mini": 25000,
+    }
+
+
+def test_the_support_check_asks_for_each_models_limit(tmp_path: Path) -> None:
+    """S1 to S5 under `utux verify`: S1 and S2 on the light model, which has a limit here."""
+    made = new_project(tmp_path / "project")
+    _configure(made, output_limits={**LIMITS, "openai/gpt-4o-mini": 2048})
+    _store(made)
+    caller = _Caller(ALL)
+    verify_units(made, [_unit()], CITATIONS, caller)
+    limits = [c["request"].max_output_tokens for c in caller.calls]  # type: ignore[attr-defined]
+    assert limits == [2048, 2048, 25000, 25000, 16000]
 
 
 @pytest.mark.parametrize("step", ["s2", "s3", "s4", "s5"])

@@ -101,7 +101,21 @@ def test_request_body_holds_the_model_and_the_messages() -> None:
         ],
         # OpenRouter reports the cost of a call only when asked to.
         "usage": {"include": True},
+        # Only providers that do not collect user data (maintainer, 2026-12-27).
+        "provider": {"data_collection": "deny"},
     }
+
+
+def test_every_openrouter_request_denies_data_collection() -> None:
+    """Every call, whatever its options, is routed only to providers that do not collect data.
+
+    OpenRouter's provider routing: `deny` uses "only providers which do not
+    collect user data" (https://openrouter.ai/docs/features/provider-routing).
+    """
+    provider, transport = _provider(OK_WITH_COST)
+    provider.complete(_request())
+    provider.complete(_request(temperature=0.0, max_output_tokens=25000))
+    assert [_body(transport, n)["provider"] for n in (0, 1)] == [{"data_collection": "deny"}] * 2
 
 
 def test_temperature_and_output_limit_are_sent_only_when_set() -> None:

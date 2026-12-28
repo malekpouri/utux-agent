@@ -47,6 +47,7 @@ INVALID = [
     ("local_server_url_with_credentials.yaml", "local_server.base_url", "credentials_in_url"),
     ("allow_unknown_cost_not_boolean.yaml", "budget.allow_unknown_cost", "bool_type"),
     ("retry_cap_negative.yaml", "workflow.retry_cap", "greater_than_equal"),
+    ("output_limit_zero.yaml", "models.output_limits.example/strong-model", "greater_than"),
 ]
 
 
@@ -78,6 +79,7 @@ def test_minimal_file_validates_and_fills_documented_defaults() -> None:
     assert config.resources.output_mb is None
     assert config.models.tiers == {}
     assert config.models.roles == {}
+    assert config.models.output_limits == {}
     assert config.local_server.base_url == "http://localhost:11434/v1"
     assert config.budget.allow_unknown_cost is False
     assert config.workflow.retry_cap == 2
@@ -144,6 +146,7 @@ def test_full_file_reads_every_field() -> None:
         "writer": Tier.STANDARD,
         "summariser": Tier.LIGHT,
     }
+    assert config.models.output_limits == {"example/strong-model": 25000}
 
 
 # Round trip
