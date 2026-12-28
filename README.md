@@ -106,7 +106,7 @@ is published under CC BY 4.0. Create a project:
 uv run utux init my-check --budget-usd 2 --data-policy external_allowed
 ```
 
-Two edits of `my-check/utux.yaml` follow. A new project has no past model
+One edit of `my-check/utux.yaml` follows. A new project has no past model
 calls to price an estimate from, so allow unknown prices: replace
 
 ```yaml
@@ -119,29 +119,12 @@ with
   allow_unknown_cost: true
 ```
 
-A new project names no models either. Replace
-
-```yaml
-models:
-  tiers: {}
-  roles: {}
-  families: {}
-```
-
-with, for example, these models on OpenRouter, with S5 from a different
-family than S3 ([model families](docs/independent-assessment.md)):
-
-```yaml
-models:
-  tiers:
-    light: openai/gpt-4o-mini
-    standard: openai/gpt-4o-mini
-    strong: anthropic/claude-haiku-5.5
-  roles: {}
-  families:
-    openai/gpt-4o-mini: openai
-    anthropic/claude-haiku-5.5: anthropic
-```
+The models come from the `default` profile: `openai/gpt-4o-mini` for the
+light tier, `openai/gpt-6.2-sol` for the standard tier and
+`anthropic/claude-sonnet-5.6` for the strong tier, so S5 is of a different
+family than S3 ([model families](docs/independent-assessment.md)). Set
+`models` in `utux.yaml` to use others; see
+[the models of each profile](docs/utux-yaml.md#the-models-of-each-profile).
 
 Save the document as `example.md`:
 
