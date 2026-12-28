@@ -17,6 +17,7 @@ It reports every problem it finds, not only the first, and changes nothing.
 
 import json
 import re
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,7 @@ from utux.workspace.layout import (
     EVENT_LOG_FILE,
     GITIGNORE_FILE,
     GITKEEP_FILE,
+    MODEL_CACHE_DIRECTORY,
     RESULTS_FILE,
     hash_project_directory,
     ignored_by_git,
@@ -795,6 +797,34 @@ class _Validator:
                 f"committed to git; add: {', '.join(missing)}",
             )
 
+    def model_cache(self) -> None:
+        """Warn when `.utux/cache/` exists and git does not confirm it is ignored (M3-04).
+
+        Cached answers may hold source text that may not be redistributed.
+        git itself is asked, so the project's own `.gitignore` decides and a
+        cache already committed is caught; outside a git repository it
+        cannot be confirmed, and that is warned about too.
+        """
+        if not (self.project / MODEL_CACHE_DIRECTORY).is_dir():
+            return
+        ignored = _git_ignores(self.project, f"{MODEL_CACHE_DIRECTORY}/")
+        if ignored is True:
+            return
+        why = (
+            "git does not ignore it"
+            if ignored is False
+            else "git cannot confirm that it is ignored (no git repository, or git failed)"
+        )
+        self.warn(
+            MODEL_CACHE_DIRECTORY,
+            None,
+            DOCUMENT_FIELD,
+            "model_cache_not_ignored",
+            f"the model cache exists and {why}; cached answers may hold source text that "
+            f"may not be redistributed. Add {MODEL_CACHE_DIRECTORY}/ to .gitignore, and if "
+            f"it was committed, git rm -r --cached {MODEL_CACHE_DIRECTORY}",
+        )
+
     def fragments(self) -> None:
         """Check fragment side files and `log_repaired` events against each other."""
         sides = fragment_files(self.project / EVENT_LOG_FILE)
@@ -963,7 +993,33 @@ def validate_project(directory: Path) -> ValidationReport:
     validator.approvals()
     validator.evaluations()
     validator.gitignore()
+    validator.model_cache()
     return _report(validator)
+
+
+_GIT_CHECK_TIMEOUT_SECONDS = 30
+
+
+def _git_ignores(project: Path, relative: str) -> bool | None:
+    """Whether git ignores a path of the project: True, False, or None if git cannot tell.
+
+    A tracked path is not ignored, as `git check-ignore` reports it.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(project), "check-ignore", "--quiet", "--", relative],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_GIT_CHECK_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    return None
 
 
 PENDING_EDIT_CODES = ("content_hash_mismatch",)
