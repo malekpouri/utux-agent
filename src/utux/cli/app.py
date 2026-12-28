@@ -17,6 +17,7 @@ from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
 from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
+from utux.core.entry import NOT_BUILT, NOT_RUN, RunStart
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
 from utux.core.workflow import StageEstimate, run_or_resume, run_stage
@@ -420,6 +421,14 @@ def run(
         str | None,
         typer.Option("--to", help="Stop after this stage; a later utux run continues."),
     ] = None,
+    by: Annotated[
+        str | None,
+        typer.Option(
+            "--by",
+            help="Your id, recorded as human:<id> on files you supplied by hand. "
+            "Default: your login name.",
+        ),
+    ] = None,
 ) -> None:
     """Resume the last run if it is unfinished, else start a new one."""
     try:
@@ -427,9 +436,17 @@ def run(
         start = None if from_stage is None else run_stage(from_stage, "--from")
         stop = None if to_stage is None else run_stage(to_stage, "--to")
         services = dataclasses.replace(
-            services_for_run(directory), estimate_shown=_show_stage_estimate
+            services_for_run(directory),
+            start_shown=_show_start,
+            estimate_shown=_show_stage_estimate,
         )
-        outcome = run_or_resume(directory, services, from_stage=start, to_stage=stop)
+        outcome = run_or_resume(
+            directory,
+            services,
+            from_stage=start,
+            to_stage=stop,
+            supplied_by=_login_name() if by is None else by,
+        )
     except RunPausedError as paused:
         typer.echo(f"Run paused: {paused}.")
         typer.echo(
@@ -453,6 +470,31 @@ def run(
             f"utux run {directory} continues it."
         )
     typer.echo(_spend(directory))
+
+
+def _login_name() -> str | None:
+    """The login name, or None if it cannot be read; a run asks for --by if it needs one."""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):
+        return None
+
+
+def _show_start(start: RunStart) -> None:
+    entry = "none, as --from was given" if start.entry_stage is None else start.entry_stage.value
+    typer.echo(f"First stage: {start.first_stage.value} (entry stage: {entry}).")
+    for stage in start.skipped:
+        if stage in NOT_BUILT:
+            typer.echo(f"Not run: {stage.value} (not built yet): {NOT_RUN[stage]}.")
+        else:
+            typer.echo(f"Not run: {stage.value}: its current files are used.")
+    for file in start.supplied:
+        typer.echo(f"Recorded as {start.actor}: {file.path} ({file.name}-v001)")
+    for path in start.unattributed:
+        typer.echo(
+            f"Not recorded as yours: {path}; an interrupted stage may have written it, and "
+            "this run writes it again."
+        )
 
 
 def _show_stage_estimate(estimate: StageEstimate) -> None:

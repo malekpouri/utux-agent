@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 from typer.testing import CliRunner
-from utux.core.entry import RunStart
 from workflow_scripts import (
     CODE,
     METHOD,
@@ -26,6 +25,7 @@ from workflow_scripts import (
 )
 
 from utux.cli import app
+from utux.core.entry import RunStart
 from utux.core.workflow import resume_workflow, run_or_resume, run_workflow
 from utux.errors import MethodFormatError, RunPausedError, RunRefusedError
 from utux.events.log import EventLog
@@ -278,7 +278,7 @@ def test_a_later_run_does_not_replace_a_supplied_method(project: Path) -> None:
 # A file an interrupted stage may have written
 
 
-class _Crash(Exception):
+class _CrashError(Exception):
     """A synthetic crash."""
 
 
@@ -289,12 +289,12 @@ def _crash_before_the_code_sidecar(project: Path, monkeypatch: pytest.MonkeyPatc
 
     def dying(source: Any, target: Any) -> None:
         if Path(target) == project / ".utux" / "meta" / "code-v001.json":
-            raise _Crash
+            raise _CrashError
         replace(source, target)
 
     with monkeypatch.context() as patch:
         patch.setattr("utux.core.workflow.os.replace", dying)
-        with pytest.raises(_Crash):
+        with pytest.raises(_CrashError):
             run_workflow(project, services(project))
     assert (project / "code" / "main.py").is_file()
     assert not _has_sidecar(project, "code-v001")
@@ -347,6 +347,24 @@ def test_a_file_beside_an_unfinished_run_is_refused(project: Path) -> None:
     with pytest.raises(RunRefusedError, match=r"code/main\.py"):
         run_workflow(project, services(project), from_stage=Stage.EXPERIMENT, supplied_by="jane")
     assert not _has_sidecar(project, "code-v001")
+
+
+def test_an_unattributed_file_is_nothing_to_start_from(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    (project / "inputs" / "question.md").unlink()
+    with pytest.raises(RunRefusedError, match=r"inputs/hypothesis\.md"):
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
+
+
+def test_a_refused_start_writes_nothing(project: Path) -> None:
+    # The gates switched off in utux.yaml are a setting change not yet recorded.
+    _write(project, "code/main.py")
+    before = (project / "events.jsonl").read_bytes()
+    with pytest.raises(RunRefusedError):
+        run_workflow(project, services(project), supplied_by="jane")
+    assert (project / "events.jsonl").read_bytes() == before
 
 
 # utux run

@@ -29,7 +29,7 @@ import platform
 import re
 import shutil
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Set
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,6 +57,7 @@ from utux.core.agents import (
     unwrap_code_fence,
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
+from utux.core.entry import RunStart, last_run, plan_start
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -152,6 +153,8 @@ class WorkflowServices:
         prompts: The directory of the pack's prompts.
         image_directory: The pack's image directory, whose recorded image
             the step must use; None leaves the check to the executor.
+        start_shown: Called with where a new run starts, before it does;
+            `utux run` prints it (M3-06).
         estimate_shown: Called with the estimate before a stage that asks a
             model; `utux run` prints it (M3-03).
         before_stage: Called with a node's name before it starts; tests use
@@ -170,6 +173,7 @@ class WorkflowServices:
     before_stage: Callable[[str], None] | None = None
     image_directory: Path | None = None
     inside_stage: Callable[[str, str], None] | None = None
+    start_shown: Callable[[RunStart], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
 
 
@@ -346,10 +350,15 @@ def _current_id(project: Path, path: str) -> tuple[str, ...]:
 # The inputs of each node, as they are now
 
 
+_EARLIER_FILES = ("idea.md", "literature.md")
+"""The files of stages 1 and 2, which the methodology reads if they are there."""
+
+
 def _question_files(project: Path) -> list[str]:
-    return sorted(
+    inputs = sorted(
         path.relative_to(project).as_posix() for path in (project / "inputs").glob("*.md")
     )
+    return inputs + [path for path in _EARLIER_FILES if (project / path).is_file()]
 
 
 def _current_inputs(project: Path, node: str, state: RunState) -> dict[str, str | None]:
@@ -694,7 +703,13 @@ def _methodology(
     plan = _ask(context, "methodology", asked, MethodPlan)
     atomic_write_text(staging.path("method.md"), render_method(plan))
     artifact = _record_artifact(
-        project, staging, "method", "method.md", Stage.METHODOLOGY, "agent:methodologist", ()
+        project,
+        staging,
+        "method",
+        "method.md",
+        Stage.METHODOLOGY,
+        "agent:methodologist",
+        tuple(i for path in _EARLIER_FILES for i in _current_id(project, path)),
     )
     return {
         "inputs": inputs,
@@ -1638,9 +1653,11 @@ def _interrupt(to_stage: Stage | None) -> list[str] | None:
     return None if last is None else [last]
 
 
-def _check_from_inputs(project: Path, node: str) -> None:
-    """Refuse to start at a node whose inputs have no usable recorded version."""
+def _check_from_inputs(project: Path, node: str, supplied: Set[str]) -> None:
+    """Refuse to start at a node whose inputs have no usable version, recorded or supplied."""
     for path in _FROM_INPUTS[node]:
+        if path in supplied:
+            continue
         current = current_artifact(project, path)
         if current is None or not (project / path).is_file():
             raise RunRefusedError(
@@ -1667,12 +1684,54 @@ def _record_input_edits(project: Path, node: str) -> None:
             mark_stale(project, current.artifact_id)
 
 
+def run_finished(project: Path, run_id: str) -> bool:
+    """Whether a run's checkpoint says it reached its end; False without a checkpoint."""
+    if not (project / CHECKPOINT_FILE).is_file():
+        return False
+    try:
+        values, _ = checkpointed_state(project, run_id)
+    except NoRunToResumeError:
+        return False
+    return bool(values.get("route_to") == END_ROUTE)
+
+
+def _plan_start(
+    project: Path, from_stage: Stage | None, to_stage: Stage | None, person: str | None
+) -> RunStart:
+    """Where the run starts, once every file it needs is known to be usable."""
+    events = list(EventLog(project / EVENT_LOG_FILE))
+    last = last_run(events)
+    start = plan_start(
+        project,
+        events,
+        from_stage=from_stage,
+        last_run_finished=last is None or run_finished(project, last),
+        person=person,
+    )
+    _check_stages(start.first_stage, to_stage)
+    node = _FIRST_NODE[start.first_stage]
+    _check_from_inputs(project, node, {f.path for f in start.supplied})
+    if node == "experiment":
+        # No node before the experiment reads the method, so a supplied one
+        # that names no metric would leave the metric check nothing to check.
+        check_method((project / "method.md").read_text(encoding="utf-8"))
+    return start
+
+
+def _record_supplied(project: Path, start: RunStart) -> None:
+    """Record each supplied file as the person's; what it was built from is not known."""
+    for file in start.supplied:
+        assert start.actor is not None
+        _record_artifact(project, None, file.name, file.path, file.stage, start.actor, ())
+
+
 def run_workflow(
     project: Path,
     services: WorkflowServices,
     *,
-    from_stage: Stage = Stage.METHODOLOGY,
+    from_stage: Stage | None = None,
     to_stage: Stage | None = None,
+    supplied_by: str | None = None,
 ) -> RunOutcome:
     """Start a new run, under the project lock.
 
@@ -1683,27 +1742,35 @@ def run_workflow(
     Args:
         project: The project directory.
         services: What the run uses.
-        from_stage: The stage to start at. A later stage than methodology
+        from_stage: The stage to start at; None starts where the project's
+            files ask (`utux.core.entry`). A later stage than methodology
             starts from the current versions of the files the earlier stages
             made; one changed by hand is first recorded as a new version.
         to_stage: The stage after which the run stops, unfinished; None
             runs to the end.
+        supplied_by: The id of the person, needed when a stage's file was
+            supplied by hand; it is recorded as made by `human:<id>`.
 
     Raises:
         RunRefusedError: `auto` mode, and commits fail; or the stages cannot
             be run: not stages of a run, `to_stage` before `from_stage`, or a
-            file `from_stage` needs has no usable version. Nothing else is
-            written.
+            file `from_stage` needs has no usable version; or as
+            `utux.core.entry.plan_start`. No run starts.
+        MethodFormatError: The run starts at the experiment, and `method.md`
+            names no metric. No run starts.
         ProjectLockedError: Another command holds the project lock.
     """
-    _check_stages(from_stage, to_stage)
-    start = _FIRST_NODE[from_stage]
-    _check_from_inputs(project, start)
+    if from_stage is not None:
+        _check_stages(from_stage, to_stage)
+    # Refused before anything is written, setting changes included, if it can
+    # be known already; decided again below, under the lock.
+    _plan_start(project, from_stage, to_stage, supplied_by)
     with writing_command(project, "run"):
         # Files win (ADR-0026): what changed by hand is a new version, and what
         # was built from the old one is stale. Then the inputs are checked again.
         staleness.detect_edits(project)
-        _check_from_inputs(project, start)
+        planned = _plan_start(project, from_stage, to_stage, supplied_by)
+        start = _FIRST_NODE[planned.first_stage]
         config = load_project_config(project / CONFIG_FILE)
         log = EventLog(project / EVENT_LOG_FILE)
         check = check_commits(project)
@@ -1712,6 +1779,8 @@ def run_workflow(
             "mode": mode.value,
             "commits": check.ok,
             "commit_check_reason": check.reason,
+            "entry_stage": None if planned.entry_stage is None else planned.entry_stage.value,
+            "first_stage": planned.first_stage.value,
         }
         if not check.ok and mode is OversightMode.AUTO:
             log.append(
@@ -1727,12 +1796,18 @@ def run_workflow(
                 f"the test commit failed ({check.reason}); in auto mode a run does not start "
                 "without commits. Fix git commit signing, or run in guided mode"
             )
+        if services.start_shown is not None:
+            services.start_shown(planned)
+        _record_supplied(project, planned)
         started = log.append(
             NewEvent(
                 actor=SYSTEM_ACTOR, type=EventType.RUN_STARTED, status=EventStatus.OK, data=data
             )
         )
         run_id = started.event_id
+        if planned.supplied and check.ok:
+            # Kept in git first, since a stage of the run may replace them.
+            commit_stage(project, f"utux: supplied files ({run_id})")
         context = _context(project, services, run_id, check.ok)
         with _saver(project) as saver:
             app = _graph(context, saver)
@@ -1892,6 +1967,7 @@ def run_or_resume(
     *,
     from_stage: Stage | None = None,
     to_stage: Stage | None = None,
+    supplied_by: str | None = None,
 ) -> RunOutcome:
     """What `utux run` does: resume the last run if it is unfinished, else start one.
 
@@ -1902,11 +1978,13 @@ def run_or_resume(
         As `run_workflow` and `resume_workflow`.
     """
     if from_stage is not None:
-        return run_workflow(project, services, from_stage=from_stage, to_stage=to_stage)
+        return run_workflow(
+            project, services, from_stage=from_stage, to_stage=to_stage, supplied_by=supplied_by
+        )
     try:
         return resume_workflow(project, services, to_stage=to_stage)
     except NoRunToResumeError:
-        return run_workflow(project, services, to_stage=to_stage)
+        return run_workflow(project, services, to_stage=to_stage, supplied_by=supplied_by)
 
 
 _PRODUCER = {Gate.METHOD: "methodology", Gate.EXPERIMENT_PLAN: "implementation"}

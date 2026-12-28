@@ -36,6 +36,11 @@ SYSTEM_ACTOR = "system:utux"
 _PERSON = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 
 
+def is_person_id(person: str) -> bool:
+    """Whether a text can be the id in `human:<id>`."""
+    return _PERSON.match(person) is not None
+
+
 def sidecars(project: Path) -> list[ArtifactMetadata]:
     """Every sidecar of the project, in file-name order."""
     found = []
@@ -226,7 +231,7 @@ def accept_artifact(project: Path, artifact_id: str, *, person: str) -> Artifact
             not exist, or it is not stale.
         ProjectLockedError: Another command holds the project lock.
     """
-    if not _PERSON.match(person):
+    if not is_person_id(person):
         raise ArtifactAcceptError(
             f"{person!r} is not an id: use lower-case letters, digits, '.', '_' and '-'"
         )

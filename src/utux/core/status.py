@@ -16,11 +16,8 @@ from pathlib import Path
 from utux.budget.accounting import CostReport, project_cost_report
 from utux.core.workflow import (
     APPROVALS_DIRECTORY,
-    CHECKPOINT_FILE,
-    END_ROUTE,
-    checkpointed_state,
+    run_finished,
 )
-from utux.errors import NoRunToResumeError
 from utux.events.log import EventLog
 from utux.schemas.approval import (
     ApprovalKind,
@@ -184,16 +181,6 @@ def _last_execution(project: Path) -> LastExecution | None:
     return LastExecution(manifest.run_id, manifest.exit_status, manifest.stopped_by)
 
 
-def _finished(project: Path, run_id: str) -> bool:
-    if not (project / CHECKPOINT_FILE).is_file():
-        return False
-    try:
-        values, _ = checkpointed_state(project, run_id)
-    except NoRunToResumeError:
-        return False
-    return bool(values.get("route_to") == END_ROUTE)
-
-
 def _run(
     project: Path, events: list[Event], pending: tuple[PendingApproval, ...], lock: LockState
 ) -> RunStatus | None:
@@ -236,7 +223,7 @@ def _run(
         state, waiting_for = RunState.ANSWERED, mine[0].approval_id
     elif unbound_rejected:
         state, waiting_for = RunState.STOPPED, unbound_rejected[-1]
-    elif _finished(project, run.event_id):
+    elif run_finished(project, run.event_id):
         state = RunState.FINISHED
     else:
         state = RunState.UNFINISHED

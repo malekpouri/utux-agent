@@ -153,7 +153,13 @@ def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -
     assert len(started) == 1
     assert started[0].event_id == outcome.run_id
     assert started[0].status is EventStatus.OK
-    assert started[0].data == {"mode": "guided", "commits": True, "commit_check_reason": None}
+    assert started[0].data == {
+        "mode": "guided",
+        "commits": True,
+        "commit_check_reason": None,
+        "entry_stage": "ideation",
+        "first_stage": "methodology",
+    }
     calls = [e for e in _events(project) if e.type is EventType.MODEL_CALL]
     assert [e.run_id for e in calls] == [outcome.run_id] * 3
 
@@ -271,6 +277,8 @@ def test_guided_mode_runs_without_commits_when_the_check_fails(
         "mode": "guided",
         "commits": False,
         "commit_check_reason": "commit_check_failed",
+        "entry_stage": "ideation",
+        "first_stage": "methodology",
     }
     assert _git(project, "rev-list", "--count", "HEAD") == commits_before
     assert (project / "results.md").is_file()
