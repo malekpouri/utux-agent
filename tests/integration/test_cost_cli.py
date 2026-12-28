@@ -66,7 +66,11 @@ def test_cost_prints_totals_per_stage_and_per_actor(tmp_path: Path) -> None:
         "2 local, not billed, 1 of unknown cost"
     ) in lines
     assert "  writing: 0 USD, 1 call, 1 failed, not billed, 1 refused" in lines
-    assert "  no stage: 0.0000021 USD, 2 calls, 1 failed, not billed" in lines
+    # Calls without a stage come from utux verify or utux model ping (2026-12-28).
+    assert (
+        "  outside a run (utux verify, utux model ping): 0.0000021 USD, 2 calls, "
+        "1 failed, not billed"
+    ) in lines
     assert "Per actor:" in lines
     assert "  agent:ideator: 0.0156 USD, 4 calls, 1 of unknown cost" in lines
     assert "  agent:planner: 0.2 USD, 3 calls, 2 local, not billed" in lines

@@ -132,6 +132,10 @@ def test_verify_results_review_and_status(project: Path, monkeypatch: pytest.Mon
     status = runner.invoke(app, ["status", str(project)])
     assert status.exit_code == 0, status.output
     assert "Claims: 1 verified, 1 contradicted" in status.output
+    # The last verification: when it checked, how many claims, how many wait (2026-12-28).
+    checked_at = max(e.checked_at for e in _ledger(project))
+    assert f"Last verification: {checked_at}, 2 claims, 0 waiting for review" in status.output
+    assert "No workflow run yet." in status.output
     wrong = next(e for e in _ledger(project) if e.status.value == "contradicted")
     review = runner.invoke(
         app,

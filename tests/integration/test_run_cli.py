@@ -409,7 +409,9 @@ def _dead_pid() -> int:
 def test_status_of_a_project_without_a_run(project: Path) -> None:
     code, output = _utux("status", str(project))
     assert code == 0, output
-    assert "No run yet" in output
+    # utux verify is not a workflow run (maintainer, 2026-12-28).
+    assert "No workflow run yet." in output
+    assert "Last verification: none" in output
     assert "0 USD of a budget of 5 USD" in output
     assert "Lock: not held" in output
 
