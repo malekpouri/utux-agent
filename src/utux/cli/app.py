@@ -258,6 +258,10 @@ def cost(
         typer.echo(line)
 
 
+OUTSIDE_A_RUN = "outside a run (utux verify, utux model ping)"
+"""The label of calls without a stage: `utux verify` is not a workflow run (2026-12-28)."""
+
+
 def _cost_lines(report: CostReport) -> list[str]:
     total = report.summary.total
     limit = usd(report.budget.total_usd)
@@ -290,7 +294,7 @@ def _cost_lines(report: CostReport) -> list[str]:
     lines += ["", "Per stage:"]
     stages = report.stages()
     lines += [
-        f"  {'no stage' if stage is None else stage.value}: {_totals(totals, stage_limit)}"
+        f"  {OUTSIDE_A_RUN if stage is None else stage.value}: {_totals(totals, stage_limit)}"
         for stage, totals, stage_limit in stages
     ] or ["  no calls"]
     lines += ["", "Per actor:"]
@@ -583,7 +587,7 @@ def _lock_line(lock: LockState) -> str:
 def _status_lines(status: ProjectStatus) -> list[str]:
     run = status.run
     if run is None:
-        lines = ["No run yet."]
+        lines = ["No workflow run yet."]
     else:
         commits = "on" if run.commits else "off"
         state = _STATE_TEXT[run.state].format(waiting=run.waiting_for)
@@ -628,6 +632,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         note = last.note()
         if note is not None:
             lines.append(f"  Note: {note}.")
+    lines.append(_last_verification_line(status))
     lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
     lines.append(_lock_line(status.lock))
@@ -636,6 +641,16 @@ def _status_lines(status: ProjectStatus) -> list[str]:
 
 WAITING_TEXT_LENGTH = 80
 """The most characters of a claim's text shown in a list of claims."""
+
+
+def _last_verification_line(status: ProjectStatus) -> str:
+    if status.last_checked_at is None:
+        return "Last verification: none"
+    claims = _count(sum(status.claims.values()), "claim")
+    return (
+        f"Last verification: {status.last_checked_at}, {claims}, "
+        f"{len(status.waiting)} waiting for review"
+    )
 
 
 def _claim_lines(

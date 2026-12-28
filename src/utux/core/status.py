@@ -141,6 +141,8 @@ class ProjectStatus:
             order of RFC-001 (M2-16).
         waiting: The claims waiting for a person's review: `needs_human`,
             not yet reviewed (M2-16).
+        last_checked_at: When the last `utux verify` checked a claim: the
+            latest `checked_at` of the ledger, or None without a claim.
     """
 
     run: RunStatus | None
@@ -150,6 +152,7 @@ class ProjectStatus:
     lock: LockState
     claims: Mapping[ClaimStatus, int] = field(default_factory=dict)
     waiting: tuple[ClaimLedgerEntry, ...] = ()
+    last_checked_at: str | None = None
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -284,4 +287,8 @@ def project_status(project: Path) -> ProjectStatus:
         lock=lock,
         claims={status: counts[status] for status in CLAIM_STATUS_ORDER if counts[status]},
         waiting=tuple(e for e in ledger.values() if e.needs_human and e.human is None),
+        # Timestamps are UTC with a Z suffix, so the latest is the greatest text.
+        last_checked_at=max(
+            (e.checked_at for e in ledger.values() if e.checked_at is not None), default=None
+        ),
     )
