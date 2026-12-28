@@ -92,7 +92,14 @@ from utux.verification.existence import (
 )
 from utux.verification.numeric import CHECK as NUMERIC_VERSION
 from utux.verification.numeric import NumericCheck, check_numbers, sentence_span
-from utux.verification.record import ACTOR, TRACE_DIRECTORY, claim_hash
+from utux.verification.record import (
+    ACTOR,
+    TRACE_DIRECTORY,
+    TraceInputs,
+    VerificationTrace,
+    claim_hash,
+    write_trace,
+)
 from utux.verification.support import (
     ROLES,
     Routing,
@@ -104,6 +111,7 @@ from utux.verification.support import (
     write_ledger,
 )
 from utux.workspace.atomic import atomic_write_text
+from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 from utux.workspace.model_calls import LoggedModelCaller
 from utux.workspace.writer import writing_command
@@ -394,10 +402,66 @@ def _next_check(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> int:
     return _next_number(checks, r"^k-(\d+)$")
 
 
+def _numeric_trace(
+    project: Path,
+    entry: ClaimLedgerEntry,
+    check_id: str,
+    checked_at: str,
+    record_id: str,
+    number: str,
+    record: ResultRecord | None,
+) -> str:
+    """Write the trace of one numeric verdict and return its path (M2 exit criterion 3).
+
+    The trace holds no model call: its input is the result record, hashed as
+    its line in `results.jsonl`, and its step is the rule's outcome.
+    """
+    trace = VerificationTrace(
+        schema_version=VerificationTrace.SCHEMA_VERSION,
+        claim_id=entry.id,
+        check_id=check_id,
+        checked_at=checked_at,
+        inputs=TraceInputs(
+            protocol=NUMERIC_VERSION,
+            claim_hash=entry.claim_hash,
+            source_text_hashes=(
+                {}
+                if record is None
+                else {record_id: hash_bytes(record.to_json_line().encode("utf-8"))}
+            ),
+            prompt_versions={},
+            models={},
+        ),
+        calls=(),
+        steps={
+            "numeric": {
+                "record_id": record_id,
+                "number": number,
+                "outcome": entry.status.value,
+                "findings": [r.value for r in entry.reasons],
+            }
+        },
+        audit_sample=False,
+    )
+    return write_trace(project, trace)
+
+
 def _numeric_ledger(
-    project: Path, file: str, text: str, check: NumericCheck, log: EventLog, checked_at: str
+    project: Path,
+    file: str,
+    text: str,
+    check: NumericCheck,
+    records: Sequence[ResultRecord],
+    log: EventLog,
+    checked_at: str,
 ) -> list[ClaimLedgerEntry]:
-    """Write the result claims of a file's marked numbers; return those of this file."""
+    """Write the result claims of a file's marked numbers; return those of this file.
+
+    Each new verdict gets its trace in `verification/`; an unchanged claim
+    with a trace is kept as it is, and one without (from before traces) is
+    checked again.
+    """
+    by_id = {r.id: r for r in records}
     ledger = read_ledger(project)
     previous = {
         e.claim_hash: e
@@ -442,6 +506,7 @@ def _numeric_ledger(
         if (
             old is not None
             and old.human is None
+            and old.trace is not None
             and (old.status, old.reasons, old.evidence) == (status, tuple(reasons), tuple(evidence))
         ):
             kept = old.model_copy(update={"span": place})
@@ -472,6 +537,10 @@ def _numeric_ledger(
             checked_at=checked_at,
             human=None,
         )
+        trace = _numeric_trace(
+            project, entry, check_id, checked_at, record_id, number, by_id.get(record_id)
+        )
+        entry = entry.model_copy(update={"trace": trace})
         ledger[claim_id] = entry
         entries.append(entry)
         log.append(
@@ -758,9 +827,10 @@ def _verify(
             failed_references=bibliography.failed,
             clock=clock,
         )
-    numeric = check_numbers(text, file, _read_records(project)) if text else None
+    records = _read_records(project)
+    numeric = check_numbers(text, file, records) if text else None
     if numeric is not None:
-        _numeric_ledger(project, file, text, numeric, log, checked_at)
+        _numeric_ledger(project, file, text, numeric, records, log, checked_at)
     ledger = read_ledger(project)
     result = VerifyResult(
         document=file if document is not None else None,

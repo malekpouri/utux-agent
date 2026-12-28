@@ -104,8 +104,16 @@ section 6 and the ledger's rules require. The verdict is deterministic,
 which `verified_by` and the reason code show. A number that matches no
 record blocks the text: the command says so and exits with status 1.
 
+Each verdict has its trace, `verification/<claim_id>/<check_id>.json`, as
+a support check's has (`docs/claim-ledger.md`). It holds no model call: its
+`inputs` are the protocol `numeric_check@1`, the claim hash and the hash of
+the record's line in `results.jsonl` under the record's id (none for an
+unknown record), and its `steps.numeric` holds the record id, the number
+shown, the status and the finding codes.
+
 An `untraced_number` is a warning in `verification.md`, not a claim. A
-re-run keeps unchanged result claims as they were.
+re-run keeps unchanged result claims as they were; a result claim without a
+trace, written before traces existed, is checked again.
 
 ## verification.md
 

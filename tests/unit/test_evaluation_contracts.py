@@ -76,6 +76,11 @@ RECORD_INVALID: list[Row] = [
         "configurations.full.output_limits",
         "output_limit_missing",
     ),
+    (
+        "expert_review_count_negative.json",
+        "configurations.full.runs.0.metrics.claims.expert_review.tp",
+        "greater_than_equal",
+    ),
 ]
 PREDICTION_INVALID: list[Row] = [
     ("missing_status.json", "status", "missing"),
@@ -323,6 +328,25 @@ def test_a_record_written_before_per_model_limits_reads_them_as_empty() -> None:
         configuration.pop("output_limits")
     record = EvaluationRecord.validate_document(document, "dev.json")
     assert record.configurations[Configuration.FULL].output_limits == {}
+
+
+# The review flag against expert_would_review (maintainer, 2026-12-28) ----------------------------
+
+
+def test_a_run_records_the_review_flag_against_expert_would_review() -> None:
+    record = load_evaluation_record(FIXTURES_ROOT / "evaluation_record" / "valid" / "dev.json")
+    claims = record.configurations[Configuration.FULL].runs[0].metrics.claims
+    assert claims.expert_review is not None
+    assert (claims.expert_review.claims, claims.expert_review.precision) == (0, None)
+
+
+def test_a_record_written_before_the_comparison_reads_it_as_none() -> None:
+    document = read_valid("evaluation_record", "dev.json")
+    for configuration in document["configurations"].values():
+        for run in configuration["runs"]:
+            run["metrics"]["claims"].pop("expert_review", None)
+    record = EvaluationRecord.validate_document(document, "dev.json")
+    assert record.configurations[Configuration.FULL].runs[0].metrics.claims.expert_review is None
 
 
 # Retrieval settings: k, the splitter and the table view (tables@1, 2026-12-26) -------------------
