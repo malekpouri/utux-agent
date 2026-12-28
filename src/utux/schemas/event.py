@@ -89,6 +89,7 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "writer_model",
         "checker_model",
         "max_output_tokens",
+        "cached",
     ),
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.STAGE_START: ("node",),
@@ -129,7 +130,8 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
     # out, and the error fields are written only for a failed call. The
     # writer and checker model came on 2026-11-30. The output limit came on
-    # 2026-12-20 and is written only when the request sets one.
+    # 2026-12-20 and is written only when the request sets one. `cached`
+    # came with M3-04 and is written only for an answer from the cache.
     EventType.MODEL_CALL: (
         "estimated_cost_usd",
         "http_status",
@@ -138,6 +140,7 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
         "writer_model",
         "checker_model",
         "max_output_tokens",
+        "cached",
     ),
     # The upper bound of a stage's estimate, with its escalations (M3-03);
     # `utux verify` writes no such bound.
@@ -174,7 +177,7 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
 
 # Keys of `data` whose value must be true or false.
 _BOOLEAN_KEYS: dict[EventType, tuple[str, ...]] = {
-    EventType.MODEL_CALL: ("is_external",),
+    EventType.MODEL_CALL: ("is_external", "cached"),
     EventType.RUN_STARTED: ("commits",),
     EventType.LITERATURE_CALL: ("cache_hit",),
 }

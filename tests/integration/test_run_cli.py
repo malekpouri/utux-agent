@@ -193,6 +193,9 @@ def test_run_from_a_stage_starts_a_new_run_there(
     switch_gates_off(project)
     _script(monkeypatch, (METHOD, CODE))
     assert _utux("run", str(project))[0] == 0
+    # The implementer would be asked what it was asked before, and answered from
+    # the cache (M3-04); cleared, so that the request reaches the provider here.
+    assert _utux("cache", "clear", "--project", str(project))[0] == 0
     made = _script(monkeypatch, (CODE,))
     code, output = _utux("run", str(project), "--from", "implementation")
     assert code == 0, output

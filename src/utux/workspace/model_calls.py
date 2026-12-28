@@ -12,6 +12,11 @@ allow it; when an earlier successful call to the same external provider
 reported no cost and `budget.allow_unknown_cost` is false; or when the known
 cost has reached the project budget or the budget of the call's stage. A
 refusal for the budget also writes a `budget_warning` event.
+
+With a project's model cache (ADR-0025, M3-04), a request answered before is
+answered from the cache after the data-policy check: its event has zero
+cost, zero tokens and `data.cached` true, and no request is sent. An answer
+is kept only when its caller accepts it, with `keep_last`.
 """
 
 import json
@@ -42,6 +47,7 @@ from utux.interfaces.model_provider import (
     ModelProvider,
     ModelRequest,
     ModelResponse,
+    Usage,
 )
 from utux.providers import profiles
 from utux.schemas.common import Stage, Tier
@@ -49,6 +55,7 @@ from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.project_config import Budget, DataPolicy, load_project_config
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE
+from utux.workspace.model_cache import ModelCache
 from utux.workspace.writer import writing_command
 
 REFUSED_LOCAL_ONLY = "data_policy_local_only"
@@ -115,6 +122,7 @@ class LoggedModelCaller:
         budget: Budget,
         *,
         clock: Callable[[], float] = time.monotonic,
+        cache: ModelCache | None = None,
     ) -> None:
         """Create the caller.
 
@@ -127,12 +135,19 @@ class LoggedModelCaller:
                 cost has reached it, or the budget of the call's stage.
             clock: A monotonic clock in seconds, for the duration. Tests pass
                 a fake.
+            cache: The project's model cache, or None to ask the model every
+                time, as evaluation runs and `utux model ping` do (ADR-0025).
         """
         self._log = log
         self._provider = provider
         self._data_policy = data_policy
         self._budget = budget
         self._clock = clock
+        self.cache = cache
+        # The last answer from the provider, kept in the cache only when its
+        # caller accepts it (keep_last): an answer a check rejects is not a
+        # successful answer (ADR-0025).
+        self._unkept: tuple[ModelRequest, str | None, ModelResponse] | None = None
         # The event of the last successful call, so that a caller can name
         # the call, for example in the file name of a trace of its answer.
         self.last_event: Event | None = None
@@ -174,6 +189,8 @@ class LoggedModelCaller:
                 raised again.
             EventLogError: The event could not be written.
         """
+        # A refused or failed call leaves nothing to keep.
+        self._unkept = None
         data: dict[str, Any] = {
             "provider": self._provider.name,
             "is_external": self._provider.is_external,
@@ -204,6 +221,26 @@ class LoggedModelCaller:
                 f"the data policy local_only does not allow calls to the external provider "
                 f"{self._provider.name}"
             )
+        if self.cache is not None:
+            # After the data policy, which decides what the project may use,
+            # and before the budget, which limits spending: a hit spends nothing.
+            kept = self.cache.get(request, prompt_version, self._provider.name)
+            if kept is not None:
+                data["cached"] = True
+                self.last_event = self._log.append(
+                    event(
+                        EventStatus.OK,
+                        model=kept.model,
+                        output_hash=output_hash(kept),
+                        tokens_in=0,
+                        tokens_out=0,
+                        cost_usd=0.0,
+                        duration_ms=0,
+                    )
+                )
+                return kept.model_copy(
+                    update={"usage": Usage(tokens_in=0, tokens_out=0), "cost_usd": 0.0}
+                )
         if (
             self._provider.is_external
             and not self._budget.allow_unknown_cost
@@ -268,7 +305,25 @@ class LoggedModelCaller:
                 duration_ms=self._milliseconds_since(started),
             )
         )
+        self._unkept = (request, prompt_version, response)
         return response
+
+    def keep_last(self) -> bool:
+        """Keep the last answer in the project's cache, once its caller has accepted it.
+
+        Only a complete answer is kept. Nothing is kept without a cache, for
+        an answer that came from the cache, or after a call that failed or
+        was refused. Return whether the answer was kept.
+
+        Raises:
+            CacheError: The request or the answer holds the value of a secret
+                variable; nothing is kept.
+        """
+        if self.cache is None or self._unkept is None:
+            return False
+        request, prompt_version, response = self._unkept
+        self._unkept = None
+        return self.cache.put(request, prompt_version, self._provider.name, response)
 
     def _reported_no_cost(self, provider: str) -> bool:
         """Whether a successful call to this external provider reported no cost.

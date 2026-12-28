@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from utux.workspace.model_cache import ModelCache, cache_key
 
 from utux.errors import CacheError, ModelCallRefusedError, ModelTimeoutError
 from utux.events.log import EventLog
@@ -26,6 +25,7 @@ from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import Budget, DataPolicy
 from utux.workspace.layout import MODEL_CACHE_DIRECTORY
+from utux.workspace.model_cache import ModelCache, cache_key
 from utux.workspace.model_calls import LoggedModelCaller
 
 FIXED = datetime(2026, 12, 28, 9, 30, 0, tzinfo=UTC)
@@ -60,13 +60,19 @@ def _caller(
     return caller, log
 
 
-def _call(caller: LoggedModelCaller, request: ModelRequest | None = None) -> ModelResponse:
-    return caller.call(
+def _call(
+    caller: LoggedModelCaller, request: ModelRequest | None = None, *, keep: bool = True
+) -> ModelResponse:
+    """A call whose answer its caller accepts, as a valid answer is, unless `keep` is false."""
+    response = caller.call(
         request or _request(),
         actor="agent:methodologist",
         prompt_version="methodologist@3",
         stage=Stage.METHODOLOGY,
     )
+    if keep:
+        caller.keep_last()
+    return response
 
 
 def _calls(log: EventLog) -> list[Event]:
@@ -156,6 +162,23 @@ def test_an_unchanged_call_is_a_hit_logged_with_zero_cost(tmp_path: Path) -> Non
     assert hit.model == miss.model
     assert hit.prompt_version == "methodologist@3"
     assert caller.last_event == hit
+
+
+def test_an_answer_its_caller_did_not_accept_is_not_kept(tmp_path: Path) -> None:
+    # An answer the role's check rejects is not a successful answer (ADR-0025).
+    provider = ScriptedModelProvider([ScriptedReply(content="not json"), ScriptedReply("{}")])
+    caller, _ = _caller(tmp_path, provider)
+    _call(caller, keep=False)
+    assert _call(caller).content == "{}"
+    assert len(provider.requests) == 2
+
+
+def test_keeping_a_hit_changes_nothing(tmp_path: Path) -> None:
+    provider = ScriptedModelProvider([ScriptedReply(content="Synthetic answer.")])
+    caller, _ = _caller(tmp_path, provider)
+    _call(caller)
+    _call(caller)
+    assert ModelCache(tmp_path).clear() == 2
 
 
 def test_a_changed_request_asks_the_model(tmp_path: Path) -> None:
@@ -275,12 +298,12 @@ def test_a_caller_without_a_cache_always_asks(tmp_path: Path) -> None:
     provider = ScriptedModelProvider([ScriptedReply(content="one"), ScriptedReply(content="two")])
     log = EventLog(tmp_path / "events.jsonl", clock=lambda: FIXED)
     caller = LoggedModelCaller(log, provider, DataPolicy.EXTERNAL_ALLOWED, Budget(total_usd=100))
-    _call(caller)
+    _call(caller)  # keep_last does nothing without a cache
     assert _call(caller).content == "two"
     assert not (tmp_path / MODEL_CACHE_DIRECTORY).exists()
 
 
-def test_utux_verify_uses_the_project_cache(
+def test_utux_verify_does_not_use_the_model_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from utux.providers import profiles
@@ -290,6 +313,6 @@ def test_utux_verify_uses_the_project_cache(
     project = init_project(tmp_path / "p", budget_usd=1, data_policy=DataPolicy.LOCAL_ONLY)
     monkeypatch.setattr(profiles, "provider_for_profile", lambda *a, **k: ScriptedModelProvider([]))
     caller, _ = verify.verify_services(project)
+    # M3-04: the ledger already skips unchanged claims; the steps do not accept answers.
     assert isinstance(caller, LoggedModelCaller)
-    assert caller.cache is not None
-    assert caller.cache.directory == project / MODEL_CACHE_DIRECTORY
+    assert caller.cache is None

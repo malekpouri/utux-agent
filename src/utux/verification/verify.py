@@ -176,6 +176,7 @@ def verify_services(project: Path) -> tuple[RunCaller, Mapping[str, LiteratureSe
     provider = profiles.provider_for_profile(
         config.profile, local_base_url=config.local_server.base_url
     )
+    # No model cache (M3-04): the ledger already skips unchanged claims.
     caller = LoggedModelCaller(log, provider, config.data_policy, config.budget)
     cache = ContentCache(cache_directory())
     raw: dict[str, object] = {
