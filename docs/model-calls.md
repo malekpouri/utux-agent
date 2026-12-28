@@ -6,6 +6,40 @@ to the project's `events.jsonl` for it: on success, on failure and when the
 call is refused. The answer of a call is returned only after its event is
 written, so no result is used without a record.
 
+## The model cache
+
+A run's model calls go through the project's cache, `.utux/cache/`
+(ADR-0025, M3-04), so that re-running an unchanged step costs nothing.
+
+- **The key** is the provider, the prompt version and the whole request: the
+  model, the messages, the temperature, the output limit and the timeout. A
+  change of any of them asks the model again.
+- **A hit** sends no request. Its `model_call` event has `cost_usd` 0,
+  `tokens_in` and `tokens_out` 0, `duration_ms` 0, the `output_hash` of the
+  kept answer, and `data.cached` true. The data policy is checked first, so a
+  `local_only` project is not answered with an external provider's answer;
+  the budget is not, since a hit spends nothing.
+- **What is kept:** only an answer its caller accepted (`keep_last`), and
+  only a complete one, whose `finish_reason` is `stop`. In a run, that is an
+  answer that passed its schema and its role's check. An answer that was not
+  valid, was rejected, was cut off or filtered, and a failed or refused call,
+  are never kept, so a later run asks again.
+- **It never holds keys.** A request or an answer that holds the value of a
+  variable whose name ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` is not
+  kept, and the error names the variable, never the value; the call itself
+  is already logged.
+- **Not-deterministic models** are cached like any other: a re-run repeats
+  the kept answer. To ask again, clear the project's cache:
+
+  ```bash
+  uv run utux cache clear --project DIR
+  ```
+
+  It takes the cache's own lock, `.utux/cache/.lock`, not the project lock.
+- **Who does not use it:** `utux eval verify`, so each of an evaluation's
+  runs asks the models; `utux model ping`; and `utux verify`, whose ledger
+  already skips claims whose text and sources have not changed.
+
 ## The event
 
 | Field | Success | Failure | Refused |
@@ -19,7 +53,7 @@ written, so no result is used without a record.
 | `cost_usd` | as reported, or null when the provider reported none | null | null |
 | `duration_ms` | time of the call | time until the failure | null |
 | `actor`, `stage`, `prompt_version` | given by the caller | given by the caller | given by the caller |
-| `data` | `{"provider": <name>, "is_external": <bool>}`, and `max_output_tokens` when the request sets a limit | the same | the same |
+| `data` | `{"provider": <name>, "is_external": <bool>}`, and `max_output_tokens` when the request sets a limit; `cached` true for an answer from the cache | the same | the same |
 
 `data` names the provider and whether it is external, so the log shows which
 provider received which content hash.

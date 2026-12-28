@@ -109,6 +109,7 @@ __pycache__/
 .utux/checkpoints.sqlite*
 .utux/lock
 .utux/staging/
+.utux/cache/
 .*.tmp
 inputs/**
 !inputs/**/
@@ -120,7 +121,7 @@ runs/*/outputs/
 
 `.utux/checkpoints.sqlite*` covers the checkpoint database and the `-wal`,
 `-shm` and `-journal` files SQLite keeps beside it while it is open and
-after a crash. `.utux/lock` is the project lock (below), and `.utux/staging/` the staging area of a node that has not finished ([How a run works](run.md)). `.*.tmp` covers the
+after a crash. `.utux/lock` is the project lock (below), `.utux/staging/` the staging area of a node that has not finished ([How a run works](run.md)), and `.utux/cache/` the project's model answers ([The model cache](model-calls.md#the-model-cache)). `.*.tmp` covers the
 temporary files of the atomic writer. The last six
 lines are those of ADR-0009: every file under `inputs/` except `*.md` files,
 everything under `runs/<run_id>/outputs/`, and the traces of model answers
@@ -134,7 +135,9 @@ The lines are the constant `GITIGNORE_LINES` in `utux.workspace.layout`.
 to tell a missing file kept out of git from a missing tracked file
 ([Validating a project](validate.md)). A project created before these lines
 existed needs them added by hand; `utux validate` warns until it has them. A
-stage commit never adds `.utux/traces/`, even without the line.
+stage commit never adds `.utux/traces/` or `.utux/cache/`, even without
+their lines. A project made before M3-04 lacks the `.utux/cache/` line; add
+it by hand.
 
 ## Commands that write to a project
 
