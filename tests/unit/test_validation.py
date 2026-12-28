@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from utux.schemas.project_config import DataPolicy
-from utux.workspace.layout import GITIGNORE_LINES
+from utux.workspace.layout import ADR_0009_IGNORE_LINES, GITIGNORE_LINES
 from utux.workspace.project import init_project
 from utux.workspace.validation import ValidationProblem, ValidationReport, validate_project
 
@@ -894,6 +894,81 @@ def test_a_missing_gitignore_is_a_warning(tmp_path: Path) -> None:
 def test_a_complete_gitignore_gives_no_warning(tmp_path: Path) -> None:
     project = _copy_valid(tmp_path)
     assert validate_project(project).warnings == ()
+
+
+# The model cache and git (M3-04, maintainer 2026-12-28): cached answers may
+# hold source text that may not be redistributed.
+
+
+def _git_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    config = tmp_path / "synthetic.gitconfig"
+    config.write_text(
+        "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    return init_project(tmp_path / "p", budget_usd=20, data_policy=DataPolicy.LOCAL_ONLY)
+
+
+def _with_cache(project: Path) -> None:
+    entry = project / ".utux" / "cache" / "responses" / "ab"
+    entry.mkdir(parents=True)
+    (entry / "ab12").write_text("synthetic stored answer\n", encoding="utf-8")
+
+
+def test_a_model_cache_that_git_ignores_gives_no_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _git_project(tmp_path, monkeypatch)
+    _with_cache(project)
+    assert validate_project(project).warnings == ()
+
+
+def test_a_model_cache_that_git_does_not_ignore_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _git_project(tmp_path, monkeypatch)
+    gitignore = project / ".gitignore"
+    lines = gitignore.read_text(encoding="utf-8").splitlines()
+    gitignore.write_text("\n".join(x for x in lines if x != ".utux/cache/") + "\n", "utf-8")
+    _with_cache(project)
+    report = validate_project(project)
+    assert report.valid is True
+    assert [(w.file, w.field, w.code) for w in report.warnings] == [
+        (".utux/cache", "<document>", "model_cache_not_ignored"),
+    ]
+    assert ".utux/cache/" in report.warnings[0].reason
+    assert "redistribut" in report.warnings[0].reason
+
+
+def test_a_model_cache_already_committed_is_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    project = _git_project(tmp_path, monkeypatch)
+    _with_cache(project)
+    subprocess.run(
+        ["git", "-C", str(project), "add", "-f", ".utux/cache"], check=True, capture_output=True
+    )
+    assert [w.code for w in validate_project(project).warnings] == ["model_cache_not_ignored"]
+
+
+def test_no_model_cache_gives_no_warning_whatever_the_gitignore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _git_project(tmp_path, monkeypatch)
+    (project / ".gitignore").write_text("\n".join(ADR_0009_IGNORE_LINES) + "\n", encoding="utf-8")
+    assert validate_project(project).warnings == ()
+
+
+def test_a_model_cache_outside_a_git_repository_is_a_warning(tmp_path: Path) -> None:
+    # Whether git would ignore it cannot be checked, so it is not assumed.
+    project = _copy_valid(tmp_path)
+    _with_cache(project)
+    report = validate_project(project)
+    assert report.valid is True
+    assert [w.code for w in report.warnings] == ["model_cache_not_ignored"]
 
 
 # human:unknown, the maker of a version edited outside utux (M1-10)

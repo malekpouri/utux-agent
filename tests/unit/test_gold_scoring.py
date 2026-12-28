@@ -1170,3 +1170,30 @@ def test_a_refusal_at_the_estimate_writes_nothing_and_counts_no_look(
         )  # fmt: skip
     assert provider.requests == []
     assert not (tmp_path / "out").exists()
+
+
+def test_each_run_asks_the_models_and_no_run_uses_the_response_cache(
+    project: Path, release: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """M3-04 (maintainer, 2026-12-28): the three runs stay independent (protocol v0.1)."""
+    from utux.events.log import EventLog
+    from utux.schemas.event import EventType
+    from utux.workspace.layout import MODEL_CACHE_DIRECTORY
+
+    once = _provider()
+    _evaluate(project, release, tmp_path / "one", once, runs=1)
+    three = _provider()
+    _evaluate(project, release, tmp_path / "three", three, runs=3)
+    # Every run makes the same fresh calls as a single run: none is answered from a cache.
+    assert len(once.requests) > 0
+    assert len(three.requests) == 3 * len(once.requests)
+    assert sorted(three.requests) == sorted(once.requests * 3)
+    logs = sorted((tmp_path / "three").rglob("events.jsonl"))
+    assert len(logs) == 3
+    for log in logs:
+        calls = [e for e in EventLog(log) if e.type is EventType.MODEL_CALL]
+        assert calls
+        assert all("cached" not in e.data for e in calls)
+    # Nothing is read from or written to a model cache, the project's or the output's.
+    assert not (project / MODEL_CACHE_DIRECTORY).exists()
+    assert not list(tmp_path.rglob("cache"))
