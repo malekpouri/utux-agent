@@ -1,5 +1,8 @@
 """The provider of each profile (specification, section 5, "Profiles")."""
 
+from collections.abc import Mapping
+from types import MappingProxyType
+
 from utux.errors import ModelProviderConfigError
 from utux.interfaces.model_provider import ModelProvider
 from utux.providers.openai_compatible import (
@@ -7,9 +10,58 @@ from utux.providers.openai_compatible import (
     OpenAICompatibleProvider,
     openrouter,
 )
+from utux.schemas.common import Tier
+from utux.schemas.project_config import Models, ProjectConfig
 
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 PROFILES = ("default", "local")
+
+PROFILE_MODELS: Mapping[str, Models] = MappingProxyType(
+    {
+        # Arm C of the model-sensitivity study on gold v0's dev split, chosen by
+        # the maintainer on 2026-12-28 (docs/eval/models-v0.md). Output limits:
+        # 25,000 for the two reasoning models (OpenAI's advice for reasoning
+        # models; our choice for Sonnet 5.6), 4,096 for gpt-4o-mini.
+        "default": Models(
+            tiers={
+                Tier.LIGHT: "openai/gpt-4o-mini",
+                Tier.STANDARD: "openai/gpt-6.2-sol",
+                Tier.STRONG: "anthropic/claude-sonnet-5.6",
+            },
+            families={
+                "openai/gpt-4o-mini": "openai",
+                "openai/gpt-6.2-sol": "openai",
+                "anthropic/claude-sonnet-5.6": "anthropic",
+            },
+            output_limits={
+                "openai/gpt-4o-mini": 4096,
+                "openai/gpt-6.2-sol": 25000,
+                "anthropic/claude-sonnet-5.6": 25000,
+            },
+        ),
+        # The local models a user has are theirs to name in utux.yaml.
+        "local": Models(),
+    }
+)
+"""The models each profile supplies where `utux.yaml` sets none (M3-02)."""
+
+
+def models_for(config: ProjectConfig) -> Models:
+    """A project's models: its profile's, with `utux.yaml`'s `models` winning key by key.
+
+    Each of `tiers`, `roles`, `families` and `output_limits` is merged on its
+    own: a tier, role, family or limit that `utux.yaml` sets replaces the
+    profile's, and the rest of the profile's stay. A profile without models,
+    such as `local`, or an unknown one supplies nothing.
+    """
+    base = PROFILE_MODELS.get(config.profile, Models())
+    own = config.models
+    return Models(
+        tiers={**base.tiers, **own.tiers},
+        roles={**base.roles, **own.roles},
+        families={**base.families, **own.families},
+        output_limits={**base.output_limits, **own.output_limits},
+    )
 
 
 def provider_for_profile(profile: str, *, local_base_url: str = OLLAMA_BASE_URL) -> ModelProvider:

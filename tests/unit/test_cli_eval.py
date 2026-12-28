@@ -42,6 +42,7 @@ def test_a_dev_run(setup: list[str]) -> None:
     assert "Upper bound, assuming one re-ask per step: 32 model calls" in result.output
     assert "full, run 1" in result.output
     assert "False-verified rate: 0.5 (1/2)" in result.output
+    assert "Review flag against expert_would_review:" in result.output
     assert "evaluation.json" in result.output
 
 

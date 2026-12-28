@@ -179,6 +179,14 @@ Per run, on non-ambiguous claims (ambiguous ones are scored apart):
   rate, verified coverage, review load and failure rate with its reasons.
   A claim whose step failed is `unverified`, with the error's type as its
   reason, or `output_limit_reached` when the answer was cut off (below).
+- **The human-review flag** (RFC-002 section 7): of the wrong statuses,
+  the share sent to review (`wrong_status_flagged`), and the flag against
+  `expert_would_review` (`expert_review`): precision, recall, F1 and
+  false-positive rate of `sent_to_review`, where a positive is a claim an
+  expert would review, over the claims whose reference gives the field.
+  Public items give none, so on gold v0 it scores 0 claims and every score
+  is null; gold v1's annotated items give it. Records written before
+  2026-12-28 have no `expert_review`.
 - **Each step that ran is scored**, also when a later step of the claim
   failed: S2's retrieval and selection, S3's labels and, when it ran, S5's.
   The claim's status stays `unverified` (maintainer, 2026-12-20). Before

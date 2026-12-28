@@ -145,6 +145,16 @@
                 "numerator": 1,
                 "denominator": 2,
                 "value": 0.5
+              },
+              "expert_review": {
+                "claims": 0,
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
               }
             },
             "pairs": {
@@ -353,6 +363,16 @@
                 "numerator": 0,
                 "denominator": 0,
                 "value": null
+              },
+              "expert_review": {
+                "claims": 0,
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
               }
             },
             "ambiguous_pairs": {
@@ -862,6 +882,16 @@
                 "numerator": 0,
                 "denominator": 1,
                 "value": 0.0
+              },
+              "expert_review": {
+                "claims": 0,
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
               }
             },
             "pairs": {
@@ -1070,6 +1100,16 @@
                 "numerator": 0,
                 "denominator": 0,
                 "value": null
+              },
+              "expert_review": {
+                "claims": 0,
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
               }
             },
             "ambiguous_pairs": {

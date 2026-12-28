@@ -37,9 +37,11 @@ from utux.schemas.result_record import ResultRecord
 from utux.schemas.source_record import Author, Redistribution, SourceVersion
 from utux.sources.scripted import ScriptedLiteratureSource
 from utux.sources.store import read_source, record_for, storage_terms
+from utux.verification.record import VerificationTrace, trace_path
 from utux.verification.review import review_claim
-from utux.verification.support import resolve_routing
+from utux.verification.support import read_ledger, resolve_routing, write_ledger
 from utux.verification.verify import REPORT_FILE, estimate_cost, verify_project
+from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 
 NOW = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
@@ -395,6 +397,62 @@ def test_a_second_run_keeps_unchanged_result_claims(results_project: Path) -> No
     verify_project(results_project, _Caller([]), _sources(), clock=_clock)
     second = {e.id: e for e in _ledger(results_project)}
     assert first == second
+
+
+def test_every_result_claim_has_its_trace_and_event(results_project: Path) -> None:
+    """M2 exit criterion 3 for numbers (maintainer, 2026-12-28): ledger entry, trace, event."""
+    (results_project / "results.md").write_text(
+        RESULTS + "\nIt also reached 0.95 [R0009].\n", encoding="utf-8"
+    )
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    entries = [e for e in _ledger(results_project) if e.type is ClaimType.RESULT]
+    assert len(entries) == 3
+    records = {
+        r.id: r
+        for r in (
+            ResultRecord.from_json(line, RESULTS_FILE)
+            for line in (results_project / RESULTS_FILE).read_text().splitlines()
+        )
+    }
+    events = _events(results_project, EventType.VERIFICATION_RESULT)
+    for entry in entries:
+        assert entry.check_id is not None
+        assert entry.trace == trace_path(entry.id, entry.check_id)
+        trace = VerificationTrace.from_json(
+            (results_project / entry.trace).read_text(encoding="utf-8"), entry.trace
+        )
+        assert (trace.claim_id, trace.check_id) == (entry.id, entry.check_id)
+        assert trace.inputs.protocol == "numeric_check@1"
+        assert trace.inputs.claim_hash == entry.claim_hash
+        assert (trace.inputs.prompt_versions, trace.inputs.models, trace.calls) == ({}, {}, ())
+        assert trace.audit_sample is False
+        step = trace.steps["numeric"]
+        assert isinstance(step, dict)
+        record_id = step["record_id"]
+        assert isinstance(record_id, str)
+        if record_id in records:
+            assert trace.inputs.source_text_hashes == {
+                record_id: hash_bytes(records[record_id].to_json_line().encode("utf-8"))
+            }
+        else:
+            assert trace.inputs.source_text_hashes == {}
+        assert step["outcome"] == entry.status.value
+        assert step["findings"] == [r.value for r in entry.reasons]
+        (event,) = [e for e in events if e.data["reference"] == entry.id]
+        assert event.data["resolved_by"] == entry.check_id
+
+
+def test_a_result_claim_without_a_trace_is_checked_again(results_project: Path) -> None:
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    ledger = read_ledger(results_project)
+    write_ledger(
+        results_project,
+        {cid: e.model_copy(update={"trace": None}) for cid, e in ledger.items()},
+    )
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    for entry in _ledger(results_project):
+        assert entry.trace is not None
+        assert (results_project / entry.trace).is_file()
 
 
 def test_results_md_with_a_cited_paragraph_goes_to_s1(results_project: Path) -> None:
