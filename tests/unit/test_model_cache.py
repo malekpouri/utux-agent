@@ -310,6 +310,12 @@ def test_utux_verify_does_not_use_the_model_cache(
     from utux.verification import verify
     from utux.workspace.project import init_project
 
+    config = tmp_path / "synthetic.gitconfig"
+    config.write_text(
+        "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     project = init_project(tmp_path / "p", budget_usd=1, data_policy=DataPolicy.LOCAL_ONLY)
     monkeypatch.setattr(profiles, "provider_for_profile", lambda *a, **k: ScriptedModelProvider([]))
     caller, _ = verify.verify_services(project)
