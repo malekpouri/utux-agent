@@ -227,7 +227,7 @@ Python 3.12+ is the implementation language. The table lists the v1 default for 
 | Domain tools | MCP client with permission manifests | Any MCP server by configuration | Curated server list per pack |
 | Code execution | Hardened Docker sandbox with a Jupyter kernel (section 10) | NVIDIA GPU passthrough when detected | Remote executor over SSH or Slurm; cloud sandbox; cmbagent |
 | Experiment tracking | Run manifest and structured result records per run, plus git | None | MLflow export |
-| Writing | LaTeX compiled with Tectonic | Markdown through Pandoc | Journal templates as plugins; Typst |
+| Writing | LaTeX compiled with Tectonic, in the sandbox (ADR-0023) | Markdown, written by the core; Pandoc only as an optional plugin, after the maintainer's approval, as it is copyleft (ADR-0023) | Journal templates as plugins; Typst |
 | Review | One reviewer on a different model from the writer | Three-reviewer panel with a meta-reviewer | Reproducibility reviewer |
 | State | Project files with metadata sidecars, plus SQLite checkpoints | None; fixed layer | Postgres for server deployments |
 | Interface | CLI built with Typer | None | Web dashboard as a separate package |

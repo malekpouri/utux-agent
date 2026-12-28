@@ -1,6 +1,6 @@
 # ADR-0023: The manuscript writers and the PDF
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-28)
 - Date: 2026-12-28
 
 ## Context
@@ -32,7 +32,8 @@ Facts checked on 2026-12-28:
 
 ## Decision
 
-Proposed:
+Accepted by the maintainer on 2026-12-28, with the answers to the
+questions of the M3-01 pull request:
 
 1. **The contract.** `Writer` in `src/utux/interfaces/` with
    `render(claims, sections, figures, refs) -> RenderedManuscript`: the
@@ -55,7 +56,13 @@ Proposed:
 4. **No Pandoc in M3.** Pandoc is GPL-2.0-or-later, and `AGENTS.md`,
    section 10, keeps copyleft out of the core and needs approval for it
    elsewhere. A Markdown manuscript is the PDF's source only through the
-   LaTeX writer. Using Pandoc in an image or a plugin is a later decision.
+   LaTeX writer. Pandoc stays possible as an optional plugin package,
+   outside the core, which needs the maintainer's approval as a copyleft
+   dependency (`AGENTS.md`, section 10); the specification's row says so.
+5. **The Tectonic bundle in the pack images, on two conditions.** M3-15
+   lists the licences of the bundle's files and the image size, and none
+   of the licences forbids redistribution. The licences are checked again
+   before the image is published in M5.
 
 ## Alternatives rejected
 
@@ -76,8 +83,8 @@ Proposed:
 - **Coverage gap:** a LaTeX feature that needs a package missing from the
   bundle fails the compile. The run reports the failure and never writes a
   PDF from a failed compile.
-- **Specification:** its "Markdown through Pandoc" row stays open. This
-  ADR, once accepted, says it is not used in M3.
+- **Specification:** its "Markdown through Pandoc" row is amended to an
+  optional plugin, after the maintainer's approval.
 
 ## Sources
 

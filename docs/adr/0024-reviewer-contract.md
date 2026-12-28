@@ -1,6 +1,6 @@
 # ADR-0024: The reviewer contract
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-28)
 - Date: 2026-12-28
 
 ## Context
@@ -24,7 +24,7 @@ manuscripts with planted errors (section 11).
 
 ## Decision
 
-Proposed:
+Accepted by the maintainer on 2026-12-28:
 
 1. **The contract.** `Reviewer` in `src/utux/interfaces/` with
    `review(paper, code, ledger) -> ReviewReport`. Each issue has:
@@ -46,9 +46,12 @@ Proposed:
 3. **Independence in code.** The writer's and the reviewer's models are of
    different families by the rule of ADR-0021 (declared, then the vendor
    prefix). A same or unknown family refuses the run before any call. The
-   reviewer gets only the paper, the code, the ledger and the pack's
-   literature sources; it fetches its evidence through those sources and
-   never reads `sources/` or the event log.
+   family check covers only the two pairs the documents name: the writer
+   and the reviewer, and S3 and S5 (ADR-0021); other roles, such as the
+   idea critic, are not checked. The reviewer gets only the paper, the
+   code, the ledger and the pack's literature sources; it fetches its
+   evidence through those sources and never reads `sources/` or the event
+   log.
 4. **What decides.** A `blocking` issue routes the run back within the
    retry cap, logged as a `route_back` event. The model's issues never set
    a claim's status; a finding about a claim sends it to human review at

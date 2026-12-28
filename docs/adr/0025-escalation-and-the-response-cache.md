@@ -1,6 +1,6 @@
 # ADR-0025: Tier escalation and the model response cache
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-28)
 - Date: 2026-12-28
 
 ## Context
@@ -19,7 +19,7 @@ Since M3-02, the default profile's `standard` and `strong` models take no
 
 ## Decision
 
-Proposed:
+Accepted by the maintainer on 2026-12-28:
 
 1. **The order of retries.**
    - An invalid structured answer is asked once more at the same tier, as

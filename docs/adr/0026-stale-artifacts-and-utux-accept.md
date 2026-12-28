@@ -1,6 +1,6 @@
 # ADR-0026: Stale artifacts and `utux accept`
 
-- Status: Proposed
+- Status: Accepted (maintainer, 2026-12-28)
 - Date: 2026-12-28
 
 ## Context
@@ -16,7 +16,7 @@ plan on 2026-12-28.
 
 ## Decision
 
-Proposed:
+Accepted by the maintainer on 2026-12-28:
 
 1. **Detection.** Every command that writes to a project compares each
    artifact's file with its current sidecar's hash before it acts, as
