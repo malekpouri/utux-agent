@@ -81,7 +81,7 @@ All of these are taken from RFC-001. A value outside a set is rejected.
 | Passage-level agreement label | `entails`, `partial`, `neutral`, `contradicts` |
 | Source-level label | the four agreement labels, and `conflicting` |
 | Scope flag, with its severity | `direction_mismatch`, `causal_overreach`, `magnitude_mismatch` (critical); `overgeneralisation`, `metric_mismatch` (major); `certainty_escalation`, `missing_comparator` (minor) |
-| Reason | the seven scope flags, and `no_source`, `no_text`, `no_evidence_found`, `assessor_disagreement`, `conflict_within_source`, `conflict_across_sources`, `citation_not_supporting`, `second_assessor_unavailable`, `degraded_source_text`, and for result claims the codes of numeric traceability, `value_mismatch`, `context_mismatch`, `inconsistent_number` and `unknown_record` (M2-16) |
+| Reason | the seven scope flags, and `no_source`, `no_text`, `no_evidence_found`, `assessor_disagreement`, `conflict_within_source`, `conflict_across_sources`, `citation_not_supporting`, `second_assessor_unavailable`, `degraded_source_text`, and for result claims the codes of numeric traceability, `value_mismatch`, `context_mismatch`, `inconsistent_number` and `unknown_record` (M2-16), and `stale_evidence`, for a result record of a stale run (ADR-0026, M3-05) |
 | Checked text | `abstract`, `full_text` |
 | Extraction quality | `clean`, `good`, `degraded` |
 

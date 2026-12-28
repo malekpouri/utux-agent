@@ -98,6 +98,11 @@ Its text is its sentence, its evidence is the result record, and
 | none | `verified` | `high` | none |
 | `value_mismatch`, `context_mismatch`, `inconsistent_number` | `contradicted` | `low` | the finding's code |
 | `unknown_record` | `unverified` | `low` | `unknown_record` |
+| the record's source file is a stale artifact | `unverified` | `low` | `stale_evidence` |
+
+Stale evidence comes before the comparison: a record of a stale run backs
+no verdict, whatever its value, until its stage is re-run or the artifact is
+re-accepted with `utux accept` ([Stale artifacts](artifact-metadata.md#stale-artifacts)).
 
 A contradicted result claim stays `low`, as spec section 8, RFC-001
 section 6 and the ledger's rules require. The verdict is deterministic,
