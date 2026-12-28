@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
-from utux.workspace.staleness import mark_stale
 
 from utux.cli import app
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_file
 from utux.workspace.project import init_project
+from utux.workspace.staleness import mark_stale
 from utux.workspace.validation import validate_project
 
 runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
@@ -71,7 +71,8 @@ def test_validate_warns_about_each_stale_artifact(project: Path) -> None:
     ]
     result = runner.invoke(app, ["validate", str(project)])
     assert result.exit_code == 0, result.output
-    assert "stale_artifact" in result.output
+    assert "warning: .utux/meta/code-v001.json: state: code-v001 (code/main.py)" in result.output
+    assert "utux accept code-v001" in result.output
 
 
 def test_accept_re_accepts_a_stale_artifact(project: Path) -> None:

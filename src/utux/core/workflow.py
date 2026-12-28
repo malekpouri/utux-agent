@@ -109,6 +109,7 @@ from utux.schemas.run_manifest import (
     RunManifest,
     load_run_manifest,
 )
+from utux.workspace import staleness
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.commits import check_commits, commit_stage, head_commit
 from utux.workspace.hashing import hash_file
@@ -1426,26 +1427,12 @@ def _budget_raised_after(context: _Context, approval_id: str, stage: Stage | Non
 
 
 def mark_stale(project: Path, old_artifact_id: str) -> tuple[str, ...]:
-    """Mark every artifact built from a version, directly or not, as stale.
+    """Mark every artifact built from a version, directly or not, as stale, with events.
 
     Returns:
-        The ids marked, sorted.
+        The ids newly marked, sorted.
     """
-    sidecars = {s.artifact_id: s for s in _sidecars(project)}
-    marked: set[str] = set()
-    frontier = {old_artifact_id}
-    while frontier:
-        found = {
-            sidecar.artifact_id
-            for sidecar in sidecars.values()
-            if frontier & set(sidecar.input_artifacts) and sidecar.artifact_id not in marked
-        }
-        marked |= found
-        frontier = found
-    for artifact_id in marked:
-        sidecar = sidecars[artifact_id].model_copy(update={"state": ArtifactState.STALE})
-        atomic_write_text(project / ".utux" / "meta" / f"{artifact_id}.json", sidecar.to_json())
-    return tuple(sorted(marked))
+    return staleness.mark_stale(project, old_artifact_id)
 
 
 def _take_edit(context: _Context, request: ApprovalRequest, response: ApprovalResponse) -> None:
@@ -1677,6 +1664,7 @@ def _record_input_edits(project: Path, node: str) -> None:
             _record_artifact(
                 project, None, name, path, current.stage, EDITED_BY, (current.artifact_id,)
             )
+            mark_stale(project, current.artifact_id)
 
 
 def run_workflow(
@@ -1712,6 +1700,10 @@ def run_workflow(
     start = _FIRST_NODE[from_stage]
     _check_from_inputs(project, start)
     with writing_command(project, "run"):
+        # Files win (ADR-0026): what changed by hand is a new version, and what
+        # was built from the old one is stale. Then the inputs are checked again.
+        staleness.record_changed_artifacts(project)
+        _check_from_inputs(project, start)
         config = load_project_config(project / CONFIG_FILE)
         log = EventLog(project / EVENT_LOG_FILE)
         check = check_commits(project)
@@ -1992,6 +1984,8 @@ def _record_edits(project: Path, state: RunState) -> None:
             _record_artifact(
                 project, None, name, path, current.stage, EDITED_BY, (current.artifact_id,)
             )
+            # What was built from the replaced version is stale (ADR-0026).
+            mark_stale(project, current.artifact_id)
 
 
 def _restart_point(

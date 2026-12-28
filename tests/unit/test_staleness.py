@@ -9,12 +9,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from utux.workspace.staleness import (
-    accept_artifact,
-    mark_stale,
-    record_changed_artifacts,
-    stale_artifacts,
-)
 
 from utux.errors import ArtifactAcceptError, ProjectLockedError
 from utux.events.log import EventLog
@@ -23,6 +17,12 @@ from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_file
 from utux.workspace.project import init_project
+from utux.workspace.staleness import (
+    accept_artifact,
+    mark_stale,
+    record_changed_artifacts,
+    stale_artifacts,
+)
 from utux.workspace.writer import project_lock
 
 CHAIN = (("a-v001", []), ("b-v001", ["a-v001"]), ("c-v001", ["b-v001"]))

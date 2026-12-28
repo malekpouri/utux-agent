@@ -59,6 +59,8 @@ class EventType(StrEnum):
     LITERATURE_CALL = "literature_call"
     MCP_SERVER_APPROVED = "mcp_server_approved"
     COST_ESTIMATE = "cost_estimate"
+    ARTIFACT_STALE = "artifact_stale"
+    ARTIFACT_REACCEPTED = "artifact_reaccepted"
 
 
 class EventStatus(StrEnum):
@@ -121,6 +123,8 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "binary_path",
         "binary_hash",
     ),
+    EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
+    EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
 }
 
 # Keys of `data` that may be absent: events of the type written before the key
@@ -173,6 +177,8 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.LITERATURE_CALL: ("source",),
     EventType.VERIFICATION_RESULT: ("reference",),
     EventType.COST_ESTIMATE: ("command",),
+    EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
+    EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
 }
 
 # Keys of `data` whose value must be true or false.
@@ -324,7 +330,7 @@ _CLAIM_REASONS = frozenset(
         "no_evidence_found", "assessor_disagreement", "conflict_within_source",
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
-        "unknown_record",
+        "unknown_record", "stale_evidence",
     }
 )  # fmt: skip
 

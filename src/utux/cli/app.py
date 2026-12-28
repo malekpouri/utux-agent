@@ -22,6 +22,7 @@ from utux.core.status import ProjectStatus, RunState, project_status
 from utux.core.workflow import StageEstimate, run_or_resume, run_stage
 from utux.errors import (
     ApprovalAnswerError,
+    ArtifactAcceptError,
     ClaimReviewError,
     RunPausedError,
     RunRejectedError,
@@ -30,6 +31,7 @@ from utux.errors import (
 )
 from utux.executors.image import DIGEST_FILE, build_image
 from utux.schemas.approval import ApprovalKind, Decision, ExecutionLimits
+from utux.schemas.artifact_metadata import ArtifactMetadata
 from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
@@ -632,6 +634,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         note = last.note()
         if note is not None:
             lines.append(f"  Note: {note}.")
+    lines += _stale_lines(status.stale)
     lines.append(_last_verification_line(status))
     lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
@@ -641,6 +644,15 @@ def _status_lines(status: ProjectStatus) -> list[str]:
 
 WAITING_TEXT_LENGTH = 80
 """The most characters of a claim's text shown in a list of claims."""
+
+
+def _stale_lines(stale: Sequence[ArtifactMetadata]) -> list[str]:
+    if not stale:
+        return ["Stale artifacts: none"]
+    return [f"Stale artifacts: {len(stale)}"] + [
+        f"  {s.artifact_id}: {s.path} (re-run its stage, or utux accept {s.artifact_id})"
+        for s in stale
+    ]
 
 
 def _last_verification_line(status: ProjectStatus) -> str:
@@ -681,6 +693,39 @@ def status(
         raise _fail(error) from error
     for line in _status_lines(report):
         typer.echo(line)
+
+
+@app.command("accept")
+def accept(
+    artifact_id: Annotated[str, typer.Argument(help="The stale artifact version, e.g. code-v001.")],
+    directory: Annotated[
+        Path, typer.Argument(help="The project directory. Default: the current directory.")
+    ] = Path(),
+    by: Annotated[
+        str | None,
+        typer.Option("--by", help="Your id, recorded as human:<id>. Default: your login name."),
+    ] = None,
+) -> None:
+    """Re-accept one stale artifact version as a person; nothing built from it changes."""
+    from utux.workspace.staleness import accept_artifact
+
+    try:
+        require_valid(directory, "accept")
+        person = by
+        if person is None:
+            try:
+                person = getpass.getuser()
+            except (OSError, KeyError) as error:
+                raise ArtifactAcceptError(
+                    "your login name cannot be read; give your id with --by"
+                ) from error
+        accepted = accept_artifact(directory, artifact_id, person=person)
+    except UtuxError as error:
+        raise _fail(error) from error
+    typer.echo(
+        f"{accepted.artifact_id} ({accepted.path}) is valid again, accepted by human:{person}. "
+        "What was built from it is unchanged."
+    )
 
 
 @app.command("unlock")

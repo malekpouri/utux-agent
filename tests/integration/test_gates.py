@@ -237,6 +237,9 @@ def test_an_edit_is_taken_as_a_new_version_by_the_person(project: Path) -> None:
     assert version.created_by == "human:alex"
     assert version.input_artifacts == ("method-v001",)
     assert version.content_hash == edited
+    # The person's version replaces the old one; it is not built from it, so it
+    # is not stale (found in M3-05).
+    assert version.state is ArtifactState.VALID
     # The implementation was built from the edited version.
     code = load_artifact_metadata(project / ".utux" / "meta" / "code-v001.json")
     assert code.input_artifacts == ("method-v002",)
