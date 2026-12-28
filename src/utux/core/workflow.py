@@ -113,6 +113,7 @@ from utux.workspace.atomic import atomic_write_text
 from utux.workspace.commits import check_commits, commit_stage, head_commit
 from utux.workspace.hashing import hash_file
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE, TRACES_DIRECTORY
+from utux.workspace.model_cache import ModelCache
 from utux.workspace.model_calls import LoggedModelCaller
 from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
 from utux.workspace.writer import writing_command
@@ -611,6 +612,8 @@ def _ask[T: BaseModel](
             answer = output.model_validate_json(unwrap_code_fence(content))
             if check is not None:
                 check(answer)
+            # Only an answer that passed its checks is kept in the cache.
+            context.caller.keep_last()
             return answer
         except ValidationError as error:
             problem = "; ".join(
@@ -1576,7 +1579,9 @@ def _thread(run_id: str) -> RunnableConfig:
 def _context(project: Path, services: WorkflowServices, run_id: str, commits: bool) -> _Context:
     config = load_project_config(project / CONFIG_FILE)
     log = EventLog(project / EVENT_LOG_FILE)
-    caller = LoggedModelCaller(log, services.provider, config.data_policy, config.budget)
+    caller = LoggedModelCaller(
+        log, services.provider, config.data_policy, config.budget, cache=ModelCache(project)
+    )
     return _Context(project, services, config, log, caller, run_id, commits)
 
 

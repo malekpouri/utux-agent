@@ -62,6 +62,8 @@ checks the files in it against their contracts (M2-17).
 """
 
 TRACES_DIRECTORY = ".utux/traces"
+MODEL_CACHE_DIRECTORY = ".utux/cache"
+"""The model answers of the project (ADR-0025, M3-04); kept out of git."""
 """The raw text of model answers that were not valid, one file per call."""
 
 ADR_0009_IGNORE_LINES = (
@@ -89,6 +91,7 @@ GITIGNORE_LINES = (
     ".utux/checkpoints.sqlite*",
     ".utux/lock",
     ".utux/staging/",
+    ".utux/cache/",
     ".*.tmp",
     *ADR_0009_IGNORE_LINES,
 )
@@ -97,7 +100,7 @@ GITIGNORE_LINES = (
 The exclude entries without `.gitkeep`, which git must track so that empty
 directories are kept, plus the checkpoint database with SQLite's `-wal`,
 `-shm` and `-journal` files beside it, the project lock, the staging area of
-a node that has not completed, the temporary files
+a node that has not completed, the model cache (M3-04), the temporary files
 of the atomic writer, and the lines of ADR-0009. `ignored_by_git` reads these
 same lines, so what `utux validate` treats as kept out of git is what
 `utux init` writes.

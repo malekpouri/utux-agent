@@ -105,3 +105,5 @@ uv run utux cache clear
 
 removes every entry. It takes a lock on the cache, `.lock` in the cache
 directory, not on a project, and refuses while another process holds it.
+`utux cache clear --project DIR` clears a project's model answers instead,
+and leaves this cache as it is ([The model cache](model-calls.md#the-model-cache)).
