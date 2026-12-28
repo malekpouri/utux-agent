@@ -80,7 +80,10 @@ uv run utux cost [DIRECTORY] [--json]
 It prints the known cost of the project against its budget, the number of
 calls made and refused, the local, failed-not-billed and unknown-cost
 calls, and the totals per stage and per actor. Every stage with a call or a
-budget is listed, in stage order, then the calls without a stage:
+budget is listed, in stage order, then the calls without a stage. Those
+come from commands outside a workflow run, `utux verify` and `utux model
+ping`, and are labelled so; `utux verify` is not a run and its calls have no
+stage (maintainer, 2026-12-28). The per-actor lines split them by step:
 
 ```text
 Known cost: 0.2156021 USD of a budget of 0.25 USD (0.0343979 USD left)
@@ -95,7 +98,7 @@ Per stage:
   literature: 0 USD, 2 calls, 1 failed, not billed, 1 of unknown cost
   methodology: 0.2 USD of a budget of 0.2 USD, exhausted, 4 calls, 2 local, not billed, 1 of unknown cost
   writing: 0 USD, 1 call, 1 failed, not billed, 1 refused
-  no stage: 0.0000021 USD, 2 calls, 1 failed, not billed
+  outside a run (utux verify, utux model ping): 0.0000021 USD, 2 calls, 1 failed, not billed
 
 Per actor:
   agent:ideator: 0.0156 USD, 4 calls, 1 of unknown cost

@@ -93,7 +93,8 @@ utux status [DIR]
 Reads the project and writes nothing; it does not take the project lock, so
 it can be read while a run holds it. It shows:
 
-- the last run, its mode and whether it commits, and where it is: running
+- the last workflow run, or "No workflow run yet." (`utux verify` is not a
+  workflow run), its mode and whether it commits, and where it is: running
   (a live `run` process holds the lock), paused at a request, paused with
   the request answered, stopped by a rejection, not finished, or finished;
 - the stage and node that started last, and whether that node finished;
@@ -109,6 +110,9 @@ it can be read while a run holds it. It shows:
   any. For exit status 137 with no reported limit, a note says that the
   process was killed and that this is often the memory limit. The note is
   only shown; the run manifest names no limit Docker did not report;
+- the last verification: when `utux verify` last checked a claim (the
+  latest `checked_at` of the ledger), the number of claims and how many
+  wait for review, or "Last verification: none";
 - the claims of the ledger, counted per status, and the claims waiting for
   human review, by id and text (M2-16, [utux verify](verify.md));
 - the known cost against the budget, as in `utux cost`;
@@ -124,6 +128,7 @@ Pending approvals:
     image: sha256:...
     read-only paths: code, inputs
     limits: cpus 2, memory 4096 MB, gpus 0, disk 1024 MB, processes 256, output 100 MB, timeout 3600 s
+Last verification: 2026-12-28T09:00:00Z, 4 claims, 1 waiting for review
 Claims: 3 verified, 1 insufficient_evidence
 Waiting for human review: 1
   C004: Method A reached 81.0 percent accuracy on dataset X.
