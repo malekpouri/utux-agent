@@ -1,6 +1,6 @@
 # ADR-0024: The reviewer contract
 
-- Status: Accepted (maintainer, 2026-12-28)
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context

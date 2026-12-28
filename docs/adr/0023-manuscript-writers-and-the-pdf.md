@@ -1,6 +1,6 @@
 # ADR-0023: The manuscript writers and the PDF
 
-- Status: Accepted (maintainer, 2026-12-28)
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context

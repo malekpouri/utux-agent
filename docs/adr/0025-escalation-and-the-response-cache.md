@@ -1,6 +1,6 @@
 # ADR-0025: Tier escalation and the model response cache
 
-- Status: Accepted (maintainer, 2026-12-28)
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context
