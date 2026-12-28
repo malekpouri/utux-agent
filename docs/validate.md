@@ -121,6 +121,14 @@ A `.gitignore` that lacks any of the lines of ADR-0009, or a missing
 naming the lines to add. Large inputs and run outputs might otherwise be
 committed. Projects created by `utux init` have the lines.
 
+When the model cache `.utux/cache/` exists ([The model cache](model-calls.md#the-model-cache)),
+`utux validate` asks git whether it ignores it (`git check-ignore`). If git
+does not, because the project's `.gitignore` lacks the line or the cache was
+committed, or if git cannot tell, as outside a git repository, the warning
+`model_cache_not_ignored` is given on `.utux/cache`: cached answers may hold
+source text that may not be redistributed. It is a warning, not a problem;
+the project stays valid. Without a cache there is no warning.
+
 ### Files kept out of git
 
 Under ADR-0009, files under `inputs/` other than `*.md`, and everything

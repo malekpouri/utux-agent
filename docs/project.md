@@ -137,7 +137,8 @@ to tell a missing file kept out of git from a missing tracked file
 existed needs them added by hand; `utux validate` warns until it has them. A
 stage commit never adds `.utux/traces/` or `.utux/cache/`, even without
 their lines. A project made before M3-04 lacks the `.utux/cache/` line; add
-it by hand.
+it by hand. `utux validate` warns while a cache exists that git does not
+ignore (`model_cache_not_ignored`, [Validating a project](validate.md)).
 
 ## Commands that write to a project
 

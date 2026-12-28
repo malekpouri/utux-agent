@@ -36,8 +36,9 @@ A run's model calls go through the project's cache, `.utux/cache/`
   ```
 
   It takes the cache's own lock, `.utux/cache/.lock`, not the project lock.
-- **Who does not use it:** `utux eval verify`, so each of an evaluation's
-  runs asks the models; `utux model ping`; and `utux verify`, whose ledger
+- **Who does not use it:** `utux eval verify`, which never reads or writes
+  it, so each of an evaluation's runs asks the models afresh and the runs
+  stay independent (protocol v0.1); `utux model ping`; and `utux verify`, whose ledger
   already skips claims whose text and sources have not changed.
 
 ## The event
