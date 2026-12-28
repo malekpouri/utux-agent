@@ -145,6 +145,16 @@
                 "numerator": 1,
                 "denominator": 2,
                 "value": 0.5
+              },
+              "expert_review": {
+                "claims": 0,
+                "tp": 0,
+                "fp": 0,
+                "fn": 0,
+                "precision": null,
+                "recall": null,
+                "f1": null,
+                "false_positive_rate": null
               }
             },
             "pairs": {
