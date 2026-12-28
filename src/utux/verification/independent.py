@@ -243,6 +243,7 @@ def assess_independently(
     s3_model: str,
     families: Mapping[str, str],
     same_model_baseline: bool = False,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> IndependentAssessment:
     """S5's own label and quote for each cited source with stored text.
 
@@ -289,7 +290,7 @@ def assess_independently(
                     ),
                     timeout_seconds=TIMEOUT_SECONDS,
                     temperature=0.0,
-                    max_output_tokens=MAX_OUTPUT_TOKENS,
+                    max_output_tokens=max_output_tokens,
                 ),
                 actor=ACTOR,
                 prompt_version=prompt.version,

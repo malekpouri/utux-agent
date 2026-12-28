@@ -227,7 +227,11 @@ def _parse(content: str) -> _Answer | str:
 
 
 def _ask(
-    claim: str, shown: dict[str, tuple[Passage, ...]], caller: ModelCaller, model: str
+    claim: str,
+    shown: dict[str, tuple[Passage, ...]],
+    caller: ModelCaller,
+    model: str,
+    max_output_tokens: int,
 ) -> _Answer:
     prompt = load_evidence_prompt()
     blocks = [f"<claim>\n{claim}\n</claim>"]
@@ -255,7 +259,7 @@ def _ask(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,
@@ -284,6 +288,7 @@ def localise_evidence(
     caller: ModelCaller,
     *,
     model: str,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Localisation:
     """The checked evidence of one claim in the stored texts of its cited sources.
 
@@ -300,7 +305,7 @@ def localise_evidence(
     for source in with_text:
         assert source.text is not None and source.record.stored_text is not None  # noqa: PT018
         shown[source.record.source_id] = retrieve(claim, source.text, source.record.stored_text)
-    answer = _ask(claim, shown, caller, model)
+    answer = _ask(claim, shown, caller, model, max_output_tokens)
     records = {s.record.source_id: s for s in with_text}
     discarded: Counter[str] = Counter()
     candidates: dict[tuple[str, str, int, int], EvidenceCandidate] = {}

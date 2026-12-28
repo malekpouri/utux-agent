@@ -195,11 +195,13 @@ def test_it_sees_the_claim_and_the_retrieved_passages_only() -> None:
     assert call["prompt_version"] == INDEPENDENT_PROMPT == "independent-assessment@2"
     assert f"<claim>\n{CLAIM}\n</claim>" in user.content
     assert f"[{PID}] Method A reached 81.0 percent accuracy on dataset X." in user.content
-    # Its signature takes no output of S2 to S4.
+    # Its signature takes no output of S2 to S4. The output limit is its own
+    # model's, from `models.output_limits` (maintainer, 2026-12-27).
     import inspect
 
     assert list(inspect.signature(assess_independently).parameters) == [
         "claim", "sources", "caller", "model", "s3_model", "families", "same_model_baseline",
+        "max_output_tokens",
     ]  # fmt: skip
 
 

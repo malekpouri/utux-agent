@@ -9,7 +9,9 @@ call; it writes under the caller's project lock.
   for S1 and S2, standard for S3 and S4, strong for S5. The tier's model
   comes from `models.tiers`. The family check of ADR-0021 runs on the
   models resolved for S3 and S5, and the run refuses to start when they
-  share a family (maintainer, 2026-12-01).
+  share a family (maintainer, 2026-12-01). Each request asks for its
+  model's output limit, `models.output_limits.<model>`, or else 4096
+  tokens (maintainer, 2026-12-27).
 - **Logged calls.** Every model call goes through the caller given, the
   project's `LoggedModelCaller` in a run, with the step's actor, prompt
   version and the run's id, so the data policy and the budget stop apply.
@@ -90,6 +92,7 @@ from utux.verification.claims import (
     ModelCaller,
     TextUnit,
     extract_claims,
+    output_limit,
 )
 from utux.verification.decide import ClaimVerdict, SourceInput, combine, decide_source
 from utux.verification.evidence import EVIDENCE_PROMPT, Localisation, localise_evidence, retrieve
@@ -432,6 +435,7 @@ def _run_steps(
         families=state.config.models.families,
         steps=steps,
         failed_references=failed,
+        output_limits=state.config.models.output_limits,
     )
     return outcome.verdict, outcome.evidence
 
@@ -487,8 +491,12 @@ def run_protocol(
     steps: dict[str, JsonValue],
     failed_references: Collection[str] = frozenset(),
     variant: ProtocolVariant = ProtocolVariant.FULL,
+    output_limits: Mapping[str, int] | None = None,
 ) -> ProtocolOutcome:
     """Run S2 to S6 for one claim against its stored sources, writing each step into `steps`.
+
+    Each step asks for its model's limit in `output_limits`, by model id, or
+    for the default (`output_limit`).
 
     `steps["_step"]` names the step running, so that a caller that catches a
     step's error can say which step failed. `variant` is for the gold-set
@@ -511,7 +519,17 @@ def run_protocol(
         for s in stored
         if s.text is not None and s.record.stored_text is not None
     }
-    found = localise_evidence(claim_text, stored, caller, model=models["verifier_s2"])
+
+    def limit(role: str) -> int:
+        return output_limit(models[role], output_limits)
+
+    found = localise_evidence(
+        claim_text,
+        stored,
+        caller,
+        model=models["verifier_s2"],
+        max_output_tokens=limit("verifier_s2"),
+    )
     steps["s2"] = _json({"retrieved": retrieved, "localisation": found})
     with_evidence = {c.source_id for c in found.candidates}
     labels: dict[str, SourceLabel] = {}
@@ -521,7 +539,12 @@ def run_protocol(
     if with_evidence:
         steps["_step"] = "s3"
         agreement = assess_agreement(
-            claim_text, found.candidates, stored, caller, model=models["verifier_s3"]
+            claim_text,
+            found.candidates,
+            stored,
+            caller,
+            model=models["verifier_s3"],
+            max_output_tokens=limit("verifier_s3"),
         )
         steps["s3"] = _json(agreement)
         labels = dict(agreement.sources)
@@ -535,7 +558,12 @@ def run_protocol(
                 for p in split_passages(s.text, s.record.stored_text)
             }
             scope = assess_scope(
-                claim_text, texts, agreement.pairs, caller, model=models["verifier_s4"]
+                claim_text,
+                texts,
+                agreement.pairs,
+                caller,
+                model=models["verifier_s4"],
+                max_output_tokens=limit("verifier_s4"),
             )
             steps["s4"] = _json(scope)
             for scoped in scope.pairs:
@@ -552,6 +580,7 @@ def run_protocol(
                 s3_model=models["verifier_s3"],
                 families=families,
                 same_model_baseline=variant is ProtocolVariant.SAME_MODEL,
+                max_output_tokens=limit("verifier_s5"),
             )
             steps["s5"] = _json(independent)
             secondary = {s.source_id: s.label for s in independent.sources}
@@ -821,6 +850,9 @@ def _verify_unit(
         s1,
         model=state.routing.models["verifier_s1"],
         first_number=state.next_claim,
+        max_output_tokens=output_limit(
+            state.routing.models["verifier_s1"], state.config.models.output_limits
+        ),
     )
     state.next_claim += len(extraction.claims)
     entries: list[ClaimLedgerEntry] = []

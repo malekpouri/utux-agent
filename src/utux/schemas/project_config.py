@@ -197,11 +197,17 @@ class Models(ContractPart):
     Both mappings are empty by default; the profile supplies what is not set.
     `families` declares a model's family by its id, for S5's independence
     (ADR-0021); a declared family wins over the id's vendor prefix.
+    `output_limits` gives a model's output limit by its id, for every request
+    to it; a model without one gets the default of 4096 tokens. A reasoning
+    model's reasoning counts towards the limit (maintainer, 2026-12-27).
     """
 
     tiers: dict[Tier, Annotated[str, Field(min_length=1)]] = Field(default_factory=dict)
     roles: dict[Identifier, Tier] = Field(default_factory=dict)
     families: dict[Annotated[str, Field(min_length=1)], Identifier] = Field(default_factory=dict)
+    output_limits: dict[Annotated[str, Field(min_length=1)], PositiveInt] = Field(
+        default_factory=dict
+    )
 
 
 class Workflow(ContractPart):

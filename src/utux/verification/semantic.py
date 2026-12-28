@@ -255,6 +255,7 @@ def assess_agreement(
     caller: ModelCaller,
     *,
     model: str,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Agreement:
     """Label each passage S2 found for a claim, and each source from its pairs.
 
@@ -305,7 +306,7 @@ def assess_agreement(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,

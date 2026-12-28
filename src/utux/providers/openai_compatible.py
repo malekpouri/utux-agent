@@ -555,13 +555,18 @@ def openrouter(
     """Return the OpenRouter provider: the client with OpenRouter's base URL.
 
     The key is read from `OPENROUTER_API_KEY` at each call. Every request
-    asks OpenRouter to report the cost of the call in `usage.cost`.
+    asks OpenRouter to report the cost of the call in `usage.cost`, and to
+    route it only to providers that do not collect user data:
+    `provider.data_collection` `deny`, which uses "only providers which do
+    not collect user data" (https://openrouter.ai/docs/features/provider-routing;
+    maintainer, 2026-12-27). A model with no such provider is refused by
+    OpenRouter, never sent elsewhere.
     """
     return OpenAICompatibleProvider(
         name="openrouter",
         base_url=OPENROUTER_BASE_URL,
         api_key_env=OPENROUTER_KEY_VARIABLE,
-        extra_body={"usage": {"include": True}},
+        extra_body={"usage": {"include": True}, "provider": {"data_collection": "deny"}},
         transport=transport,
         max_attempts=max_attempts,
         sleep=sleep,

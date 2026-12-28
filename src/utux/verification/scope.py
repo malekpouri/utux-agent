@@ -461,6 +461,7 @@ def assess_scope(
     caller: ModelCaller,
     *,
     model: str,
+    max_output_tokens: int = MAX_OUTPUT_TOKENS,
 ) -> Scope:
     """The scope flags of a claim against each passage S3 labelled `entails` or `partial`.
 
@@ -513,7 +514,7 @@ def assess_scope(
                 ),
                 timeout_seconds=TIMEOUT_SECONDS,
                 temperature=0.0,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
+                max_output_tokens=max_output_tokens,
             ),
             actor=ACTOR,
             prompt_version=prompt.version,

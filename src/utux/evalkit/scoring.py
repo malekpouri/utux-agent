@@ -126,7 +126,12 @@ from utux.schemas.project_config import Budget, ProjectConfig, load_project_conf
 from utux.schemas.source_record import Redistribution, SourceRecord, SourceVersion
 from utux.sources.passages import split_passages
 from utux.sources.store import StoredSource
-from utux.verification.claims import MAX_OUTPUT_TOKENS, OUTPUT_LIMIT_REACHED, ModelCaller
+from utux.verification.claims import (
+    MAX_OUTPUT_TOKENS,
+    OUTPUT_LIMIT_REACHED,
+    ModelCaller,
+    output_limit,
+)
 from utux.verification.decide import SourceInput, SourceVerdict, combine
 from utux.verification.evidence import FULL_TEXT_K, retrieval_settings
 from utux.verification.independent import redact_secrets, scrub_provider_text
@@ -499,12 +504,13 @@ class RunScore:
 
 @dataclass
 class ConfigurationSummary:
-    """A configuration's models and its runs."""
+    """A configuration's models, the output limit of each, and its runs."""
 
     configuration: Configuration
     models: Mapping[str, str]
     same_model_baseline: bool
     runs: list[RunScore] = field(default_factory=list)
+    output_limits: Mapping[str, int] = field(default_factory=dict)
 
     def _values(self, name: str) -> list[float]:
         return [v for run in self.runs if (v := run.value(name)) is not None]
@@ -524,6 +530,7 @@ class ConfigurationSummary:
         known = [run.cost.known_usd for run in self.runs]
         return {
             "models": dict(self.models),
+            "output_limits": dict(self.output_limits),
             "same_model_baseline": self.same_model_baseline,
             "runs": [run.to_json() for run in self.runs],
             "summary": {
@@ -1113,6 +1120,7 @@ def _protocol_claim(
     roles: Mapping[str, str],
     families: Mapping[str, str],
     variant: ProtocolVariant,
+    output_limits: Mapping[str, int],
 ) -> _ClaimOutput:
     steps: dict[str, JsonValue] = {}
     try:
@@ -1125,6 +1133,7 @@ def _protocol_claim(
             families=families,
             steps=steps,
             variant=variant,
+            output_limits=output_limits,
         )
     except _STEP_ERRORS as error:
         # The status is unverified; the steps that ran before the failure are still scored.
@@ -1146,7 +1155,11 @@ def _protocol_claim(
 
 
 def _baseline_claim(
-    claim: GoldClaim, stored: Sequence[StoredSource], caller: object, model: str
+    claim: GoldClaim,
+    stored: Sequence[StoredSource],
+    caller: object,
+    model: str,
+    output_limits: Mapping[str, int],
 ) -> _ClaimOutput:
     verdicts: list[SourceVerdict] = []
     inputs: list[SourceInput] = []
@@ -1154,7 +1167,13 @@ def _baseline_claim(
     for pair, source in zip(claim.pairs, stored, strict=True):
         assert source.text is not None
         try:
-            answer = label_claim(claim.text, source.text, caller, model=model)  # type: ignore[arg-type]
+            answer = label_claim(
+                claim.text,
+                source.text,
+                caller,  # type: ignore[arg-type]
+                model=model,
+                max_output_tokens=output_limit(model, output_limits),
+            )
         except (BaselineAnswerError, OutputLimitError, ModelProviderError) as error:
             failed = ClaimPrediction(ClaimStatus.UNVERIFIED, False, _failure_reason(error))
             return _ClaimOutput(
@@ -1360,7 +1379,9 @@ def _run(
             tracer = _TracingCaller(caller)
             before = caller.calls
             if configuration is Configuration.SINGLE_MODEL:
-                output = _baseline_claim(claim, stored, tracer, models["baseline"])
+                output = _baseline_claim(
+                    claim, stored, tracer, models["baseline"], config.models.output_limits
+                )
             else:
                 output = _protocol_claim(
                     claim,
@@ -1369,6 +1390,7 @@ def _run(
                     run_roles,
                     config.models.families,
                     _VARIANTS[configuration],
+                    config.models.output_limits,
                 )
             output.calls = tuple(tracer.calls)
             outputs[claim.claim_id] = output
@@ -1726,7 +1748,15 @@ def evaluate_release(
         atomic_write_text(looks, "".join(f"{line}\n" for line in previous) + look.to_json_line())
         report(f"Earlier test looks: {earlier_looks}")
     summaries = {
-        c: ConfigurationSummary(c, _models(c, roles), c is Configuration.SAME_MODEL)
+        c: ConfigurationSummary(
+            c,
+            _models(c, roles),
+            c is Configuration.SAME_MODEL,
+            output_limits={
+                model: output_limit(model, config.models.output_limits)
+                for model in sorted(set(_models(c, roles).values()))
+            },
+        )
         for c in chosen_configurations
     }
     has_system_generated = any(item.origin.value == "system_generated" for item in items)
