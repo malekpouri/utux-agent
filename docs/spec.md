@@ -97,13 +97,15 @@ A reviewer will ask why this is more than LangGraph, several models and retrieva
 
 A project can start from any of three inputs, alone or combined:
 
-| Entry mode | User provides | Pipeline starts at |
-| --- | --- | --- |
-| Question | A research question or topic | Ideation |
-| Hypothesis | An initial idea or hypothesis | Literature review, to test novelty |
-| Data | Personal datasets and research files, with a description | Ideation, constrained by the data |
+| Entry mode | User provides | File | Pipeline starts at |
+| --- | --- | --- | --- |
+| Question | A research question or topic | `inputs/question.md` | Ideation |
+| Hypothesis | An initial idea or hypothesis | `inputs/hypothesis.md` | Literature review, to test novelty |
+| Data | Personal datasets and research files, with a description | `inputs/data.md`, the description | Ideation, constrained by the data |
 
-A user can also supply any intermediate file by hand, for example their own methodology, and run only the later stages.
+**Combinations.** A question with data starts at ideation, constrained by the data. A hypothesis starts at the literature review also when a question or data is given with it; the feasibility check of stage 1 still runs against the data. Any other `inputs/*.md` file is context and does not decide the entry.
+
+A user can also supply any intermediate file by hand, for example their own methodology, and run only the later stages: `idea.md`, `literature.md`, `method.md` or `code/main.py`. The pipeline then starts at the stage after the one that owns the latest supplied file, in stage order, not by file time. The file is recorded as made by `human:<id>`, and passes the same gates and deterministic checks as a generated one. A file that an interrupted stage may have written is never recorded as a person's. With no input file of the table and no supplied file, a run is refused.
 
 ### Outputs
 

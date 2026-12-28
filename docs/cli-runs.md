@@ -14,11 +14,12 @@ names as the person's version; `utux validate` still reports it.
 ## utux run
 
 ```text
-utux run [DIR] [--from STAGE] [--to STAGE]
+utux run [DIR] [--from STAGE] [--to STAGE] [--by ID]
 ```
 
 Without `--from`, `utux run` resumes the last run if it is unfinished, and
-otherwise starts a new one. The stages of a run are `methodology`,
+otherwise starts a new one at the stage the project's files ask for
+([Where a run starts](run.md#where-a-run-starts)). The stages of a run are `methodology`,
 `implementation` and `experiment`; the analysis and the check after it
 belong to `experiment`.
 
@@ -29,10 +30,27 @@ belong to `experiment`.
   last run; an unfinished one is left as it is, and a later `utux run`
   resumes the new one. The stage works from the current versions of the
   files the earlier stages made: `method.md` for `implementation`, and
-  `method.md` and `code/main.py` for `experiment`. A file with no recorded
-  version, or a stale one, is refused before anything is written; a file
+  `method.md` and `code/main.py` for `experiment`. A missing file, or a
+  stale one, is refused before anything is written; a file
   changed by hand since its version is first recorded as a new version made
   by `human:unknown`, as on resume.
+
+- `--by ID` is your id, recorded as `human:<id>` on the files you supplied
+  by hand. It is your login name by default. It is not used when a run
+  resumes, or when you supplied no file.
+
+Before a new run starts, the command prints its first stage, the stages it
+does not run, and each file it records as yours:
+
+```text
+First stage: implementation (entry stage: implementation).
+Recorded as human:jane: method.md (method-v001)
+```
+
+```text
+First stage: methodology (entry stage: literature).
+Not run: literature (not built yet): novelty is not tested.
+```
 
 The command prints how the run ended and the known cost against the budget:
 
