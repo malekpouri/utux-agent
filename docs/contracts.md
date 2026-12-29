@@ -198,7 +198,7 @@ other kinds (codes `required_for_kind` and `not_allowed_for_kind`):
 | `path` | path inside the project; kinds `artifact` and `idea_finding` only | The file that holds the content |
 | `stage` | stage; null for kind `artifact` | The stage that was paused |
 | `refused_event_id` | event id; kinds `budget_exhausted` and `retry_limit` only | The event of the refused call. `utux validate` checks that it is in `events.jsonl` (`unknown_reference`) |
-| `finding` | code; kind `idea_finding` only | What stage 2 found, such as `close_match_same_data` or `not_feasible`. It may be absent from a request written before M3-08 |
+| `finding` | code; kind `idea_finding` only | What stage 2 found, such as `close_match_same_data`, `narrower_data` or `not_feasible`. It may be absent from a request written before M3-08 |
 | `question` | text; kind `idea_finding` only | The finding in words, and what each answer does. As `finding`, it may be absent |
 | `requested_by` | actor | Who asks |
 | `requested_at` | UTC timestamp | When the request was written |

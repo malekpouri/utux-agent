@@ -347,7 +347,7 @@ recorded as an `approval_answered` event by the person:
   The run continues with the edited version.
 
 **A finding about the idea.** When stage 2 finds a close match, or that a
-hypothesis is not feasible, `guided` mode asks the person with a request of
+hypothesis is not feasible or is wider than its data supports, `guided` mode asks the person with a request of
 kind `idea_finding` ([Stage 2](literature-review.md#what-is-done-with-it)). A
 version the person approves or saves there passes the idea gate too.
 

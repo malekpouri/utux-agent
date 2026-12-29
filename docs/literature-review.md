@@ -28,10 +28,16 @@ made by the person, so that approvals and staleness can name its version.
    `hypothesis_critic`, checks whether a person's hypothesis can be tested
    here. It cannot if the tools do not allow it, if it needs a package the
    pack's image lacks, or if the data that `inputs/data.md` describes is not
-   enough. Without `inputs/data.md` the data is "not described", which is
+   enough to run the test at all. Without `inputs/data.md` the data is "not described", which is
    reported and is not infeasible. A hypothesis that is not feasible is asked
    about in `guided` mode, and stops the run in `auto` mode
    (`idea_not_feasible`); both before any search.
+
+   The data can also be "narrower": it can run the test, but supports only a
+   narrower claim than the hypothesis states. The critic says what could be
+   concluded and does not rewrite the hypothesis. `guided` mode asks the
+   person before any search (`narrower_data`), and `auto` mode goes on. In both
+   the limit is stated in `literature.md` and given to the methodologist.
 2. **Queries.** The query writer writes one to four.
 3. **Searches.** Each query asks OpenAlex and arXiv for ten works. Searches do
    not use the cache, so the date shown is the date of the search. A failed
@@ -105,7 +111,7 @@ the artifact `search-vNNN`, built from the idea. Every field is required:
 | --- | --- | --- |
 | `schema_version` | integer | Currently `1` |
 | `idea_path`, `idea_artifact` | path, artifact id | The file and version searched for |
-| `feasibility` | `feasible`, `reason`, `data`, `data_reason`; or null | The check of a hypothesis; null for `idea.md` |
+| `feasibility` | `feasible`, `reason`, `data`, `data_reason`, `supported_claim`; or null | The check of a hypothesis; null for `idea.md`. `data` is `sufficient`, `narrower`, `insufficient` or `not_described`; `supported_claim` is given exactly for `narrower` (`required_with_narrower`, `not_allowed_unless_narrower`) |
 | `searches` | list of `source`, `query`, `searched_at`, `outcome` (`ok` or `failed`), `reason`, `results` | Every search, in order |
 | `works` | list of `identifiers`, `title`, `year`, `source_id`, `not_read_reason`, `judgement` | Every work found. One not read has the reason `no_abstract`, `not_found` or `fetch_failed` |
 | `score`, `verdict` | 0, 1, 2 or null; a verdict of the table above | A file whose score or verdict does not follow from its searches and works is refused (`does_not_follow`) |

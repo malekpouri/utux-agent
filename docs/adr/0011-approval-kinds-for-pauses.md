@@ -68,7 +68,7 @@ a `retry_limit` request names. Implemented in task M1-12.
 
 Decided by the maintainer on 2026-12-29 for task M3-08. Stage 2 can find that
 a close match of the idea exists, or that a person's hypothesis is not
-feasible. In `guided` mode the person decides, and the request is about one
+feasible, or states more than the described data can support. In `guided` mode the person decides, and the request is about one
 version of the idea.
 
 - The kind `idea_finding` names the artifact version, its content hash and
