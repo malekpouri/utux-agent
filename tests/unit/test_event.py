@@ -251,6 +251,9 @@ def test_event_types_are_the_ones_named_in_the_specification_and_the_plan() -> N
         # ADR-0026 (M3-05): an artifact marked stale, and one a person re-accepted.
         "artifact_stale",
         "artifact_reaccepted",
+        # M3-06: a file in doubt a person confirmed, and an unrecorded file kept.
+        "file_supplied",
+        "file_kept",
     }
 
 
@@ -542,6 +545,9 @@ def test_types_without_defined_keys_accept_only_an_empty_object() -> None:
             # M3-05; tested in test_staleness_events below.
             EventType.ARTIFACT_STALE,
             EventType.ARTIFACT_REACCEPTED,
+            # M3-06; tested in test_file_events below.
+            EventType.FILE_SUPPLIED,
+            EventType.FILE_KEPT,
         ):
             continue
         document = _with(type=kind.value, data={})
@@ -1053,3 +1059,41 @@ def test_run_started_names_its_entry_and_first_stage() -> None:
 def test_run_started_refuses_what_is_not_a_stage(key: str, value: object) -> None:
     data = {**_RUN_STARTED, "entry_stage": "ideation", "first_stage": "methodology", key: value}
     assert _problems(_with(type="run_started", data=data)) == [(f"data.{key}", "unknown_stage")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        (
+            "file_supplied",
+            {
+                "path": "code/main.py",
+                "content_hash": "sha256:" + "a" * 64,
+                "open_stage": "implementation",
+                "open_run": "e-000004",
+            },
+        ),
+        (
+            "file_kept",
+            {
+                "path": "code/main.py",
+                "content_hash": "sha256:" + "a" * 64,
+                "kept_path": ".utux/unrecorded/e-000004/code/main.py",
+            },
+        ),
+    ],
+)
+def test_file_events(kind: str, data: dict[str, str]) -> None:
+    """M3-06: every key required, the hash a content hash, the stage one of the six."""
+    assert Event.from_json(json.dumps(_with(type=kind, data=data))).data == data
+    for key in data:
+        missing = {k: v for k, v in data.items() if k != key}
+        assert [f for f, _ in _problems(_with(type=kind, data=missing))] == [f"data.{key}"]
+        assert f"data.{key}" in {f for f, _ in _problems(_with(type=kind, data={**data, key: ""}))}
+    assert _problems(_with(type=kind, data={**data, "content_hash": "abc"})) == [
+        ("data.content_hash", "string_pattern_mismatch")
+    ]
+    if "open_stage" in data:
+        assert _problems(_with(type=kind, data={**data, "open_stage": "analysis"})) == [
+            ("data.open_stage", "unknown_stage")
+        ]

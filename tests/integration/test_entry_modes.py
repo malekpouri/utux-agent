@@ -7,6 +7,8 @@ The model is scripted by role; nothing is executed. The people `jane` and
 import dataclasses
 import importlib
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -25,15 +27,17 @@ from workflow_scripts import (
 )
 
 from utux.cli import app
+from utux.core.approvals import answer_approval
 from utux.core.entry import RunStart
 from utux.core.workflow import resume_workflow, run_or_resume, run_workflow
 from utux.errors import MethodFormatError, RunPausedError, RunRefusedError
 from utux.events.log import EventLog
-from utux.schemas.approval import load_approval_request
+from utux.schemas.approval import Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactMetadata, load_artifact_metadata
 from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventType
 from utux.schemas.project_config import DataPolicy
+from utux.workspace.hashing import hash_file
 from utux.workspace.project import init_project
 from utux.workspace.validation import validate_project
 
@@ -306,7 +310,10 @@ def test_a_file_left_by_a_crash_is_never_attributed_to_a_person(
     _crash_before_the_code_sidecar(project, monkeypatch)
     with pytest.raises(RunRefusedError, match=r"code/main\.py") as caught:
         run_workflow(project, services(project), from_stage=Stage.EXPERIMENT, supplied_by="jane")
-    assert "interrupted" in str(caught.value)
+    message = str(caught.value)
+    assert "--supplied code/main.py" in message
+    # Finishing the last run replaces the file, and says where its copy goes.
+    assert ".utux/unrecorded/<run id>/code/main.py" in message
     assert not _has_sidecar(project, "code-v001")
     assert len(_events(project, EventType.RUN_STARTED)) == 1
 
@@ -338,15 +345,18 @@ def test_a_run_that_writes_the_file_again_goes_ahead(
     run_workflow(project, run_services, from_stage=Stage.IMPLEMENTATION, supplied_by="jane")
     assert _sidecar(project, "code-v001").created_by == "agent:implementer"
     assert (shown[0].supplied, shown[0].unattributed) == ((), ("code/main.py",))
+    # The scripted answer is the same text, so nothing was lost and nothing is kept.
+    assert _events(project, EventType.FILE_KEPT) == []
 
 
-def test_a_file_beside_an_unfinished_run_is_refused(project: Path) -> None:
+def test_a_file_beside_an_unfinished_run_is_the_persons(project: Path) -> None:
+    # The implementation never started, so it cannot have written the file.
     _write(project, "inputs/question.md")
     assert not run_workflow(project, services(project), to_stage=Stage.METHODOLOGY).finished
     _write(project, "code/main.py")
-    with pytest.raises(RunRefusedError, match=r"code/main\.py"):
-        run_workflow(project, services(project), from_stage=Stage.EXPERIMENT, supplied_by="jane")
-    assert not _has_sidecar(project, "code-v001")
+    run_workflow(project, services(project), from_stage=Stage.EXPERIMENT, supplied_by="jane")
+    assert _sidecar(project, "code-v001").created_by == "human:jane"
+    assert _events(project, EventType.FILE_SUPPLIED) == []
 
 
 def test_an_unattributed_file_is_nothing_to_start_from(
@@ -367,7 +377,193 @@ def test_a_refused_start_writes_nothing(project: Path) -> None:
     assert (project / "events.jsonl").read_bytes() == before
 
 
+# --supplied: a person confirms a file that is in doubt
+
+
+def test_a_person_confirms_a_file_in_doubt(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    _write(project, "code/main.py")
+    crashed = _events(project, EventType.RUN_STARTED)[0].event_id
+    # It starts a new run, though the last one could be resumed.
+    run_or_resume(project, services(project), supplied=("code/main.py",), supplied_by="jane")
+    assert _started(project) == ("experiment", "experiment")
+    assert _sidecar(project, "code-v001").created_by == "human:jane"
+    (event,) = _events(project, EventType.FILE_SUPPLIED)
+    assert (event.actor, event.stage) == ("human:jane", Stage.IMPLEMENTATION)
+    assert event.data == {
+        "path": "code/main.py",
+        "content_hash": hash_file(project / "code" / "main.py"),
+        "open_stage": "implementation",
+        "open_run": crashed,
+    }
+    assert validate_project(project).problems == ()
+
+
+@pytest.mark.parametrize(
+    ("path", "words"),
+    [
+        ("results.md", "idea.md, literature.md, method.md, code/main.py"),
+        ("../code/main.py", "idea.md, literature.md, method.md, code/main.py"),
+        ("idea.md", "does not exist"),
+        ("method.md", "not in doubt"),
+    ],
+)
+def test_supplied_refuses_what_is_not_in_doubt(
+    project: Path, monkeypatch: pytest.MonkeyPatch, path: str, words: str
+) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    before = (project / "events.jsonl").read_bytes()
+    with pytest.raises(RunRefusedError, match=re.escape(words)):
+        run_workflow(
+            project, services(project), supplied=("code/main.py", path), supplied_by="jane"
+        )
+    assert (project / "events.jsonl").read_bytes() == before
+    assert not _has_sidecar(project, "code-v001")
+
+
+def test_supplied_refuses_a_file_no_stage_can_have_written(project: Path) -> None:
+    _write(project, "method.md")
+    with pytest.raises(RunRefusedError, match="not in doubt"):
+        run_workflow(project, services(project), supplied=("method.md",), supplied_by="jane")
+
+
+# A file with no record is never destroyed
+
+
+def _kept(project: Path) -> tuple[str, str]:
+    """The kept path and content of the one file_kept event, checked against its hash."""
+    (event,) = _events(project, EventType.FILE_KEPT)
+    kept = str(event.data["kept_path"])
+    assert event.data["content_hash"] == hash_file(project / kept)
+    assert event.run_id is not None
+    assert kept.startswith(f".utux/unrecorded/{event.run_id}/{event.data['path']}")
+    return kept, (project / kept).read_text(encoding="utf-8")
+
+
+def _pause_at_the_method_gate(project: Path) -> None:
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("    method: false\n", "    method: null\n"), encoding="utf-8")
+    _write(project, "inputs/question.md")
+    with pytest.raises(RunPausedError):
+        run_workflow(project, services(project))
+
+
+def test_a_resumed_run_keeps_a_file_it_replaces(project: Path) -> None:
+    _pause_at_the_method_gate(project)
+    _write(project, "code/main.py")
+    answer_approval(project, "a-000001", Decision.APPROVE, person="jane")
+    steps: list[str] = []
+    run_services = dataclasses.replace(
+        services(project),
+        before_stage=lambda node: steps.append(f"before {node}"),
+        replacing_shown=lambda file: steps.append(f"replacing {file.path}"),
+        file_kept_shown=lambda file: steps.append(f"kept {file.path}"),
+    )
+    resume_workflow(project, run_services)
+    # Told before the stage runs, and again with the place when it is replaced.
+    assert steps[:3] == [
+        "replacing code/main.py",
+        "before implementation",
+        "kept code/main.py",
+    ]
+    assert _sidecar(project, "code-v001").created_by == "agent:implementer"
+    assert (project / "code" / "main.py").read_text(encoding="utf-8") != HAND_CODE
+    kept, content = _kept(project)
+    assert content == HAND_CODE
+    tracked = subprocess.run(
+        ["git", "-C", str(project), "ls-files"], capture_output=True, text=True, check=True
+    ).stdout
+    assert kept not in tracked
+    assert validate_project(project).problems == ()
+
+
+def test_a_new_run_keeps_a_file_in_doubt_that_it_replaces(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    _write(project, "code/main.py")
+    run_workflow(project, services(project), from_stage=Stage.IMPLEMENTATION, supplied_by="jane")
+    assert _kept(project)[1] == HAND_CODE
+
+
+def test_an_edit_not_yet_recorded_is_kept_too(project: Path) -> None:
+    # The edit is saved while the run is going, after its start recorded edits.
+    _write(project, "inputs/question.md", "code/main.py")
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY, supplied_by="jane")
+    shutil.rmtree(project / ".utux" / "cache")
+
+    def edit(node: str) -> None:
+        if node == "implementation":
+            (project / "code" / "main.py").write_text("synthetic = 'edit'\n", encoding="utf-8")
+
+    second = services(project, (METHOD, "synthetic = 2\n"), before_stage=edit)
+    run_workflow(project, second, from_stage=Stage.METHODOLOGY)
+    assert _kept(project)[1] == "synthetic = 'edit'\n"
+
+
+def test_two_files_kept_in_one_run_do_not_replace_each_other(project: Path) -> None:
+    _write(project, "inputs/question.md")
+    literal = "r2 = 0.97\n"  # routed back once, so the stage writes twice
+    edits = iter(("synthetic = 'first'\n", "synthetic = 'second'\n"))
+
+    def edit(node: str) -> None:
+        if node == "implementation":
+            _write(project, "code/main.py")
+            (project / "code" / "main.py").write_text(next(edits), encoding="utf-8")
+
+    run_workflow(project, services(project, (METHOD, literal, CODE), runs=2, before_stage=edit))
+    paths = [str(e.data["kept_path"]) for e in _events(project, EventType.FILE_KEPT)]
+    assert [(project / p).read_text(encoding="utf-8") for p in paths] == [
+        "synthetic = 'first'\n",
+        "synthetic = 'second'\n",
+    ]
+
+
+def test_a_recorded_file_is_replaced_without_a_copy(project: Path) -> None:
+    # The records of a run are added to results.jsonl, which has no sidecar.
+    _write(project, "inputs/question.md")
+    run_workflow(project, services(project))
+    shutil.rmtree(project / ".utux" / "cache")
+    run_workflow(project, services(project, (METHOD, "synthetic = 2\n")))
+    assert _events(project, EventType.FILE_KEPT) == []
+
+
 # utux run
+
+
+def test_utux_run_says_what_it_replaces_and_how_to_use_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pause_at_the_method_gate(project)
+    _write(project, "code/main.py")
+    answer_approval(project, "a-000001", Decision.APPROVE, person="jane")
+    code, output = _cli(monkeypatch, str(project))
+    assert code == 0, output
+    told = output.index("code/main.py has no record of its content, and the implementation stage")
+    assert "utux run" in output
+    assert "--from experiment" in output
+    assert "--supplied" not in output  # not in doubt, so --from is enough
+    assert told < output.index("Estimate before") < output.index("Kept: ")
+    assert _kept(project)[0] in output
+    assert hash_file(project / _kept(project)[0]) in output
+
+
+def test_utux_run_names_supplied_when_the_file_is_in_doubt(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    _write(project, "code/main.py")
+    code, output = _cli(monkeypatch, str(project))
+    assert code == 0, output
+    assert "--from experiment --supplied code/main.py" in output
+
+
+def test_utux_run_takes_supplied(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _crash_before_the_code_sidecar(project, monkeypatch)
+    code, output = _cli(monkeypatch, str(project), "--supplied", "code/main.py", "--by", "jane")
+    assert code == 0, output
+    assert "Recorded as human:jane: code/main.py (code-v001)" in output
 
 
 def _cli(monkeypatch: pytest.MonkeyPatch, *arguments: str) -> tuple[int, str]:
