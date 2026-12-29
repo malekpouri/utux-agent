@@ -40,7 +40,7 @@ Event types: `project_created`, `stage_start`, `stage_end`, `model_call`,
 `approval_answered`, `budget_warning`, `setting_changed`, `error`,
 `log_repaired`, `run_started`, `run_resumed`, `run_restarted`, `route_back`,
 `lock_removed`, `literature_call`, `mcp_server_approved`, `cost_estimate`,
-`artifact_stale`, `artifact_reaccepted`. An event with any
+`artifact_stale`, `artifact_reaccepted`, `file_supplied`, `file_kept`. An event with any
 other type is rejected.
 
 A `parent_id` must name an earlier event. An event that names itself has code
@@ -94,6 +94,8 @@ Each event type defines its keys. A missing key is reported as
 | `run_resumed` | none. Written when a run continues from its checkpoint |
 | `artifact_stale` | `artifact_id`, `path` and `changed` (non-empty text): the artifact marked stale, its path, and the version whose replacement made it stale; all required. One event per artifact newly marked, by `system:utux` (ADR-0026). See [Stale artifacts](artifact-metadata.md#stale-artifacts) |
 | `artifact_reaccepted` | `artifact_id` and `path` (non-empty text); both required. The actor is the person, `human:<id>`, who re-accepted the stale version with `utux accept` (ADR-0026) |
+| `file_supplied` | `path` (non-empty text), `content_hash` (content hash), `open_stage` (one of the six stages) and `open_run` (non-empty text), the stage and run that started and did not end, which left the file in doubt; all required. The actor is the person, `human:<id>`, who confirmed the file with `utux run --supplied` (M3-06) |
+| `file_kept` | `path` and `kept_path` (non-empty text), the file and its copy, and `content_hash` (content hash) of both; all required. Written before a stage replaces a file whose content no artifact version records ([How a run works](run.md#where-a-run-starts), M3-06) |
 | `run_restarted` | `changed_path` (non-empty text), `expected_hash` and `actual_hash` (content hash or null: null when the file is new, or gone); all required. The event's `stage` is the stage of the node the run restarts at |
 | every other type | none; `data` must be `{}` until the task that emits the type defines its keys |
 

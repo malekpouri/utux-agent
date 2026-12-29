@@ -191,14 +191,33 @@ stage. Then:
 - a file that has a sidecar is not a supplied file: a change to it is an
   edit, recorded as made by `human:unknown` (below).
 
-**A file is never recorded as a person's when a stage may have written it.**
-A stage moves its files into place before their sidecars, so a crash between
-the two leaves a file without one. If the last run is not finished, or the
-stage that owns the file started and did not end, the run is refused and
-names the file: remove it, finish the last run, or start with `--from` at
-the stage that writes it. In that last case the file is reported as not
-recorded, and is replaced. A run that a rejected budget or retry pause
-stopped is not finished either.
+**A file in doubt.** A stage moves its files into place before their
+sidecars, so a crash between the two leaves a file without one. A stage logs
+its `stage_start` before it writes and its `stage_end` after the move, so a
+file without a sidecar is in doubt while the last start of the stage that
+owns it, in any run, has no end. A run that only stopped before that stage,
+at a gate or after `--to`, leaves no doubt. A stage that failed before it
+wrote anything also has no end, so its file is in doubt too.
+
+A run refuses to start from a file in doubt and names it. Then either
+
+- confirm that it is yours, with `utux run DIR --supplied PATH`. The file is
+  recorded as made by you, and a `file_supplied` event holds its path and
+  hash, your id, and the stage and run that left the doubt; or
+- remove it; or
+- let the stage write it again, by finishing the last run with `utux run` or
+  with `--from` at that stage. Both replace the file, after copying it.
+
+**Content with no record is never destroyed.** Before a stage replaces a
+file that has no sidecar, or whose content is not that of its current
+version, the old content is copied to `.utux/unrecorded/<run id>/<path>`,
+which is not in git, and a `file_kept` event names the file, the copy and
+the hash. For example, a `code/main.py` added while the run waits at the
+method gate is copied before the implementation replaces it. No copy is made
+when the new content starts with the old, as when records are added to
+`results.jsonl`. When a run resumes, `utux run` first names each such file
+that it is going to replace, and the command that uses the file instead.
+utux never deletes the copies.
 
 ## Starting a run, and commits
 

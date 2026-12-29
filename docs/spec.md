@@ -105,7 +105,7 @@ A project can start from any of three inputs, alone or combined:
 
 **Combinations.** A question with data starts at ideation, constrained by the data. A hypothesis starts at the literature review also when a question or data is given with it; the feasibility check of stage 1 still runs against the data. Any other `inputs/*.md` file is context and does not decide the entry.
 
-A user can also supply any intermediate file by hand, for example their own methodology, and run only the later stages: `idea.md`, `literature.md`, `method.md` or `code/main.py`. The pipeline then starts at the stage after the one that owns the latest supplied file, in stage order, not by file time. The file is recorded as made by `human:<id>`, and passes the same gates and deterministic checks as a generated one. A file that an interrupted stage may have written is never recorded as a person's. With no input file of the table and no supplied file, a run is refused.
+A user can also supply any intermediate file by hand, for example their own methodology, and run only the later stages: `idea.md`, `literature.md`, `method.md` or `code/main.py`. The pipeline then starts at the stage after the one that owns the latest supplied file, in stage order, not by file time. The file is recorded as made by `human:<id>`, and passes the same gates and deterministic checks as a generated one. A file that an interrupted stage may have written is recorded as a person's only if they confirm it by name. A file with no record is copied before a stage replaces it. With no input file of the table and no supplied file, a run is refused.
 
 ### Outputs
 
@@ -282,6 +282,7 @@ my-project/
   .utux/lock                # [later] the project lock, held by a command that writes to the project
   .utux/staging/            # [later] the staging area of a stage that has not finished
   .utux/traces/             # [later] raw text of model answers that were not valid; kept out of git
+  .utux/unrecorded/         # [later] copies of files with no record that a stage replaced; kept out of git
   .utux/cache/              # [later] the project's model answers, by request hash (ADR-0025); kept out of git
   reproduce.sh              # [later]
 ```

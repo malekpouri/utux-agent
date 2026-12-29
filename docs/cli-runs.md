@@ -14,7 +14,7 @@ names as the person's version; `utux validate` still reports it.
 ## utux run
 
 ```text
-utux run [DIR] [--from STAGE] [--to STAGE] [--by ID]
+utux run [DIR] [--from STAGE] [--to STAGE] [--supplied PATH]... [--by ID]
 ```
 
 Without `--from`, `utux run` resumes the last run if it is unfinished, and
@@ -35,6 +35,11 @@ belong to `experiment`.
   changed by hand since its version is first recorded as a new version made
   by `human:unknown`, as on resume.
 
+- `--supplied PATH` confirms that a file is yours when an interrupted stage
+  may have written it ([Where a run starts](run.md#where-a-run-starts)), and
+  starts a new run. Give it once for each file. It takes `idea.md`,
+  `literature.md`, `method.md` or `code/main.py`, and is refused for a file
+  that does not exist or is not in doubt. `--by` alone confirms nothing.
 - `--by ID` is your id, recorded as `human:<id>` on the files you supplied
   by hand. It is your login name by default. It is not used when a run
   resumes, or when you supplied no file.
@@ -50,6 +55,14 @@ Recorded as human:jane: method.md (method-v001)
 ```text
 First stage: methodology (entry stage: literature).
 Not run: literature (not built yet): novelty is not tested.
+```
+
+Before a resumed run replaces a file that has no record, it says so and
+names the command that uses the file instead; when it replaces one, it
+prints where the copy is:
+
+```text
+Kept: code/main.py as .utux/unrecorded/e-000004/code/main.py (sha256:...)
 ```
 
 The command prints how the run ended and the known cost against the budget:
