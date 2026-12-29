@@ -787,9 +787,15 @@ def _ideation(
         # The feedback speaks about these ideas.
         given += "\n\nThe previous ideas, which were sent back:\n\n" + _texts(project, ["idea.md"])
     asked = _with_finding(context, state, "ideation", given)
-    verdicts: list[Verdict] = []
+    # Each verdict with the model that proposed and the one that judged.
+    verdicts: list[tuple[Verdict, str | None, str | None]] = []
+
+    def answered_by() -> str | None:
+        call = context.caller.last_event
+        return None if call is None else call.model
 
     def criticise(ideas: Ideas) -> None:
+        proposed_by = answered_by()
         critique = _ask(
             context,
             "ideation",
@@ -800,10 +806,14 @@ def _ideation(
         )
         verdict = judge(ideas, critique, packages)
         check_feasible(verdict)
-        verdicts.append(verdict)
+        verdicts.append((verdict, proposed_by, answered_by()))
 
     _ask(context, "ideation", "ideator", asked, Ideas, check=criticise)
-    atomic_write_text(staging.path("idea.md"), render_idea(verdicts[-1]))
+    verdict, proposed_by, judged_by = verdicts[-1]
+    atomic_write_text(
+        staging.path("idea.md"),
+        render_idea(verdict, proposed_by if proposed_by == judged_by else None),
+    )
     artifact = _record_artifact(
         project, staging, "idea", "idea.md", Stage.IDEATION, "agent:ideator", ()
     )

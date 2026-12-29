@@ -209,8 +209,11 @@ def _body(judged: Judged, why: str) -> str:
     )
 
 
-def render_idea(verdict: Verdict) -> str:
+def render_idea(verdict: Verdict, shared_model: str | None = None) -> str:
     """Write `idea.md`: the chosen idea, the others by rank, and those not feasible.
+
+    `shared_model` is the model that gave both accepted answers, if one did.
+    It is named, since the critique then does not come from another model.
 
     Raises:
         AnswerRejectedError: No candidate is feasible, so there is no idea to write.
@@ -234,5 +237,10 @@ def render_idea(verdict: Verdict) -> str:
             f"\n### {judged.candidate.title} ({judged.name})\n"
             f"\nHypothesis: {judged.candidate.hypothesis}\n"
             f"\nNot feasible: {' '.join(judged.reasons)}\n"
+        )
+    if shared_model is not None:
+        parts.append(
+            "\n## Models\n\nThe ideator and the idea critic used the same model, "
+            f"{shared_model}, so the critique does not come from an independent model.\n"
         )
     return "".join(parts)
