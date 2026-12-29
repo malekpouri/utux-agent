@@ -91,6 +91,7 @@ from utux.core.literature import (
     fetch_work,
     in_bibliography,
     judgement_of,
+    limit_text,
     match_reason,
     render_bibliography,
     render_literature,
@@ -1022,7 +1023,8 @@ def _methodology(
         "methodology",
         "The research question and the data description:\n\n"
         + _texts(project, _question_files(project))
-        + ("\n\nDesign the method for the chosen idea of idea.md." if idea == IDEA_FILE else ""),
+        + ("\n\nDesign the method for the chosen idea of idea.md." if idea == IDEA_FILE else "")
+        + _limit_of(project, idea),
     )
     plan = _ask(context, "methodology", "methodologist", asked, MethodPlan)
     atomic_write_text(staging.path("method.md"), render_method(plan))
@@ -1040,6 +1042,17 @@ def _methodology(
         "outputs": {"method.md": hash_file(staging.path("method.md"))},
         "artifacts": [artifact],
     }, {}
+
+
+def _limit_of(project: Path, idea: str | None) -> str:
+    """The limit stage 2 found for this version of the idea, for the methodologist."""
+    if idea is None or not (project / SEARCH_FILE).is_file():
+        return ""
+    search = load_literature_search(project / SEARCH_FILE)
+    if search.feasibility is None or (search.idea_artifact,) != _current_id(project, idea):
+        return ""
+    limit = limit_text(search.feasibility)
+    return f"\n\n{limit}" if limit else ""
 
 
 def _literature_id(project: Path) -> tuple[str, ...]:
@@ -1097,17 +1110,21 @@ def _log_error(context: _Context, stage: Stage, reason: str) -> None:
 
 IDEA_NOT_FEASIBLE = "idea_not_feasible"
 NOT_FEASIBLE = "not_feasible"
+NARROWER_DATA = "narrower_data"
 SEARCH_FAILED = "literature_search_failed"
 
 
 def _check_hypothesis(context: _Context, files: str) -> Feasibility:
     """Check that a person's hypothesis can be tested here, before any search.
 
-    If not, `guided` mode asks the person, and `auto` mode stops.
+    If not, `guided` mode asks the person, and `auto` mode stops. If the data
+    supports only a narrower claim, `guided` mode asks too, and `auto` mode
+    goes on; the limit is stated in `literature.md` and to the methodologist.
 
     Raises:
         IdeaNotFeasibleError: It cannot be tested here, in `auto` mode.
-        RunPausedError: It cannot, and the person has not approved this version.
+        RunPausedError: It cannot, or only a narrower claim can be tested, and
+            the person has not approved this version.
     """
     project, services = context.project, context.services
     packages = services.locked_packages(services.image_digest)
@@ -1125,10 +1142,17 @@ def _check_hypothesis(context: _Context, files: str) -> Feasibility:
         prompt_name="hypothesis_critic",
     )
     found = feasibility_of(answer, packages, data_described=described)
+    auto = context.config.oversight.mode is OversightMode.AUTO
+    limit = limit_text(found)
     if found.feasible:
+        if limit and not auto:
+            text = f"{limit}\n\nWhy: {found.data_reason}"
+            _pass_idea_finding(context, HYPOTHESIS_FILE, NARROWER_DATA, text)
         return found
     text = f"The hypothesis in {HYPOTHESIS_FILE} cannot be tested here: {found.reason}"
-    if context.config.oversight.mode is OversightMode.AUTO:
+    if limit:
+        text += f" {limit}"
+    if auto:
         _log_error(context, Stage.LITERATURE, IDEA_NOT_FEASIBLE)
         raise IdeaNotFeasibleError(
             f"{text} No search was made. Change the hypothesis or the project, or run in guided "

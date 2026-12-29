@@ -177,14 +177,36 @@ class Feasibility(ContractPart):
         feasible: The result, by fixed rules on the critic's answer.
         reason: Why.
         data: Whether the described data is enough; `not_described` without
-            `inputs/data.md`, which is reported and is not infeasible.
+            `inputs/data.md`, which is reported and is not infeasible;
+            `narrower` when it can run the test but supports only a narrower
+            claim than the hypothesis states, which is not infeasible either.
         data_reason: What the hypothesis needs of the data.
+        supported_claim: What could be concluded from the described data;
+            given exactly when `data` is `narrower`. Conclusions stay within it.
     """
 
     feasible: StrictBool
     reason: NonEmptyText
-    data: Literal["sufficient", "insufficient", "not_described"]
+    data: Literal["sufficient", "narrower", "insufficient", "not_described"]
     data_reason: NonEmptyText
+    supported_claim: NonEmptyText | None
+
+    @model_validator(mode="after")
+    def _claim_is_given_for_narrower_data(self) -> Self:
+        narrower = self.data == "narrower"
+        problems = []
+        if narrower and self.supported_claim is None:
+            problems.append(
+                field_problem(
+                    "required_with_narrower", "the narrower claim is stated", "supported_claim"
+                )
+            )
+        if not narrower and self.supported_claim is not None:
+            problems.append(
+                field_problem("not_allowed_unless_narrower", "must be null", "supported_claim")
+            )
+        raise_field_problems(type(self).__name__, problems)
+        return self
 
 
 class Verdict(StrEnum):

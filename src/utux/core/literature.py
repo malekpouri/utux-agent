@@ -25,9 +25,9 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Protocol
+from typing import Annotated, Literal, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from utux.errors import (
     AnswerRejectedError,
@@ -155,8 +155,15 @@ class HypothesisCheck(_Output):
     tools_feasible: Annotated[bool, Field(strict=True)]
     tools_reason: Text
     packages: tuple[Line, ...]
-    data: Literal["sufficient", "insufficient", "not_described"]
+    data: Literal["sufficient", "narrower", "insufficient", "not_described"]
     data_reason: Text
+    supported_claim: Text | None
+
+    @model_validator(mode="after")
+    def _claim_is_given_for_narrower_data(self) -> Self:
+        if (self.data == "narrower") != (self.supported_claim is not None):
+            raise ValueError('supported_claim is given exactly when data is "narrower"')
+        return self
 
 
 # The works ---------------------------------------------------------------------------------
@@ -493,7 +500,9 @@ def feasibility_of(
     It cannot when the critic says that the tools do not allow it, when it
     needs a package the image lacks, or when the described data is not
     enough. Without a data description the data is `not_described`, which is
-    reported and does not make it infeasible (maintainer, 2026-12-29).
+    reported and does not make it infeasible (maintainer, 2026-12-29). Nor
+    does data that supports only a narrower claim: the claim is kept as the
+    limit of what can be concluded.
     """
     present = {_package(p) for p in packages}
     missing = [p for p in answer.packages if _package(p) not in present]
@@ -508,6 +517,17 @@ def feasibility_of(
         reason=" ".join(against) or answer.tools_reason,
         data=data,
         data_reason=answer.data_reason,
+        supported_claim=answer.supported_claim if data == "narrower" else None,
+    )
+
+
+def limit_text(found: Feasibility) -> str:
+    """The limit the data puts on the conclusions, or an empty text."""
+    if found.supported_claim is None:
+        return ""
+    return (
+        "The described data supports only a narrower claim than the hypothesis states: "
+        f"{found.supported_claim}"
     )
 
 
@@ -825,6 +845,8 @@ def render_literature(
             f"{'Feasible' if found.feasible else 'Not feasible'}: {found.reason}\n",
             f"Data: {found.data.replace('_', ' ')}. {found.data_reason}\n",
         ]
+        if found.supported_claim is not None:
+            parts.append(f"Limit of the conclusions: {found.supported_claim}\n")
     near = nearest(search)
     if near:
         rows = []

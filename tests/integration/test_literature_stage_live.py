@@ -1,13 +1,13 @@
 """M3-08: two live tests of stage 2 on synthetic hypotheses (rule 7 of M3).
 
-The maintainer runs it before merge: `uv run pytest -m live
+The maintainer runs them before merge: `uv run pytest -m live
 tests/integration/test_literature_stage_live.py -s`. It needs
 `OPENROUTER_API_KEY` and runs the default models of the roles' tiers. The
 searches reach OpenAlex, arXiv and Crossref and need no key. The query text is
 written by the model from the synthetic hypothesis below. The second test stops at the
-feasibility check and makes no search. It uses no Docker.
+feasibility check and makes no search. Neither uses Docker.
 
-The test checks that real answers pass the schemas and the fixed rules, not
+The tests check that real answers pass the schemas and the fixed rules, not
 that the review is good. With `-s` it prints the calls, their cost and
 `literature.md`, for the maintainer to read.
 """
