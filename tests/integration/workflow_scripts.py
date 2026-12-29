@@ -83,6 +83,7 @@ class Raw:
 
     role: str
     text: str
+    finish_reason: FinishReason = FinishReason.STOP
 
 
 Reply = dict[str, object] | str | Raw
@@ -102,17 +103,17 @@ class RoleScriptedProvider:
     """
 
     def __init__(self, replies: Sequence[Reply], *, cost_usd: float = 0.0) -> None:
-        self._queues: dict[str, list[str]] = {
+        self._queues: dict[str, list[tuple[str, FinishReason]]] = {
             role: []
             for role in ("ideator", "idea_critic", "methodologist", "implementer", "analyst")
         }
         for reply in replies:
             if isinstance(reply, Raw):
-                self._queues[reply.role].append(reply.text)
+                self._queues[reply.role].append((reply.text, reply.finish_reason))
             elif isinstance(reply, dict):
-                self._queues["methodologist"].append(json.dumps(reply))
+                self._queues["methodologist"].append((json.dumps(reply), FinishReason.STOP))
             else:
-                self._queues["implementer"].append(json.dumps({"code": reply}))
+                self._queues["implementer"].append((json.dumps({"code": reply}), FinishReason.STOP))
         self._cost = cost_usd
         self._lock = threading.Lock()
         self.requests: list[ModelRequest] = []
@@ -129,11 +130,12 @@ class RoleScriptedProvider:
         found = _ROLE.match(request.messages[0].content)
         assert found is not None, "a request without a role line"
         role = found.group(1)
+        finish_reason = FinishReason.STOP
         with self._lock:
             self.requests.append(request)
             queue = self._queues[role]
             if queue:
-                content = queue.pop(0)
+                content, finish_reason = queue.pop(0)
             elif role == "analyst":
                 ids = _RECORD_ID.findall(request.messages[-1].content)
                 text = f"The synthetic line fits: [{ids[0]}]." if ids else "No records."
@@ -143,7 +145,7 @@ class RoleScriptedProvider:
         return ModelResponse(
             model=request.model,
             content=content,
-            finish_reason=FinishReason.STOP,
+            finish_reason=finish_reason,
             usage=Usage(tokens_in=1, tokens_out=1),
             cost_usd=self._cost,
         )
