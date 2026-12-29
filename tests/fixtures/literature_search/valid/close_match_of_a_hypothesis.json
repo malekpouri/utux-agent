@@ -6,7 +6,8 @@
     "feasible": true,
     "reason": "Synthetic: it trains in seconds.",
     "data": "not_described",
-    "data_reason": "Synthetic: there is no inputs/data.md."
+    "data_reason": "Synthetic: there is no inputs/data.md.",
+    "supported_claim": null
   },
   "searches": [
     {

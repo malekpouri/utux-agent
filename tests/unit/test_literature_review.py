@@ -330,6 +330,7 @@ def _check(**changed: Any) -> HypothesisCheck:
         "packages": ["NumPy"],
         "data": "sufficient",
         "data_reason": "The table has both columns.",
+        "supported_claim": None,
     }
     return HypothesisCheck.model_validate(answer | changed)
 
@@ -345,6 +346,42 @@ def test_the_hypothesis_is_feasible_by_fixed_rules() -> None:
         found = feasibility_of(_check(**wrong), packages, data_described=True)
         assert not found.feasible
         assert found.reason
+
+
+def test_data_that_supports_only_a_narrower_claim_is_feasible_with_its_limit() -> None:
+    claim = "What holds for this one table."
+    answer = _check(data="narrower", supported_claim=claim)
+    found = feasibility_of(answer, ("numpy",), data_described=True)
+    assert (found.feasible, found.data, found.supported_claim) == (True, "narrower", claim)
+    # What the tools do not allow stays infeasible, and keeps the limit.
+    answer = _check(data="narrower", supported_claim=claim, packages=["torch"])
+    found = feasibility_of(answer, ("numpy",), data_described=True)
+    assert (found.feasible, found.supported_claim) == (False, claim)
+    # Without a description there is nothing to say the data is narrower than.
+    found = feasibility_of(answer, ("numpy", "torch"), data_described=False)
+    assert (found.feasible, found.data, found.supported_claim) == (True, "not_described", None)
+
+
+def test_the_supported_claim_is_given_exactly_for_narrower_data() -> None:
+    for data, claim in (("narrower", None), ("sufficient", "A claim."), ("insufficient", "A.")):
+        with pytest.raises(ValidationError):
+            _check(data=data, supported_claim=claim)
+
+
+def test_the_critics_prompt_has_an_example_of_narrower_and_of_insufficient_data() -> None:
+    text = load_prompt(PROMPTS, "hypothesis_critic").text
+    examples = [
+        HypothesisCheck.model_validate(json.loads(part.split("\n\n", 1)[0]))
+        for part in text.split("for example:\n\n")[1:]
+    ]
+    assert [e.data for e in examples] == ["narrower", "insufficient"]
+    # Not the topic of the live test.
+    assert not {"forest", "logistic", "tabular"} & set(text.lower().split())
+
+
+def test_the_methodologist_keeps_within_the_limit_of_the_data() -> None:
+    text = " ".join(load_prompt(PROMPTS, "methodologist").text.split())
+    assert "supports only a narrower claim" in text
 
 
 def test_without_a_data_description_missing_data_is_reported_not_infeasible() -> None:
@@ -426,17 +463,17 @@ def test_data_match_has_the_three_values() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "model"),
+    ("name", "version", "model"),
     [
-        ("query_writer", Queries),
-        ("literature_judge", Judgements),
-        ("literature_review", Review),
-        ("hypothesis_critic", HypothesisCheck),
+        ("query_writer", 1, Queries),
+        ("literature_judge", 1, Judgements),
+        ("literature_review", 1, Review),
+        ("hypothesis_critic", 2, HypothesisCheck),
     ],
 )
-def test_each_prompt_shows_a_valid_example(name: str, model: Any) -> None:
+def test_each_prompt_shows_a_valid_example(name: str, version: int, model: Any) -> None:
     prompt = load_prompt(PROMPTS, name)
-    assert prompt.version == f"{name}@1"
+    assert prompt.version == f"{name}@{version}"
     assert "```" not in prompt.text
     assert "Answer with a single JSON object and nothing else" in prompt.text
     example = prompt.text.split("for example:\n\n", 1)[1].split("\n\n", 1)[0]

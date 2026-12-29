@@ -75,6 +75,7 @@ def _critic(**changed: Any) -> Raw:
         "packages": ["numpy"],
         "data": "sufficient",
         "data_reason": "Synthetic reason: the table is described.",
+        "supported_claim": None,
     }
     return Raw("hypothesis_critic", json.dumps(answer | changed))
 
@@ -519,6 +520,10 @@ def test_a_persons_hypothesis_with_a_close_match_pauses_and_says_what_answers_do
     assert request.question is not None
     for part in ("score 0 of 2", "approve", "reject", "edit", "literature.md"):
         assert part in request.question
+    # The review is written before the pause, so that the person can read it.
+    assert "score 0 of 2" in _literature(hypothesis)
+    assert (hypothesis / "references.bib").is_file()
+    assert _search(hypothesis).score == 0
     assert not (hypothesis / "method.md").exists()
     assert not (hypothesis / "idea.md").exists()
     assert validate_project(hypothesis).problems == ()
@@ -687,6 +692,58 @@ def test_auto_stops_before_any_search_when_the_hypothesis_is_not_feasible(
     # Resuming asks nothing and stops for the same reason.
     with pytest.raises(IdeaNotFeasibleError):
         resume_workflow(hypothesis, _with(hypothesis))
+
+
+CLAIM = "Synthetic claim: what holds for this one table."
+NARROWER = _critic(data="narrower", data_reason="There is one table.", supported_claim=CLAIM)
+
+
+def _limit_reached_the_method(project: Path, found: WorkflowServices) -> None:
+    (asked,) = _provider(found).of("methodologist")
+    assert f"supports only a narrower claim than the hypothesis states: {CLAIM}" in " ".join(
+        asked.messages[-1].content.split()
+    )
+    assert CLAIM in _literature(project)
+    feasibility = _search(project).feasibility
+    assert feasibility is not None
+    assert (feasibility.data, feasibility.supported_claim) == ("narrower", CLAIM)
+
+
+def test_narrower_data_pauses_before_any_search_and_approve_records_the_limit(
+    hypothesis: Path,
+) -> None:
+    sources = scripted_sources()
+    found = _with(hypothesis, NARROWER, sources=sources)
+    with pytest.raises(RunPausedError) as paused:
+        run_workflow(hypothesis, found, from_stage=Stage.LITERATURE)
+    request = _request(hypothesis, paused.value.approval_id)
+    assert (request.kind, request.finding) == (ApprovalKind.IDEA_FINDING, "narrower_data")
+    for part in (CLAIM, "There is one table.", "approve", "reject", "edit"):
+        assert part in str(request.question)
+    assert [s.calls for s in sources.values()] == [0, 0, 0]
+    answer_approval(hypothesis, request.approval_id, Decision.APPROVE, person="jane")
+    after = _with(hypothesis, *CLEAR)
+    assert resume_workflow(hypothesis, after).finished
+    _limit_reached_the_method(hypothesis, after)
+    assert (hypothesis / "inputs" / "hypothesis.md").read_text(encoding="utf-8") == HYPOTHESIS
+    assert len(_events(hypothesis, EventType.APPROVAL_REQUESTED)) == 1
+
+
+def test_auto_goes_on_with_narrower_data_and_states_the_limit(hypothesis: Path) -> None:
+    _auto(hypothesis)
+    found = _run(hypothesis, NARROWER, *CLEAR)
+    _limit_reached_the_method(hypothesis, found)
+    assert _events(hypothesis, EventType.ERROR) == []
+
+
+def test_a_limit_is_not_given_for_another_idea(hypothesis: Path) -> None:
+    _auto(hypothesis)
+    _run(hypothesis, NARROWER, *CLEAR)
+    (hypothesis / "inputs" / "hypothesis.md").write_text("Another synthetic one.\n", "utf-8")
+    found = _with(hypothesis)
+    run_workflow(hypothesis, found, from_stage=Stage.METHODOLOGY)
+    (asked,) = _provider(found).of("methodologist")
+    assert "The described data supports only a narrower claim" not in asked.messages[-1].content
 
 
 def test_without_data_md_missing_data_is_reported_and_the_run_goes_on(hypothesis: Path) -> None:
