@@ -1,0 +1,771 @@
+"""M3-08: stage 2 in the graph: search, novelty, and what happens to an idea.
+
+Until M3-09 `utux run` starts at the methodology, so these runs start through
+the library. The models are scripted by prompt, the literature sources are
+synthetic catalogs, nothing reaches the network and nothing is executed.
+"""
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_ideation_stage import _critique, _idea_gate_off, _ideas
+from typer.testing import CliRunner
+from utux.schemas.literature_search import (
+    SEARCH_FILE,
+    LiteratureSearch,
+    Verdict,
+    load_literature_search,
+)
+from workflow_scripts import (
+    CODE,
+    METHOD,
+    QUESTION,
+    Raw,
+    Reply,
+    RoleScriptedProvider,
+    configure_models,
+    services,
+    switch_gates_off,
+)
+
+from utux.cli import app
+from utux.core.approvals import answer_approval
+from utux.core.status import project_status
+from utux.core.workflow import (
+    WorkflowServices,
+    current_artifact,
+    resume_workflow,
+    run_workflow,
+)
+from utux.errors import (
+    AgentOutputError,
+    IdeaNotFeasibleError,
+    LiteratureSearchError,
+    LiteratureUnavailableError,
+    RunPausedError,
+    RunRefusedError,
+)
+from utux.events.log import EventLog
+from utux.interfaces.literature_source import FetchedSource, WorkMetadata
+from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
+from utux.schemas.artifact_metadata import ArtifactState
+from utux.schemas.claim_ledger import CheckedText
+from utux.schemas.common import Stage
+from utux.schemas.event import Event, EventStatus, EventType
+from utux.schemas.project_config import DataPolicy
+from utux.schemas.source_record import Author, SourceVersion
+from utux.sources.cache import ContentCache
+from utux.sources.scripted import ScriptedLiteratureSource, ScriptedWork
+from utux.sources.store import read_source, stored_passages
+from utux.verification.claims import citation_keys
+from utux.verification.document import text_units
+from utux.workspace.project import init_project
+from utux.workspace.validation import validate_project
+
+HYPOTHESIS = "Synthetic hypothesis: a line fits the synthetic table.\n"
+QUERY = Raw("query_writer", json.dumps({"queries": ["line fits"]}))
+DOWN = ScriptedWork(error=LiteratureUnavailableError("a synthetic outage"))
+
+
+def _work(number: int, *, text: bool = True, title: str | None = None) -> FetchedSource:
+    abstract = (
+        f"Synthetic work {number} asks if a line fits a table. "
+        "It uses the least squares method. The data is one synthetic table."
+    )
+    return FetchedSource(
+        metadata=WorkMetadata(
+            identifier=f"doi:10.0000/w{number}",
+            title=title or f"A line fits table number {number}",
+            authors=(Author(display_name="Ann Example"),),
+            year=2020,
+        ),
+        text=abstract if text else None,
+        checked_text=CheckedText.ABSTRACT if text else None,
+        source_version=SourceVersion.INDEX_ABSTRACT,
+        licence=None,
+        extraction_method="synthetic_catalog" if text else None,
+    )
+
+
+WORKS = tuple(_work(n) for n in range(1, 7))
+
+
+def _sources(
+    works: Sequence[FetchedSource] = WORKS,
+    crossref: Sequence[FetchedSource] | None = None,
+    **changed: ScriptedLiteratureSource,
+) -> dict[str, ScriptedLiteratureSource]:
+    return {
+        "openalex": ScriptedLiteratureSource(works, name="openalex"),
+        "arxiv": ScriptedLiteratureSource((), name="arxiv"),
+        "crossref": ScriptedLiteratureSource(
+            works if crossref is None else crossref, name="crossref"
+        ),
+    } | changed
+
+
+def _judge(count: int = 6, *, first: int = 1, shares: str = "", data: str = "not_stated") -> Raw:
+    """The judge's answer for a batch; its first work shares what `shares` names."""
+    works = []
+    for number in range(first, first + count):
+        close = number == first
+        quote = {"passage": f"W{number}.1", "quote": "asks if a line fits a table"}
+        method = {"passage": f"W{number}.2", "quote": "uses the least squares method"}
+        stated = {"passage": f"W{number}.3", "quote": "one synthetic table"}
+        works.append(
+            {
+                "id": f"W{number}",
+                "question": quote if close and "q" in shares else None,
+                "approach": method if close and "a" in shares else None,
+                "data": data if close else "not_stated",
+                "data_quote": stated if close and data != "not_stated" else None,
+            }
+        )
+    return Raw("literature_judge", json.dumps({"works": works}))
+
+
+def _review(passage: str = "W1.2", text: str = "Least squares is one way to fit a line.") -> Raw:
+    return Raw(
+        "literature_review",
+        json.dumps(
+            {
+                "statements": [{"text": text, "passages": [passage]}],
+                "gaps": [{"topic": "Tables", "passages": ["W1.1"], "open": "Larger tables."}],
+            }
+        ),
+    )
+
+
+def _critic(**changed: Any) -> Raw:
+    answer = {
+        "tools_feasible": True,
+        "tools_reason": "Synthetic reason: it is quick.",
+        "packages": ["numpy"],
+        "data": "sufficient",
+        "data_reason": "Synthetic reason: the table is described.",
+    }
+    return Raw("hypothesis_critic", json.dumps(answer | changed))
+
+
+CLEAR = (QUERY, _judge(), _review())
+CLOSE_SAME = (QUERY, _judge(shares="qa", data="same"), _review())
+CLOSE_OTHER = (QUERY, _judge(shares="qa", data="different"), _review())
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    config = tmp_path / "synthetic.gitconfig"
+    config.write_text(
+        "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    project = init_project(tmp_path / "p", budget_usd=5, data_policy=DataPolicy.LOCAL_ONLY)
+    (project / "inputs" / "question.md").write_text(QUESTION, encoding="utf-8")
+    (project / "inputs" / "data.md").write_text("The synthetic table.\n", encoding="utf-8")
+    configure_models(project)
+    _replace(
+        project,
+        "    standard: scripted/standard-model\n",
+        "    light: scripted/light-model\n    standard: scripted/standard-model\n"
+        "    strong: scripted/strong-model\n",
+    )
+    switch_gates_off(project)
+    _idea_gate_off(project)
+    return project
+
+
+@pytest.fixture
+def hypothesis(project: Path) -> Path:
+    (project / "inputs" / "question.md").unlink()
+    (project / "inputs" / "hypothesis.md").write_text(HYPOTHESIS, encoding="utf-8")
+    return project
+
+
+def _replace(project: Path, old: str, new: str) -> None:
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    config.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _auto(project: Path) -> None:
+    _replace(project, "  mode: guided\n", "  mode: auto\n")
+
+
+def _with(
+    project: Path,
+    *replies: Reply,
+    sources: dict[str, ScriptedLiteratureSource] | None = None,
+) -> WorkflowServices:
+    found = services(project, (*replies, METHOD, CODE))
+    found.literature = _sources() if sources is None else sources
+    return found
+
+
+def _run(
+    project: Path,
+    *replies: Reply,
+    start: Stage = Stage.LITERATURE,
+    to: Stage | None = None,
+    sources: dict[str, ScriptedLiteratureSource] | None = None,
+) -> WorkflowServices:
+    found = _with(project, *replies, sources=sources)
+    run_workflow(project, found, from_stage=start, to_stage=to)
+    return found
+
+
+def _pause(
+    project: Path, *replies: Reply, start: Stage = Stage.LITERATURE
+) -> tuple[ApprovalRequest, WorkflowServices]:
+    found = _with(project, *replies)
+    with pytest.raises(RunPausedError) as paused:
+        run_workflow(project, found, from_stage=start)
+    return _request(project, paused.value.approval_id), found
+
+
+def _request(project: Path, approval_id: str) -> ApprovalRequest:
+    return load_approval_request(project / "approvals" / f"{approval_id}.request.json")
+
+
+def _provider(found: WorkflowServices) -> RoleScriptedProvider:
+    assert isinstance(found.provider, RoleScriptedProvider)
+    return found.provider
+
+
+def _events(project: Path, kind: EventType) -> list[Event]:
+    return [e for e in EventLog(project / "events.jsonl") if e.type is kind]
+
+
+def _literature(project: Path) -> str:
+    return (project / "literature.md").read_text(encoding="utf-8")
+
+
+def _search(project: Path) -> LiteratureSearch:
+    return load_literature_search(project / SEARCH_FILE)
+
+
+def _nodes(project: Path) -> list[object]:
+    return [e.data["node"] for e in _events(project, EventType.STAGE_START)]
+
+
+# The stage
+
+
+def test_stage_2_reviews_the_idea_and_the_method_reads_the_review(project: Path) -> None:
+    found = _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION)
+    assert _nodes(project) == [
+        "ideation",
+        "literature",
+        "methodology",
+        "implementation",
+        "experiment",
+        "analysis",
+    ]
+    search = _search(project)
+    assert (search.idea_artifact, search.verdict, search.score) == (
+        "idea-v001",
+        Verdict.NO_MATCH,
+        2,
+    )
+    inputs = {
+        path: current_artifact(project, path).input_artifacts  # type: ignore[union-attr]
+        for path in (SEARCH_FILE, "literature.md", "references.bib", "method.md")
+    }
+    assert inputs == {
+        SEARCH_FILE: ("idea-v001",),
+        "literature.md": ("idea-v001", "search-v001"),
+        "references.bib": ("idea-v001", "search-v001"),
+        "method.md": ("idea-v001", "literature-v001"),
+    }
+    (asked,) = _provider(found).of("methodologist")
+    assert "No close match was found" in asked.messages[-1].content
+    assert validate_project(project).problems == ()
+
+
+def test_literature_md_names_the_queries_the_sources_the_date_and_the_works_read(
+    project: Path,
+) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    text = _literature(project)
+    date = _search(project).searches[0].searched_at[:10]
+    assert f"No close match was found in OpenAlex and arXiv on {date}" in text
+    assert "6 works were read" in text
+    assert "judged from their abstracts" in text
+    assert "| line fits | OpenAlex |" in text
+    assert "| line fits | arXiv |" in text
+    assert "is novel" not in text
+
+
+def test_every_statement_cites_a_stored_passage_by_id_in_a_form_the_support_check_reads(
+    project: Path,
+) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    passage = stored_passages(project, "doi:10.0000/w1")[1]
+    cited = f"Least squares is one way to fit a line. [@example2020, {passage.passage_id}]"
+    assert cited in _literature(project)
+    units = text_units(_literature(project), "literature.md", cited_only=True).units
+    assert [[key for key, _, _ in citation_keys(u.text)] for u in units] == [["example2020"]]
+    bib = (project / "references.bib").read_text(encoding="utf-8")
+    assert bib.count("@") == 1
+    assert "{example2020," in bib
+
+
+def test_each_stored_source_records_what_it_was_found_from(project: Path) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    for number in range(1, 7):
+        record = read_source(project, f"doi:10.0000/w{number}").record
+        assert record.found_from == ("idea-v001", "search-v001")
+
+
+def test_an_answer_that_quotes_what_no_passage_says_is_asked_again_one_tier_up(
+    project: Path,
+) -> None:
+    wrong = json.loads(_judge(shares="qa").text)
+    wrong["works"][0]["question"]["quote"] = "asks whether a line is enough"
+    replies = (QUERY, Raw("literature_judge", json.dumps(wrong)), _judge(), _review())
+    _run(project, _ideas(), _critique(), *replies, start=Stage.IDEATION, to=Stage.LITERATURE)
+    calls = [
+        e
+        for e in _events(project, EventType.MODEL_CALL)
+        if e.prompt_version == "literature_judge@1"
+    ]
+    assert {e.actor for e in calls} == {"agent:literature_reviewer"}
+    assert [(e.escalated_from, e.retry_reason) for e in calls] == [
+        (None, None),
+        ("standard", "quote_not_found"),
+    ]
+
+
+def test_works_are_judged_in_batches(project: Path) -> None:
+    works = tuple(_work(n) for n in range(1, 11)) + (_work(11), _work(12))
+    second = (Raw("query_writer", json.dumps({"queries": ["line fits", "table number"]})),)
+    # Ten results for each query: the second query finds the same first ten.
+    sources = _sources(works)
+    sources["arxiv"] = ScriptedLiteratureSource(works[10:], name="arxiv")
+    replies = (*second, _judge(10), _judge(2, first=11), _review())
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *replies,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=sources,
+    )
+    assert len(_search(project).works) == 12
+
+
+def test_a_reference_that_fails_the_existence_check_is_not_in_the_bibliography(
+    project: Path,
+) -> None:
+    other = _work(1, title="Quite another synthetic title")
+    sources = _sources(crossref=(other, *WORKS[1:]))
+    # The work whose reference failed is not offered to the reviewer.
+    replies = (QUERY, _judge(), _review("W1.2"), _review("W2.2"))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *replies,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=sources,
+    )
+    bib = (project / "references.bib").read_text(encoding="utf-8")
+    assert "10.0000/w2" in bib
+    assert "10.0000/w1" not in bib
+    assert "title_mismatch" in _literature(project)
+
+
+def test_searches_are_made_afresh_and_their_date_is_theirs(project: Path, tmp_path: Path) -> None:
+    sources = _sources()
+    for _ in range(2):
+        found = _with(project, _ideas(), _critique(), *CLEAR, sources=sources)
+        found.literature_cache = ContentCache(tmp_path / "cache")
+        run_workflow(project, found, from_stage=Stage.IDEATION, to_stage=Stage.LITERATURE)
+    calls = _events(project, EventType.LITERATURE_CALL)
+    searches = [e for e in calls if e.data["operation"] == "search"]
+    assert [e.data["cache_hit"] for e in searches] == [False] * 4
+    fetched = [e.data["cache_hit"] for e in calls if e.data["operation"] == "fetch"]
+    assert fetched == [False] * 6 + [True] * 6
+    assert {(e.stage, e.run_id is not None) for e in calls} == {(Stage.LITERATURE, True)}
+
+
+def test_the_estimate_covers_every_role_of_the_stage(hypothesis: Path) -> None:
+    found = _with(hypothesis, _critic(), *CLEAR)
+    shown: list[Any] = []
+    found.estimate_shown = shown.append
+    run_workflow(hypothesis, found, from_stage=Stage.LITERATURE, to_stage=Stage.LITERATURE)
+    # At most eight batches of ten works and one review; light, standard and
+    # strong for the query writer, two answers at each tier.
+    assert [(e.role, e.calls, e.upper_calls) for e in shown] == [
+        ("idea_critic", 1, 2),
+        ("query_writer", 1, 6),
+        ("literature_reviewer", 9, 36),
+    ]
+
+
+# Searches that fail
+
+
+def test_a_source_that_is_down_makes_the_result_incomplete(project: Path) -> None:
+    sources = _sources(arxiv=ScriptedLiteratureSource((), every_call=DOWN, name="arxiv"))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *CLEAR,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=sources,
+    )
+    search = _search(project)
+    assert (search.verdict, search.score) == (Verdict.INCOMPLETE, None)
+    text = _literature(project)
+    assert "incomplete" in text
+    assert "literature_unavailable" in text
+    assert "No close match was found" not in text
+
+
+def test_when_every_search_fails_the_stage_fails_and_resuming_tries_again(project: Path) -> None:
+    down = _sources(
+        openalex=ScriptedLiteratureSource((), every_call=DOWN, name="openalex"),
+        arxiv=ScriptedLiteratureSource((), every_call=DOWN, name="arxiv"),
+    )
+    with pytest.raises(LiteratureSearchError, match="every search failed"):
+        _run(project, _ideas(), _critique(), QUERY, start=Stage.IDEATION, sources=down)
+    (error,) = _events(project, EventType.ERROR)
+    assert error.status_reason == "literature_search_failed"
+    assert not (project / "literature.md").exists()
+    found = _with(project, _judge(), _review())
+    assert resume_workflow(project, found).finished
+    assert _search(project).score == 2
+
+
+def test_local_only_makes_no_search_and_says_so(project: Path) -> None:
+    sources = {
+        name: ScriptedLiteratureSource(WORKS, name=name, is_external=True)
+        for name in ("openalex", "arxiv", "crossref")
+    }
+    found = _run(project, _ideas(), _critique(), start=Stage.IDEATION, sources=sources)
+    assert _search(project).verdict is Verdict.NO_SEARCH
+    assert "no search was made" in _literature(project)
+    assert [s.calls for s in sources.values()] == [0, 0, 0]
+    assert _provider(found).of("query_writer") == []
+
+
+def test_too_few_works_read_is_no_score_and_unread_works_are_listed(project: Path) -> None:
+    works = (*WORKS[:4], *(_work(n, text=False) for n in range(5, 9)))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        QUERY,
+        _judge(4),
+        _review(),
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=_sources(works),
+    )
+    search = _search(project)
+    assert (search.verdict, search.score) == (Verdict.TOO_FEW_READ, None)
+    text = _literature(project)
+    assert "too few works read to judge" in text
+    assert "A line fits table number 7" in text
+    assert "no_abstract" in text
+
+
+# A generated idea
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_a_generated_idea_that_is_not_novel_goes_back_to_stage_1(project: Path, auto: bool) -> None:
+    if auto:
+        _auto(project)
+    replies = (_ideas(), _critique(), *CLOSE_SAME, _ideas("Second"), _critique(), *CLEAR)
+    found = _run(project, *replies, start=Stage.IDEATION)
+    (route,) = _events(project, EventType.ROUTE_BACK)
+    assert route.data == {
+        "from_stage": "literature",
+        "to_stage": "ideation",
+        "finding": "close_match_same_data",
+        "attempt": 1,
+        "cap": 2,
+    }
+    second = _provider(found).of("ideator")[1].messages[-1].content
+    # The reason, with the passage that shows it.
+    assert "asks if a line fits a table" in second
+    assert "uses the least squares method" in second
+    assert "A line fits table number 1" in second
+    assert _search(project).idea_artifact == "idea-v002"
+    assert _events(project, EventType.APPROVAL_REQUESTED) == []
+
+
+def test_the_route_back_stops_at_the_retry_cap(project: Path) -> None:
+    one = (_ideas(), _critique(), *CLOSE_SAME)
+    with pytest.raises(RunPausedError) as paused:
+        _run(project, *one, *one, *one, start=Stage.IDEATION)
+    assert _request(project, paused.value.approval_id).kind is ApprovalKind.RETRY_LIMIT
+    routes = [e.status for e in _events(project, EventType.ROUTE_BACK)]
+    assert routes == [EventStatus.OK, EventStatus.OK, EventStatus.REFUSED]
+
+
+def test_other_data_is_not_routed_back_the_person_decides(project: Path) -> None:
+    request, _ = _pause(project, _ideas(), _critique(), *CLOSE_OTHER, start=Stage.IDEATION)
+    assert _events(project, EventType.ROUTE_BACK) == []
+    assert (request.kind, request.finding, request.artifact_id) == (
+        ApprovalKind.IDEA_FINDING,
+        "close_match_other_data",
+        "idea-v001",
+    )
+
+
+@pytest.mark.parametrize("data", ["different", "not_stated"])
+def test_auto_goes_on_with_other_or_unstated_data(project: Path, data: str) -> None:
+    _auto(project)
+    replies = (_ideas(), _critique(), QUERY, _judge(shares="qa", data=data), _review())
+    _run(project, *replies, start=Stage.IDEATION)
+    assert _events(project, EventType.ROUTE_BACK) == []
+    assert "a known question and approach" in _literature(project)
+    assert ("applied to other data" in _literature(project)) is (data == "different")
+    assert (project / "results.md").is_file()
+
+
+# A person's idea
+
+
+def test_a_persons_hypothesis_with_a_close_match_pauses_and_says_what_answers_do(
+    hypothesis: Path,
+) -> None:
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    assert (request.kind, request.finding, request.path, request.stage) == (
+        ApprovalKind.IDEA_FINDING,
+        "close_match_same_data",
+        "inputs/hypothesis.md",
+        Stage.LITERATURE,
+    )
+    assert request.question is not None
+    for part in ("score 0 of 2", "approve", "reject", "edit", "literature.md"):
+        assert part in request.question
+    assert not (hypothesis / "method.md").exists()
+    assert not (hypothesis / "idea.md").exists()
+    assert validate_project(hypothesis).problems == ()
+    status = CliRunner().invoke(app, ["status", str(hypothesis)]).output
+    assert "close_match_same_data" in status
+
+
+def test_approve_keeps_the_idea_and_is_not_asked_again_for_this_version(hypothesis: Path) -> None:
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    answer_approval(hypothesis, request.approval_id, Decision.APPROVE, person="jane")
+    found = _with(hypothesis)
+    assert resume_workflow(hypothesis, found).finished
+    assert (hypothesis / "inputs" / "hypothesis.md").read_text(encoding="utf-8") == HYPOTHESIS
+    (asked,) = _provider(found).of("methodologist")
+    assert "score 0 of 2" in asked.messages[-1].content
+    # A new run finds the same match, and does not ask about this version again.
+    _run(hypothesis, *CLOSE_SAME)
+    assert len(_events(hypothesis, EventType.APPROVAL_REQUESTED)) == 1
+
+
+def test_a_changed_hypothesis_is_a_new_version_and_is_asked_about(hypothesis: Path) -> None:
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    answer_approval(hypothesis, request.approval_id, Decision.APPROVE, person="jane")
+    resume_workflow(hypothesis, _with(hypothesis))
+    (hypothesis / "inputs" / "hypothesis.md").write_text("Another synthetic one.\n", "utf-8")
+    second, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    assert (request.artifact_id, second.artifact_id) == ("hypothesis-v001", "hypothesis-v002")
+
+
+def test_reject_goes_back_to_stage_1_with_the_feedback(hypothesis: Path) -> None:
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    feedback = "Synthetic feedback: look at larger tables."
+    answer_approval(
+        hypothesis, request.approval_id, Decision.REJECT, person="jane", feedback=feedback
+    )
+    found = _with(hypothesis, _ideas(), _critique(), *CLEAR)
+    assert resume_workflow(hypothesis, found).finished
+    (route,) = _events(hypothesis, EventType.ROUTE_BACK)
+    assert (route.data["from_stage"], route.data["to_stage"]) == ("literature", "ideation")
+    asked = _provider(found).of("ideator")[0].messages[-1].content
+    assert feedback in asked
+    assert "A line fits table number 1" in asked
+    # The person's file stays; the idea built after it is the one reviewed.
+    assert (hypothesis / "inputs" / "hypothesis.md").read_text(encoding="utf-8") == HYPOTHESIS
+    assert _search(hypothesis).idea_path == "idea.md"
+    idea = current_artifact(hypothesis, "idea.md")
+    assert idea is not None
+    assert idea.input_artifacts == ("hypothesis-v001",)
+
+
+def test_a_rejection_is_acted_on_once(hypothesis: Path) -> None:
+    _replace(hypothesis, "    idea: false\n", "    idea: true\n")
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    answer_approval(
+        hypothesis, request.approval_id, Decision.REJECT, person="jane", feedback="Synthetic."
+    )
+    with pytest.raises(RunPausedError) as gate:
+        resume_workflow(hypothesis, _with(hypothesis, _ideas(), _critique()))
+    assert _request(hypothesis, gate.value.approval_id).path == "idea.md"
+    answer_approval(hypothesis, gate.value.approval_id, Decision.APPROVE, person="jane")
+    assert resume_workflow(hypothesis, _with(hypothesis, *CLEAR)).finished
+    assert len(_events(hypothesis, EventType.ROUTE_BACK)) == 1
+
+
+def test_edit_changes_the_idea_and_it_is_searched_again(hypothesis: Path) -> None:
+    request, _ = _pause(hypothesis, _critic(), *CLOSE_SAME)
+    (hypothesis / "inputs" / "hypothesis.md").write_text("An edited hypothesis.\n", "utf-8")
+    answer_approval(hypothesis, request.approval_id, Decision.EDIT, person="jane")
+    found = _with(hypothesis, _critic(), *CLEAR)
+    assert resume_workflow(hypothesis, found).finished
+    edited = current_artifact(hypothesis, "inputs/hypothesis.md")
+    assert edited is not None
+    assert (edited.artifact_id, edited.created_by) == ("hypothesis-v002", "human:jane")
+    assert _search(hypothesis).idea_artifact == "hypothesis-v002"
+    (asked,) = _provider(found).of("query_writer")
+    assert "An edited hypothesis." in asked.messages[-1].content
+
+
+def test_auto_keeps_a_persons_idea_and_shows_the_match(hypothesis: Path) -> None:
+    _auto(hypothesis)
+    _run(hypothesis, _critic(), *CLOSE_SAME)
+    assert _events(hypothesis, EventType.ROUTE_BACK) == []
+    assert not (hypothesis / "idea.md").exists()
+    assert "score 0 of 2" in _literature(hypothesis)
+    novelty = project_status(hypothesis).novelty
+    assert novelty is not None
+    assert "score 0 of 2" in novelty
+    assert "score 0 of 2" in CliRunner().invoke(app, ["status", str(hypothesis)]).output
+
+
+def test_a_supplied_idea_is_a_persons_idea(project: Path) -> None:
+    (project / "idea.md").write_text("A person's synthetic idea.\n", encoding="utf-8")
+    found = _with(project, *CLOSE_SAME)
+    with pytest.raises(RunPausedError) as paused:
+        run_workflow(project, found, from_stage=Stage.LITERATURE, supplied_by="jane")
+    request = _request(project, paused.value.approval_id)
+    assert (request.kind, request.path) == (ApprovalKind.IDEA_FINDING, "idea.md")
+
+
+def test_an_idea_edited_at_the_finding_is_not_asked_about_at_the_idea_gate(project: Path) -> None:
+    _replace(project, "    idea: false\n", "    idea: true\n")
+    (project / "idea.md").write_text("A person's synthetic idea.\n", encoding="utf-8")
+    with pytest.raises(RunPausedError) as gate:
+        run_workflow(project, _with(project), from_stage=Stage.LITERATURE, supplied_by="jane")
+    answer_approval(project, gate.value.approval_id, Decision.APPROVE, person="jane")
+    with pytest.raises(RunPausedError) as finding:
+        resume_workflow(project, _with(project, *CLOSE_SAME))
+    (project / "idea.md").write_text("The idea, edited.\n", encoding="utf-8")
+    answer_approval(project, finding.value.approval_id, Decision.EDIT, person="jane")
+    assert resume_workflow(project, _with(project, *CLEAR)).finished
+
+
+def test_an_older_generated_idea_never_replaces_a_new_hypothesis(project: Path) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    (project / "inputs" / "hypothesis.md").write_text(HYPOTHESIS, encoding="utf-8")
+    found = _run(project, _critic(), *CLEAR)
+    assert _search(project).idea_path == "inputs/hypothesis.md"
+    assert "Idea B" not in _provider(found).of("methodologist")[0].messages[-1].content
+
+
+# Feasibility of a hypothesis
+
+
+def test_a_hypothesis_that_is_not_feasible_pauses_before_any_search(hypothesis: Path) -> None:
+    sources = _sources()
+    found = _with(hypothesis, _critic(data="insufficient", data_reason="No such column."))
+    found.literature = sources
+    with pytest.raises(RunPausedError) as paused:
+        run_workflow(hypothesis, found, from_stage=Stage.LITERATURE)
+    request = _request(hypothesis, paused.value.approval_id)
+    assert request.finding == "not_feasible"
+    assert request.question is not None
+    assert "No such column." in request.question
+    assert [s.calls for s in sources.values()] == [0, 0, 0]
+    answer_approval(hypothesis, request.approval_id, Decision.APPROVE, person="jane")
+    assert resume_workflow(hypothesis, _with(hypothesis, *CLEAR)).finished
+    assert "No such column." in _literature(hypothesis)
+
+
+def test_a_hypothesis_that_is_not_feasible_can_be_rejected_or_edited(hypothesis: Path) -> None:
+    bad = _critic(tools_feasible=False, tools_reason="It needs a GPU.")
+    request, _ = _pause(hypothesis, bad)
+    (hypothesis / "inputs" / "hypothesis.md").write_text("An edited hypothesis.\n", "utf-8")
+    answer_approval(hypothesis, request.approval_id, Decision.EDIT, person="jane")
+    with pytest.raises(RunPausedError) as again:
+        resume_workflow(hypothesis, _with(hypothesis, bad))
+    answer_approval(
+        hypothesis, again.value.approval_id, Decision.REJECT, person="jane", feedback="Smaller."
+    )
+    found = _with(hypothesis, _ideas(), _critique(), *CLEAR)
+    assert resume_workflow(hypothesis, found).finished
+    assert "It needs a GPU." in _provider(found).of("ideator")[0].messages[-1].content
+
+
+def test_auto_stops_before_any_search_when_the_hypothesis_is_not_feasible(
+    hypothesis: Path,
+) -> None:
+    _auto(hypothesis)
+    sources = _sources()
+    found = _with(hypothesis, _critic(packages=["torch"]), sources=sources)
+    with pytest.raises(IdeaNotFeasibleError, match="torch"):
+        run_workflow(hypothesis, found, from_stage=Stage.LITERATURE)
+    assert [s.calls for s in sources.values()] == [0, 0, 0]
+    (error,) = _events(hypothesis, EventType.ERROR)
+    assert error.status_reason == "idea_not_feasible"
+    # Resuming asks nothing and stops for the same reason.
+    with pytest.raises(IdeaNotFeasibleError):
+        resume_workflow(hypothesis, _with(hypothesis))
+
+
+def test_without_data_md_missing_data_is_reported_and_the_run_goes_on(hypothesis: Path) -> None:
+    (hypothesis / "inputs" / "data.md").unlink()
+    _auto(hypothesis)
+    _run(hypothesis, _critic(data="insufficient"), *CLEAR)
+    assert "not described" in _literature(hypothesis)
+    feasibility = _search(hypothesis).feasibility
+    assert feasibility is not None
+    assert (feasibility.feasible, feasibility.data) == (True, "not_described")
+
+
+# Stale, refused, and the command line
+
+
+def test_an_edited_idea_makes_the_review_and_its_search_stale(project: Path) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION)
+    (project / "idea.md").write_text("Edited outside utux.\n", encoding="utf-8")
+    run_workflow(project, _with(project), from_stage=Stage.METHODOLOGY)
+    for path in ("literature.md", SEARCH_FILE):
+        found = current_artifact(project, path)
+        assert found is not None
+        assert found.state is ArtifactState.STALE
+
+
+def test_a_review_needs_an_idea_and_a_source(project: Path) -> None:
+    with pytest.raises(RunRefusedError, match=r"idea\.md"):
+        run_workflow(project, _with(project), from_stage=Stage.LITERATURE)
+    assert _events(project, EventType.RUN_STARTED) == []
+
+
+def test_a_failing_reviewer_writes_nothing(project: Path) -> None:
+    bad = Raw("literature_review", "not JSON")
+    with pytest.raises(AgentOutputError, match="literature_reviewer"):
+        _run(project, _ideas(), _critique(), QUERY, _judge(), bad, bad, start=Stage.IDEATION)
+    assert not (project / "literature.md").exists()
+    assert not (project / "sources" / "search").exists()
+
+
+def test_validate_checks_the_search_file_and_what_a_source_was_found_from(project: Path) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    (project / ".utux" / "meta" / "search-v001.json").unlink()
+    codes = {(p.field, p.code) for p in validate_project(project).problems}
+    assert ("found_from", "unknown_reference") in codes
+
+
+def test_the_command_line_does_not_start_at_the_literature_review_yet(project: Path) -> None:
+    result = CliRunner().invoke(app, ["run", str(project), "--from", "literature"])
+    assert result.exit_code == 1
+    assert "methodology, implementation and experiment" in result.output

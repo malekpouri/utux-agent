@@ -44,6 +44,7 @@ FIELDS = [
     "authors",
     "year",
     "venue",
+    "found_from",
 ]
 
 # One row per invalid fixture: file name, the field the error must name, and
@@ -59,6 +60,7 @@ INVALID: list[Row] = [
     ("url_not_http.json", "url", "string_pattern_mismatch"),
     ("retrieved_at_is_a_date_only.json", "retrieved_at", "utc_timestamp"),
     ("text_hash_elided.json", "text_hash", "string_pattern_mismatch"),
+    ("found_from_without_version.json", "found_from.0", "string_pattern_mismatch"),
     ("empty_source_id.json", "source_id", "string_too_short"),
     ("extraction_method_is_a_sentence.json", "extraction_method", "string_pattern_mismatch"),
     ("stored_text_without_hash.json", "text_hash", "required_with_text"),
