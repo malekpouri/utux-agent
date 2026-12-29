@@ -83,6 +83,7 @@ from utux.errors import (
     MethodFormatError,
     ModelProviderConfigError,
     NoRunToResumeError,
+    OutputLimitError,
     RoleFailedError,
     RunPausedError,
     RunRefusedError,
@@ -97,6 +98,7 @@ from utux.interfaces.model_provider import (
     MessageRole,
     ModelProvider,
     ModelRequest,
+    ModelResponse,
 )
 from utux.providers.profiles import models_for
 from utux.schemas.approval import (
@@ -124,6 +126,7 @@ from utux.schemas.run_manifest import (
     RunManifest,
     load_run_manifest,
 )
+from utux.verification.claims import OUTPUT_LIMIT_REACHED, complete_text, output_limit
 from utux.workspace import staleness
 from utux.workspace.atomic import atomic_write_text, sync, sync_directories
 from utux.workspace.commits import check_commits, commit_stage, head_commit
@@ -633,7 +636,7 @@ def _call(
     tier: Tier,
     retry_reason: str | None,
     escalated_from: Tier | None,
-) -> str:
+) -> ModelResponse:
     model = _model_of(context, role, tier)
     try:
         response = context.caller.call(
@@ -645,6 +648,7 @@ def _call(
                 ),
                 timeout_seconds=300.0,
                 temperature=0.0,
+                max_output_tokens=_output_limit(context, model),
             ),
             actor=f"agent:{role}",
             prompt_version=prompt.version,
@@ -655,7 +659,12 @@ def _call(
         )
     except BudgetExhaustedError as error:
         _pause_for_budget(context, node, error)
-    return response.content
+    return response
+
+
+def _output_limit(context: _Context, model: str) -> int:
+    """The limit of every request to a model, so that a provider holds no more credit for it."""
+    return output_limit(model, models_for(context.config).output_limits)
 
 
 def _ask[T: BaseModel](
@@ -668,7 +677,8 @@ def _ask[T: BaseModel](
 ) -> T:
     """Ask a role for its JSON answer, validate it, and ask again if it fails.
 
-    An answer that is not valid is asked once more at the same tier. A
+    An answer that is not valid, or that the output limit cut off, is asked
+    once more at the same tier; the two have different reasons. A
     rejection by the role's check is asked again one tier up, and at
     `strong` it stands (ADR-0025, M3-03). The start tier is one up per route
     back from the check after the experiment. The check may itself ask
@@ -687,11 +697,11 @@ def _ask[T: BaseModel](
     asked = inputs
     invalid_at_tier = 0
     while True:
-        content = _call(context, node, role, prompt, asked, tier, retry_reason, escalated_from)
+        response = _call(context, node, role, prompt, asked, tier, retry_reason, escalated_from)
         call = context.caller.last_event
         given = context.caller.last_answer()
         try:
-            answer = output.model_validate_json(unwrap_code_fence(content))
+            answer = output.model_validate_json(unwrap_code_fence(complete_text(response)))
             if check is not None:
                 check(answer)
             # Only an answer that passed its checks is kept in the cache.
@@ -699,6 +709,8 @@ def _ask[T: BaseModel](
             return answer
         except RoleFailedError:
             raise
+        except OutputLimitError as error:
+            problem, code = str(error), OUTPUT_LIMIT_REACHED
         except ValidationError as error:
             problem = "; ".join(
                 f"{'.'.join(str(p) for p in e['loc']) or 'answer'}: {e['msg']}"
@@ -709,18 +721,19 @@ def _ask[T: BaseModel](
             problem, code = str(error), error.code
         except AgentOutputError as error:
             problem, code = str(error), INVALID_STRUCTURED_OUTPUT
-        trace = _keep_trace(context, call, content)
+        trace = _keep_trace(context, call, response.content)
         asked = (
             inputs
             + "\n\nYour previous answer was not valid: "
             + problem
-            + "\nAnswer again with a single JSON object and nothing else."
+            + "\nAnswer again with a single JSON object and nothing else"
+            + (", and make it shorter." if code == OUTPUT_LIMIT_REACHED else ".")
         )
-        if code == INVALID_STRUCTURED_OUTPUT:
+        if code in (INVALID_STRUCTURED_OUTPUT, OUTPUT_LIMIT_REACHED):
             invalid_at_tier += 1
             if invalid_at_tier > 1:
                 break
-            retry_reason, escalated_from = INVALID_STRUCTURED_OUTPUT, None
+            retry_reason, escalated_from = code, None
             continue
         up = escalated_tier(role, tier)
         if up is None:
@@ -737,6 +750,12 @@ def _ask[T: BaseModel](
             data={"trace": trace},
         )
     )
+    if code == OUTPUT_LIMIT_REACHED:
+        model = _model_of(context, role, tier)
+        problem += (
+            f"; the limit is {_output_limit(context, model)}, and "
+            f"models.output_limits.{model} in {CONFIG_FILE} can raise it"
+        )
     raise RoleFailedError(
         f"the {role}'s answer was not valid, so the {node} stage failed: {problem}"
     )
