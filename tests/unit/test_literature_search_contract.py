@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from contract_checks import Row, check_invalid, check_round_trip, check_table, valid_paths
+
 from utux.schemas.literature_search import LiteratureSearch, load_literature_search
 
 CONTRACT = "literature_search"

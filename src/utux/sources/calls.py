@@ -46,7 +46,8 @@ _SEARCH_RESULT = TypeAdapter(tuple[WorkMetadata, ...])
 R = TypeVar("R")
 
 
-def _reason(error: LiteratureSourceError) -> str:
+def literature_reason(error: LiteratureSourceError) -> str:
+    """The `status_reason` of a failed literature call."""
     for kind, reason in STATUS_REASONS.items():
         if isinstance(error, kind):
             return reason
@@ -130,7 +131,7 @@ class LoggedLiteratureSource:
         try:
             result = run()
         except LiteratureSourceError as error:
-            log(EventStatus.ERROR, _reason(error))
+            log(EventStatus.ERROR, literature_reason(error))
             raise
         log(EventStatus.OK, None)
         if self._cache is not None:

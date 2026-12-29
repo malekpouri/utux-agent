@@ -90,7 +90,8 @@ def test_record_has_the_proposed_fields() -> None:
 
 
 def test_every_field_is_required() -> None:
-    for field in FIELDS:
+    # `found_from` came with M3-08; records written before stay valid.
+    for field in [f for f in FIELDS if f != "found_from"]:
         document = _record()
         del document[field]
         assert problems(SourceRecord, document) == [(field, "missing")]

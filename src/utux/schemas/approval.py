@@ -32,6 +32,7 @@ from utux.schemas.common import (
     Actor,
     ArtifactId,
     EventId,
+    Identifier,
     NonEmptyText,
     NonNegativeInt,
     PositiveInt,
@@ -53,16 +54,23 @@ class ApprovalKind(StrEnum):
     ARTIFACT = "artifact"
     BUDGET_EXHAUSTED = "budget_exhausted"
     RETRY_LIMIT = "retry_limit"
+    IDEA_FINDING = "idea_finding"
+
+
+ABOUT_A_FILE = (ApprovalKind.ARTIFACT, ApprovalKind.IDEA_FINDING)
+"""The kinds that are about one version of a file, and so can be answered with `edit`."""
+
+_VERSION = ("artifact_id", "content_hash")
 
 
 def _kind_problems(
     document: ContractDocument,
     kind: ApprovalKind,
-    bound: tuple[str, ...],
-    unbound: tuple[str, ...],
+    required_for: dict[ApprovalKind, tuple[str, ...]],
 ) -> list[InitErrorDetails]:
-    """Problems of fields that must be given for one kind and null for the others."""
-    required, null = (bound, unbound) if kind is ApprovalKind.ARTIFACT else (unbound, bound)
+    """Problems of fields that must be given for some kinds and null for the others."""
+    required = required_for[kind]
+    null = {name for names in required_for.values() for name in names} - set(required)
     problems = [
         field_problem("required_for_kind", f"must not be null for kind {kind.value}", name)
         for name in required
@@ -125,17 +133,21 @@ class ApprovalRequest(ContractDocument):
         approval_id: Id of the approval; the response carries the same id.
         kind: What the request is about.
         gate: The gate that asks. Kind `artifact` only, else null.
-        artifact_id: The artifact version to approve. Kind `artifact` only.
-        content_hash: Hash of the content to approve. Kind `artifact` only.
-        path: The file inside the project that holds the content. Kind
-            `artifact` only.
-        stage: The stage that was paused. Kinds `budget_exhausted` and
-            `retry_limit` only, else null.
+        artifact_id: The artifact version to approve. Kinds `artifact` and
+            `idea_finding` only.
+        content_hash: Hash of the content to approve, for the same kinds.
+        path: The file inside the project that holds the content, for the
+            same kinds.
+        stage: The stage that was paused. Null for kind `artifact`.
         refused_event_id: The event of the refused call, which the run
             repeats after `approve`. Kinds `budget_exhausted` and
             `retry_limit` only, else null.
         execution: The execution to approve: image, command, read-only paths
             and limits. Given exactly when the gate is `experiment_plan`.
+        finding: What stage 2 found about the idea, a stable code. Kind
+            `idea_finding` only, else null; absent before M3-08.
+        question: The finding in words, and what each answer does. Kind
+            `idea_finding` only, else null; absent before M3-08.
         requested_by: Who asks.
         requested_at: When the request was written.
     """
@@ -151,6 +163,8 @@ class ApprovalRequest(ContractDocument):
     stage: Stage | None
     refused_event_id: EventId | None
     execution: PlannedExecution | None
+    finding: Identifier | None = None
+    question: NonEmptyText | None = None
     requested_by: Actor
     requested_at: UtcTimestamp
 
@@ -159,8 +173,12 @@ class ApprovalRequest(ContractDocument):
         problems = _kind_problems(
             self,
             self.kind,
-            bound=("gate", "artifact_id", "content_hash", "path"),
-            unbound=("stage", "refused_event_id"),
+            {
+                ApprovalKind.ARTIFACT: ("gate", *_VERSION, "path"),
+                ApprovalKind.BUDGET_EXHAUSTED: ("stage", "refused_event_id"),
+                ApprovalKind.RETRY_LIMIT: ("stage", "refused_event_id"),
+                ApprovalKind.IDEA_FINDING: (*_VERSION, "path", "stage", "finding", "question"),
+            },
         )
         planned = self.gate is Gate.EXPERIMENT_PLAN
         if planned and self.execution is None:
@@ -190,11 +208,11 @@ class ApprovalResponse(ContractDocument):
         approval_id: The id of the request this answers.
         kind: The kind of the request, repeated.
         artifact_id: The artifact version the person saw, as in the request.
-            Null for a kind other than `artifact`.
+            Null for a kind that is not about a file.
         content_hash: The hash of the content the person saw, as in the
-            request. Null for a kind other than `artifact`.
-        decision: `approve`, `reject` or `edit`; `edit` for kind `artifact`
-            only.
+            request. Null for a kind that is not about a file.
+        decision: `approve`, `reject` or `edit`; `edit` only for a kind that
+            is about a file, `artifact` or `idea_finding`.
         answered_by: The person, as `human:<id>`.
         answered_at: When the answer was given.
         feedback: The person's remarks. Required for `reject`, else optional.
@@ -223,10 +241,12 @@ class ApprovalResponse(ContractDocument):
     @model_validator(mode="after")
     def _fields_follow_the_decision(self) -> Self:
         problems = _kind_problems(
-            self, self.kind, bound=("artifact_id", "content_hash"), unbound=()
+            self,
+            self.kind,
+            {kind: _VERSION if kind in ABOUT_A_FILE else () for kind in ApprovalKind},
         )
-        if self.decision is Decision.EDIT and self.kind is not ApprovalKind.ARTIFACT:
-            # Only an artifact can be edited; the edit fields are then not checked,
+        if self.decision is Decision.EDIT and self.kind not in ABOUT_A_FILE:
+            # Only a file can be edited; the edit fields are then not checked,
             # so that the one mistake is reported once.
             problems.append(
                 field_problem(
