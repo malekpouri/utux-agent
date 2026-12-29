@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from utux.errors import CommitError
-from utux.workspace.layout import MODEL_CACHE_DIRECTORY, TRACES_DIRECTORY
+from utux.workspace.layout import MODEL_CACHE_DIRECTORY, TRACES_DIRECTORY, UNRECORDED_DIRECTORY
 
 COMMIT_CHECK_FAILED = "commit_check_failed"
 COMMIT_CHECK_TIMEOUT = "commit_check_timeout"
@@ -126,9 +126,10 @@ def _git(project: Path, *arguments: str) -> str:
 def commit_stage(project: Path, message: str) -> str:
     """Commit every change of the project and return the commit's id.
 
-    `.utux/traces/` and `.utux/cache/` are never added, even in a project
-    whose `.gitignore` lacks the line: both hold model answers, which stay on
-    the machine (findings of M1-16, M3-04).
+    `.utux/traces/`, `.utux/cache/` and `.utux/unrecorded/` are never added,
+    even in a project whose `.gitignore` lacks the line: the first two hold
+    model answers, which stay on the machine (findings of M1-16, M3-04), the
+    third copies of files nothing records (M3-06).
 
     Raises:
         CommitError: git failed, for example because signing failed.
@@ -146,6 +147,7 @@ def commit_stage(project: Path, message: str) -> str:
         "--",
         TRACES_DIRECTORY,
         MODEL_CACHE_DIRECTORY,
+        UNRECORDED_DIRECTORY,
     )
     _git(project, "commit", "--quiet", "--allow-empty", "-m", message)
     return _git(project, "rev-parse", "HEAD").strip()

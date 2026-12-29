@@ -478,6 +478,22 @@ def test_a_resumed_run_keeps_a_file_it_replaces(project: Path) -> None:
     assert validate_project(project).problems == ()
 
 
+def test_a_copy_is_never_committed_without_its_gitignore_line(project: Path) -> None:
+    # A project made before M3-06 lacks the line.
+    ignore = project / ".gitignore"
+    text = ignore.read_text(encoding="utf-8")
+    ignore.write_text(text.replace(".utux/unrecorded/\n", ""), encoding="utf-8")
+    _pause_at_the_method_gate(project)
+    _write(project, "code/main.py")
+    answer_approval(project, "a-000001", Decision.APPROVE, person="jane")
+    resume_workflow(project, services(project))
+    tracked = subprocess.run(
+        ["git", "-C", str(project), "ls-files"], capture_output=True, text=True, check=True
+    ).stdout
+    assert "code/main.py" in tracked
+    assert _kept(project)[0] not in tracked
+
+
 def test_a_new_run_keeps_a_file_in_doubt_that_it_replaces(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -61,6 +61,8 @@ class EventType(StrEnum):
     COST_ESTIMATE = "cost_estimate"
     ARTIFACT_STALE = "artifact_stale"
     ARTIFACT_REACCEPTED = "artifact_reaccepted"
+    FILE_SUPPLIED = "file_supplied"
+    FILE_KEPT = "file_kept"
 
 
 class EventStatus(StrEnum):
@@ -131,6 +133,8 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     ),
     EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
     EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
+    EventType.FILE_SUPPLIED: ("path", "content_hash", "open_stage", "open_run"),
+    EventType.FILE_KEPT: ("path", "content_hash", "kept_path"),
 }
 
 # Keys of `data` that may be absent: events of the type written before the key
@@ -187,6 +191,8 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.COST_ESTIMATE: ("command",),
     EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
     EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
+    EventType.FILE_SUPPLIED: ("path", "content_hash", "open_run"),
+    EventType.FILE_KEPT: ("path", "content_hash", "kept_path"),
 }
 
 # Keys of `data` whose value must be true or false.
@@ -201,6 +207,8 @@ _HASH_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MCP_SERVER_APPROVED: ("manifest_hash", "binary_hash"),
     EventType.LOG_REPAIRED: ("fragment_hash",),
     EventType.CODE_EXECUTION: ("image_digest",),
+    EventType.FILE_SUPPLIED: ("content_hash",),
+    EventType.FILE_KEPT: ("content_hash",),
 }
 
 # Keys of `data` whose value must be an execution run id, `r` and at least three digits.
@@ -251,6 +259,7 @@ _OPTIONAL_CODE_KEYS: dict[EventType, tuple[str, ...]] = {
 # Keys of `data` whose value must be one of the six stages.
 _STAGE_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.RUN_STARTED: ("entry_stage", "first_stage"),
+    EventType.FILE_SUPPLIED: ("open_stage",),
 }
 
 # Keys of `_STAGE_KEYS` that may also be null.

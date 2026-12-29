@@ -5,6 +5,7 @@ import getpass
 import json
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -20,7 +21,7 @@ from utux.core.approvals import answer_approval
 from utux.core.entry import NOT_BUILT, NOT_RUN, RunStart
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
-from utux.core.workflow import StageEstimate, run_or_resume, run_stage
+from utux.core.workflow import ReplacedFile, StageEstimate, run_or_resume, run_stage
 from utux.errors import (
     ApprovalAnswerError,
     ArtifactAcceptError,
@@ -37,9 +38,10 @@ from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
 from utux.schemas.project_config import DataPolicy
-from utux.workspace.layout import EVENT_LOG_FILE
+from utux.workspace.layout import EVENT_LOG_FILE, UNRECORDED_DIRECTORY
 from utux.workspace.model_calls import ping_model
 from utux.workspace.project import init_project
+from utux.workspace.unrecorded import KeptFile
 from utux.workspace.validation import require_valid, validate_project
 from utux.workspace.writer import LOCK_FILE, LockState, repair_project_log, unlock_project
 
@@ -429,6 +431,15 @@ def run(
             "Default: your login name.",
         ),
     ] = None,
+    supplied: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--supplied",
+            metavar="PATH",
+            help="Confirm that this file is yours, when an interrupted stage may have written "
+            "it, and start a new run. Repeat it for each file.",
+        ),
+    ] = None,
 ) -> None:
     """Resume the last run if it is unfinished, else start a new one."""
     try:
@@ -438,6 +449,8 @@ def run(
         services = dataclasses.replace(
             services_for_run(directory),
             start_shown=_show_start,
+            replacing_shown=partial(_show_replacing, directory),
+            file_kept_shown=_show_kept,
             estimate_shown=_show_stage_estimate,
         )
         outcome = run_or_resume(
@@ -445,6 +458,7 @@ def run(
             services,
             from_stage=start,
             to_stage=stop,
+            supplied=tuple(supplied or ()),
             supplied_by=_login_name() if by is None else by,
         )
     except RunPausedError as paused:
@@ -493,8 +507,26 @@ def _show_start(start: RunStart) -> None:
     for path in start.unattributed:
         typer.echo(
             f"Not recorded as yours: {path}; an interrupted stage may have written it, and "
-            "this run writes it again."
+            f"this run replaces it, after copying it to {UNRECORDED_DIRECTORY}/."
         )
+
+
+def _show_replacing(directory: Path, file: ReplacedFile) -> None:
+    line = (
+        f"{file.path} has no record of its content, and the {file.stage.value} stage of this "
+        f"run will replace it, after copying it to {UNRECORDED_DIRECTORY}/."
+    )
+    if file.use_from is not None:
+        confirm = f" --supplied {file.path}" if file.in_doubt else ""
+        line += (
+            " To use your file instead, stop this command and run: "
+            f"utux run {directory} --from {file.use_from.value}{confirm}"
+        )
+    typer.echo(line)
+
+
+def _show_kept(file: KeptFile) -> None:
+    typer.echo(f"Kept: {file.path} as {file.kept_path} ({file.content_hash})")
 
 
 def _show_stage_estimate(estimate: StageEstimate) -> None:

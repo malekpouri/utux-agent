@@ -34,6 +34,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn, TypedDict
 
@@ -57,7 +58,7 @@ from utux.core.agents import (
     unwrap_code_fence,
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
-from utux.core.entry import RunStart, last_run, plan_start
+from utux.core.entry import STAGE_FILES, RunStart, files_in_doubt, plan_start
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -118,6 +119,7 @@ from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE, TRA
 from utux.workspace.model_cache import ModelCache
 from utux.workspace.model_calls import LoggedModelCaller
 from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
+from utux.workspace.unrecorded import KeptFile, is_unrecorded, keep_unrecorded
 from utux.workspace.writer import writing_command
 
 NODES = ("methodology", "implementation", "experiment", "analysis")
@@ -155,6 +157,10 @@ class WorkflowServices:
             the step must use; None leaves the check to the executor.
         start_shown: Called with where a new run starts, before it does;
             `utux run` prints it (M3-06).
+        replacing_shown: Called when a run resumes, before any stage runs,
+            with each unrecorded file the run is going to replace.
+        file_kept_shown: Called with the copy of an unrecorded file, before
+            a stage replaces the file.
         estimate_shown: Called with the estimate before a stage that asks a
             model; `utux run` prints it (M3-03).
         before_stage: Called with a node's name before it starts; tests use
@@ -174,7 +180,28 @@ class WorkflowServices:
     image_directory: Path | None = None
     inside_stage: Callable[[str, str], None] | None = None
     start_shown: Callable[[RunStart], None] | None = None
+    replacing_shown: Callable[["ReplacedFile"], None] | None = None
+    file_kept_shown: Callable[[KeptFile], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
+
+
+@dataclass(frozen=True)
+class ReplacedFile:
+    """A file with unrecorded content that a resumed run is going to replace.
+
+    Attributes:
+        path: The file.
+        stage: The stage that replaces it.
+        use_from: The stage to start a new run at to use the file instead,
+            or None if no stage starts from it.
+        in_doubt: Whether an interrupted stage may have written it, so that
+            using it also needs `--supplied`.
+    """
+
+    path: str
+    stage: Stage
+    use_from: Stage | None
+    in_doubt: bool
 
 
 @dataclass(frozen=True)
@@ -282,12 +309,19 @@ class _Staging:
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
-    def move_into_project(self) -> None:
+    def move_into_project(self, before_replace: Callable[[str, Path], None]) -> None:
+        """Move the files into the project, sidecars last.
+
+        `before_replace` is called with each file's path and its new content's
+        file before the project's own file is replaced.
+        """
         files = sorted(p for p in self.root.rglob("*") if p.is_file())
         sidecars = [p for p in files if p.relative_to(self.root).parts[:2] == (".utux", "meta")]
         for path in [p for p in files if p not in sidecars] + sidecars:
             target = self.project / path.relative_to(self.root)
             target.parent.mkdir(parents=True, exist_ok=True)
+            if path not in sidecars:
+                before_replace(path.relative_to(self.root).as_posix(), path)
             os.replace(path, target)
         shutil.rmtree(self.root)
         staging = self.project / STAGING_DIRECTORY
@@ -1022,6 +1056,29 @@ _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, R
 }
 
 
+def _keep_unrecorded(context: _Context, stage: Stage, path: str, incoming: Path) -> None:
+    """Copy a file no version records before a stage replaces it, and log it (M3-06)."""
+    kept = keep_unrecorded(context.project, context.run_id, path, incoming)
+    if kept is None:
+        return
+    context.log.append(
+        NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.FILE_KEPT,
+            status=EventStatus.OK,
+            run_id=context.run_id,
+            stage=stage,
+            data={
+                "path": kept.path,
+                "content_hash": kept.content_hash,
+                "kept_path": kept.kept_path,
+            },
+        )
+    )
+    if context.services.file_kept_shown is not None:
+        context.services.file_kept_shown(kept)
+
+
 def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
     def run_node(state: RunState) -> RunState:
         if context.services.before_stage is not None:
@@ -1051,7 +1108,7 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
         record, updates = _BODIES[node](context, state, staging)
         if context.services.inside_stage is not None:
             context.services.inside_stage(node, "staged")
-        staging.move_into_project()
+        staging.move_into_project(partial(_keep_unrecorded, context, stage))
         if context.services.inside_stage is not None:
             context.services.inside_stage(node, "moved")
         context.log.append(
@@ -1684,28 +1741,19 @@ def _record_input_edits(project: Path, node: str) -> None:
             mark_stale(project, current.artifact_id)
 
 
-def run_finished(project: Path, run_id: str) -> bool:
-    """Whether a run's checkpoint says it reached its end; False without a checkpoint."""
-    if not (project / CHECKPOINT_FILE).is_file():
-        return False
-    try:
-        values, _ = checkpointed_state(project, run_id)
-    except NoRunToResumeError:
-        return False
-    return bool(values.get("route_to") == END_ROUTE)
-
-
 def _plan_start(
-    project: Path, from_stage: Stage | None, to_stage: Stage | None, person: str | None
+    project: Path,
+    from_stage: Stage | None,
+    to_stage: Stage | None,
+    supplied: tuple[str, ...],
+    person: str | None,
 ) -> RunStart:
     """Where the run starts, once every file it needs is known to be usable."""
-    events = list(EventLog(project / EVENT_LOG_FILE))
-    last = last_run(events)
     start = plan_start(
         project,
-        events,
+        list(EventLog(project / EVENT_LOG_FILE)),
         from_stage=from_stage,
-        last_run_finished=last is None or run_finished(project, last),
+        supplied=supplied,
         person=person,
     )
     _check_stages(start.first_stage, to_stage)
@@ -1719,7 +1767,26 @@ def _plan_start(
 
 
 def _record_supplied(project: Path, start: RunStart) -> None:
-    """Record each supplied file as the person's; what it was built from is not known."""
+    """Record each supplied file as the person's; what it was built from is not known.
+
+    A file that was in doubt first gets the event of its confirmation.
+    """
+    for doubt in start.confirmed:
+        assert start.actor is not None
+        EventLog(project / EVENT_LOG_FILE).append(
+            NewEvent(
+                actor=start.actor,
+                type=EventType.FILE_SUPPLIED,
+                status=EventStatus.OK,
+                stage=doubt.file.stage,
+                data={
+                    "path": doubt.file.path,
+                    "content_hash": hash_file(project / doubt.file.path),
+                    "open_stage": doubt.file.stage.value,
+                    "open_run": doubt.run_id,
+                },
+            )
+        )
     for file in start.supplied:
         assert start.actor is not None
         _record_artifact(project, None, file.name, file.path, file.stage, start.actor, ())
@@ -1731,6 +1798,7 @@ def run_workflow(
     *,
     from_stage: Stage | None = None,
     to_stage: Stage | None = None,
+    supplied: tuple[str, ...] = (),
     supplied_by: str | None = None,
 ) -> RunOutcome:
     """Start a new run, under the project lock.
@@ -1748,6 +1816,8 @@ def run_workflow(
             made; one changed by hand is first recorded as a new version.
         to_stage: The stage after which the run stops, unfinished; None
             runs to the end.
+        supplied: Paths of files in doubt, which an interrupted stage may
+            have written, that the person confirms as their own.
         supplied_by: The id of the person, needed when a stage's file was
             supplied by hand; it is recorded as made by `human:<id>`.
 
@@ -1764,12 +1834,12 @@ def run_workflow(
         _check_stages(from_stage, to_stage)
     # Refused before anything is written, setting changes included, if it can
     # be known already; decided again below, under the lock.
-    _plan_start(project, from_stage, to_stage, supplied_by)
+    _plan_start(project, from_stage, to_stage, supplied, supplied_by)
     with writing_command(project, "run"):
         # Files win (ADR-0026): what changed by hand is a new version, and what
         # was built from the old one is stale. Then the inputs are checked again.
         staleness.detect_edits(project)
-        planned = _plan_start(project, from_stage, to_stage, supplied_by)
+        planned = _plan_start(project, from_stage, to_stage, supplied, supplied_by)
         start = _FIRST_NODE[planned.first_stage]
         config = load_project_config(project / CONFIG_FILE)
         log = EventLog(project / EVENT_LOG_FILE)
@@ -1919,9 +1989,10 @@ def resume_workflow(
             _record_edits(project, state)
             rejection = _rejected_gate(context)
             restart = None if rejection is not None else _restart_point(project, state)
+            next_position = len(NODES) if upcoming == CHECK_NODE else NODES.index(upcoming)
             if rejection is not None:
                 approval_id, node = rejection
-                position = NODES.index(node)
+                position = next_position = NODES.index(node)
                 _route_after_rejection(context, node)
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
                 as_node = NODES[position - 1] if position else START
@@ -1937,6 +2008,7 @@ def resume_workflow(
                 )
             if restart is not None:
                 position, node, path, expected, actual = restart
+                next_position = position
                 log.append(
                     NewEvent(
                         actor=SYSTEM_ACTOR,
@@ -1954,6 +2026,7 @@ def resume_workflow(
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
                 as_node = NODES[position - 1] if position else START
                 app.update_state(_thread(run_id), {"stages": kept}, as_node=as_node)
+            _show_replacing(context, next_position)
             final = app.invoke(
                 None, _thread(run_id), interrupt_after=_interrupt(to_stage), durability="sync"
             )
@@ -1967,19 +2040,26 @@ def run_or_resume(
     *,
     from_stage: Stage | None = None,
     to_stage: Stage | None = None,
+    supplied: tuple[str, ...] = (),
     supplied_by: str | None = None,
 ) -> RunOutcome:
     """What `utux run` does: resume the last run if it is unfinished, else start one.
 
     With `from_stage`, a new run starts at that stage, whatever the state of
-    the last run; an unfinished one is left as it is.
+    the last run; an unfinished one is left as it is. With `supplied` a new
+    run starts too.
 
     Raises:
         As `run_workflow` and `resume_workflow`.
     """
-    if from_stage is not None:
+    if from_stage is not None or supplied:
         return run_workflow(
-            project, services, from_stage=from_stage, to_stage=to_stage, supplied_by=supplied_by
+            project,
+            services,
+            from_stage=from_stage,
+            to_stage=to_stage,
+            supplied=supplied,
+            supplied_by=supplied_by,
         )
     try:
         return resume_workflow(project, services, to_stage=to_stage)
@@ -2064,6 +2144,36 @@ def _record_edits(project: Path, state: RunState) -> None:
             )
             # What was built from the replaced version is stale (ADR-0026).
             mark_stale(project, current.artifact_id)
+
+
+_REPLACES = {
+    "methodology": "method.md",
+    "implementation": "code/main.py",
+    "analysis": "results.md",
+}
+"""The file each node replaces; the experiment writes a new directory."""
+
+
+def _show_replacing(context: _Context, position: int) -> None:
+    """Tell the person which unrecorded files the nodes from `position` on replace."""
+    show = context.services.replacing_shown
+    if show is None:
+        return
+    in_doubt = {d.file.path for d in files_in_doubt(context.project, list(context.log))}
+    owned = {file.path for file in STAGE_FILES}
+    for node in NODES[position:]:
+        path = _REPLACES.get(node)
+        if path is None or not is_unrecorded(context.project, path):
+            continue
+        following = NODES[NODES.index(node) + 1] if path in owned else None
+        show(
+            ReplacedFile(
+                path=path,
+                stage=STAGE_OF[node],
+                use_from=None if following is None else STAGE_OF[following],
+                in_doubt=path in in_doubt,
+            )
+        )
 
 
 def _restart_point(
