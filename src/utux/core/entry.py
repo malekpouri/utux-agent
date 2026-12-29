@@ -46,8 +46,8 @@ DATA_FILE = "inputs/data.md"
 STAGES = tuple(Stage)
 """The six stages, in order."""
 
-NOT_BUILT = (Stage.IDEATION, Stage.LITERATURE)
-"""The stages before the first one a run has, until M3-09."""
+NOT_IN_RUN = (Stage.IDEATION, Stage.LITERATURE)
+"""The stages an inferred entry skips until M3-09, when they join `utux run`."""
 
 NOT_RUN = {
     Stage.IDEATION: (
@@ -234,7 +234,7 @@ def plan_start(
         entry = STAGES[STAGES.index(by_hand[-1]) + 1]
     first = from_stage
     if first is None:
-        first = Stage.METHODOLOGY if entry is None or entry in NOT_BUILT else entry
+        first = Stage.METHODOLOGY if entry is None or entry in NOT_IN_RUN else entry
     position = STAGES.index(first)
     # Without --from an unsafe file could decide the entry, so any is refused;
     # with it, only one the run would read rather than write again.
@@ -248,7 +248,7 @@ def plan_start(
             "--from, or finish the last run with utux run: the last two replace the file, "
             f"after copying it to {UNRECORDED_DIRECTORY}/<run id>/{doubt.path}"
         )
-    if entry is None and from_stage in (None, Stage.METHODOLOGY):
+    if entry is None and from_stage in (None, *NOT_IN_RUN, Stage.METHODOLOGY):
         raise RunRefusedError(
             f"there is nothing to start from: write {QUESTION_FILE}, {HYPOTHESIS_FILE} or "
             f"{DATA_FILE}, or supply a stage's file such as method.md"

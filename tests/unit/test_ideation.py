@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+
+from utux.core.agents import load_prompt
 from utux.core.ideation import (
     Critique,
     Ideas,
@@ -19,8 +21,6 @@ from utux.core.ideation import (
     numbered,
     render_idea,
 )
-
-from utux.core.agents import load_prompt
 from utux.errors import AnswerRejectedError
 
 PROMPTS = Path(__file__).parents[2] / "packs" / "generic" / "prompts"

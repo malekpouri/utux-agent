@@ -24,6 +24,7 @@ builds the graph.
 
 import ast
 import itertools
+import math
 import os
 import platform
 import re
@@ -59,6 +60,17 @@ from utux.core.agents import (
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
 from utux.core.entry import RunStart, plan_start
+from utux.core.ideation import (
+    Critique,
+    Ideas,
+    Verdict,
+    check_critique,
+    check_feasible,
+    judge,
+    numbered,
+    render_idea,
+    tools_text,
+)
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -71,6 +83,7 @@ from utux.errors import (
     MethodFormatError,
     ModelProviderConfigError,
     NoRunToResumeError,
+    RoleFailedError,
     RunPausedError,
     RunRefusedError,
     RunRejectedError,
@@ -122,13 +135,14 @@ from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
 from utux.workspace.unrecorded import KeptFile, is_unrecorded, keep_unrecorded
 from utux.workspace.writer import writing_command
 
-NODES = ("methodology", "implementation", "experiment", "analysis")
+NODES = ("ideation", "methodology", "implementation", "experiment", "analysis")
 """The nodes of the graph, in order."""
 
 CHECKPOINT_FILE = ".utux/checkpoints.sqlite"
 """The checkpoint database of a project."""
 
 STAGE_OF = {
+    "ideation": Stage.IDEATION,
     "methodology": Stage.METHODOLOGY,
     "implementation": Stage.IMPLEMENTATION,
     "experiment": Stage.EXPERIMENT,
@@ -396,15 +410,20 @@ _EARLIER_FILES = ("idea.md", "literature.md")
 """The files of stages 1 and 2, which the methodology reads if they are there."""
 
 
-def _question_files(project: Path) -> list[str]:
-    inputs = sorted(
+def _person_files(project: Path) -> list[str]:
+    return sorted(
         path.relative_to(project).as_posix() for path in (project / "inputs").glob("*.md")
     )
-    return inputs + [path for path in _EARLIER_FILES if (project / path).is_file()]
+
+
+def _question_files(project: Path) -> list[str]:
+    return _person_files(project) + [path for path in _EARLIER_FILES if (project / path).is_file()]
 
 
 def _current_inputs(project: Path, node: str, state: RunState) -> dict[str, str | None]:
-    if node == "methodology":
+    if node == "ideation":
+        paths = _person_files(project)
+    elif node == "methodology":
         paths = _question_files(project)
     elif node == "implementation":
         paths = ["method.md"]
@@ -453,11 +472,14 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
     return inputs
 
 
-_ROLE_OF = {
-    "methodology": "methodologist",
-    "implementation": "implementer",
-    "analysis": "analyst",
+_ROLES_OF = {
+    "ideation": ("ideator", "idea_critic"),
+    "methodology": ("methodologist",),
+    "implementation": ("implementer",),
+    "analysis": ("analyst",),
 }
+"""The roles a node asks, in order. A later one is asked about each valid
+answer of the one before it."""
 
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 
@@ -492,12 +514,19 @@ def _mean_costs(context: _Context) -> dict[str, Decimal]:
     return {model: sum(found, Decimal(0)) / len(found) for model, found in costs.items()}
 
 
-def _estimate(context: _Context, node: str) -> StageEstimate:
-    role = _ROLE_OF[node]
-    start = _start(context, node).tier
-    tiers = [start]
+def _tiers(context: _Context, node: str, role: str) -> list[Tier]:
+    """The tiers a role may be asked at, from its start."""
+    tiers = [_start(context, node, role).tier]
     while (up := escalated_tier(role, tiers[-1])) is not None:
         tiers.append(up)
+    return tiers
+
+
+def _estimate(context: _Context, node: str, role: str) -> StageEstimate:
+    tiers = _tiers(context, node, role)
+    # Asked again for each answer the role before it gives, one per tier.
+    roles = _ROLES_OF[node]
+    rounds = math.prod(len(_tiers(context, node, r)) for r in roles[: roles.index(role)])
     models = [_model_of(context, role, tier) for tier in tiers]
     means = _mean_costs(context)
     unknown = tuple(sorted({m for m in models if m not in means}))
@@ -507,11 +536,11 @@ def _estimate(context: _Context, node: str) -> StageEstimate:
         role=role,
         model=models[0],
         calls=1,
-        upper_calls=RE_ASKS_PER_TIER * len(tiers),
+        upper_calls=rounds * RE_ASKS_PER_TIER * len(tiers),
         usd=means.get(models[0]),
         upper_usd=None
         if unknown
-        else sum((RE_ASKS_PER_TIER * means[m] for m in models), Decimal(0)),
+        else sum((rounds * RE_ASKS_PER_TIER * means[m] for m in models), Decimal(0)),
         unknown_models=unknown,
         remaining_usd=remaining(report.summary.total, usd(report.budget.total_usd)),
     )
@@ -521,8 +550,8 @@ RE_ASKS_PER_TIER = 2
 """An answer and its one re-ask, at each tier a role may reach."""
 
 
-def _log_estimate(context: _Context, node: str) -> None:
-    estimate = _estimate(context, node)
+def _log_estimate(context: _Context, node: str, role: str) -> None:
+    estimate = _estimate(context, node, role)
     context.log.append(
         NewEvent(
             actor=SYSTEM_ACTOR,
@@ -584,9 +613,8 @@ class _Start:
     reason: str | None
 
 
-def _start(context: _Context, node: str) -> _Start:
+def _start(context: _Context, node: str, role: str) -> _Start:
     """Where a node's role starts: one tier up per route back from the check, up to strong."""
-    role = _ROLE_OF[node]
     tier, below, reason = _base_tier(context, role), None, None
     for finding in _check_routes(context, STAGE_OF[node]):
         up = escalated_tier(role, tier)
@@ -599,13 +627,13 @@ def _start(context: _Context, node: str) -> _Start:
 def _call(
     context: _Context,
     node: str,
+    role: str,
     prompt: Prompt,
     inputs: str,
     tier: Tier,
     retry_reason: str | None,
     escalated_from: Tier | None,
 ) -> str:
-    role = _ROLE_OF[node]
     model = _model_of(context, role, tier)
     try:
         response = context.caller.call(
@@ -633,6 +661,7 @@ def _call(
 def _ask[T: BaseModel](
     context: _Context,
     node: str,
+    role: str,
     inputs: str,
     output: type[T],
     check: Callable[[T], None] | None = None,
@@ -642,31 +671,34 @@ def _ask[T: BaseModel](
     An answer that is not valid is asked once more at the same tier. A
     rejection by the role's check is asked again one tier up, and at
     `strong` it stands (ADR-0025, M3-03). The start tier is one up per route
-    back from the check after the experiment.
+    back from the check after the experiment. The check may itself ask
+    another role; if that one fails, the stage fails with its error.
 
     Raises:
-        AgentOutputError: The answer is still not valid, or still rejected
+        RoleFailedError: The answer is still not valid, or still rejected
             at the last tier. An `error` event records it, with the code of
             the last problem.
     """
-    role = _ROLE_OF[node]
     prompt = load_prompt(context.services.prompts, role)
-    start = _start(context, node)
+    start = _start(context, node, role)
     tier, escalated_from, retry_reason = start.tier, start.escalated_from, start.reason
     problem = ""
     code = INVALID_STRUCTURED_OUTPUT
     asked = inputs
     invalid_at_tier = 0
     while True:
-        content = _call(context, node, prompt, asked, tier, retry_reason, escalated_from)
+        content = _call(context, node, role, prompt, asked, tier, retry_reason, escalated_from)
         call = context.caller.last_event
+        given = context.caller.last_answer()
         try:
             answer = output.model_validate_json(unwrap_code_fence(content))
             if check is not None:
                 check(answer)
             # Only an answer that passed its checks is kept in the cache.
-            context.caller.keep_last()
+            context.caller.keep_last(given)
             return answer
+        except RoleFailedError:
+            raise
         except ValidationError as error:
             problem = "; ".join(
                 f"{'.'.join(str(p) for p in e['loc']) or 'answer'}: {e['msg']}"
@@ -705,7 +737,7 @@ def _ask[T: BaseModel](
             data={"trace": trace},
         )
     )
-    raise AgentOutputError(
+    raise RoleFailedError(
         f"the {role}'s answer was not valid, so the {node} stage failed: {problem}"
     )
 
@@ -724,11 +756,62 @@ def _keep_trace(context: _Context, call: Event | None, content: str) -> str | No
     return path
 
 
-def _input_files(project: Path) -> str:
+def _texts(project: Path, paths: list[str]) -> str:
     return "\n\n".join(
-        f"{path}:\n\n" + (project / path).read_text(encoding="utf-8")
-        for path in _question_files(project)
+        f"{path}:\n\n" + (project / path).read_text(encoding="utf-8") for path in paths
     )
+
+
+def _limits_text(limits: ExecutionLimits) -> str:
+    return (
+        f"{limits.cpus:g} CPU, {limits.memory_mb} MB of memory, {limits.gpus} GPU, "
+        f"{limits.disk_mb} MB of disk, {limits.timeout_seconds:g} seconds"
+    )
+
+
+def _ideation(
+    context: _Context, state: RunState, staging: _Staging
+) -> tuple[StageRecord, RunState]:
+    project, services = context.project, context.services
+    files = _person_files(project)
+    inputs = {p: hash_file(project / p) for p in files}
+    packages = services.locked_packages(services.image_digest)
+    limits = planned_execution(context.config, services.image_digest).limits
+    given = (
+        "The person's files:\n\n"
+        + _texts(project, files)
+        + "\n\n"
+        + tools_text(packages, _limits_text(limits))
+    )
+    if state.get("route_to") == "ideation" and (project / "idea.md").is_file():
+        # The feedback speaks about these ideas.
+        given += "\n\nThe previous ideas, which were sent back:\n\n" + _texts(project, ["idea.md"])
+    asked = _with_finding(context, state, "ideation", given)
+    verdicts: list[Verdict] = []
+
+    def criticise(ideas: Ideas) -> None:
+        critique = _ask(
+            context,
+            "ideation",
+            "idea_critic",
+            f"{asked}\n\nThe candidates:\n\n{numbered(ideas, packages)}",
+            Critique,
+            check=lambda answer: check_critique(answer, ideas),
+        )
+        verdict = judge(ideas, critique, packages)
+        check_feasible(verdict)
+        verdicts.append(verdict)
+
+    _ask(context, "ideation", "ideator", asked, Ideas, check=criticise)
+    atomic_write_text(staging.path("idea.md"), render_idea(verdicts[-1]))
+    artifact = _record_artifact(
+        project, staging, "idea", "idea.md", Stage.IDEATION, "agent:ideator", ()
+    )
+    return {
+        "inputs": inputs,
+        "outputs": {"idea.md": hash_file(staging.path("idea.md"))},
+        "artifacts": [artifact],
+    }, {}
 
 
 def _methodology(
@@ -736,13 +819,16 @@ def _methodology(
 ) -> tuple[StageRecord, RunState]:
     project = context.project
     inputs = {p: hash_file(project / p) for p in _question_files(project)}
+    has_idea = (project / "idea.md").is_file()
     asked = _with_finding(
         context,
         state,
         "methodology",
-        "The research question and the data description:\n\n" + _input_files(project),
+        "The research question and the data description:\n\n"
+        + _texts(project, _question_files(project))
+        + ("\n\nDesign the method for the chosen idea of idea.md." if has_idea else ""),
     )
-    plan = _ask(context, "methodology", asked, MethodPlan)
+    plan = _ask(context, "methodology", "methodologist", asked, MethodPlan)
     atomic_write_text(staging.path("method.md"), render_method(plan))
     artifact = _record_artifact(
         project,
@@ -767,7 +853,7 @@ def _implementation(
     inputs = {"method.md": hash_file(project / "method.md")}
     method = (project / "method.md").read_text(encoding="utf-8")
     asked = _with_finding(context, state, "implementation", "The method:\n\n" + method)
-    code = _ask(context, "implementation", asked, CodeOutput)
+    code = _ask(context, "implementation", "implementer", asked, CodeOutput)
     atomic_write_text(staging.path("code/main.py"), code.code)
     artifact = _record_artifact(
         project,
@@ -1031,6 +1117,7 @@ def _analysis(
     output = _ask(
         context,
         "analysis",
+        "analyst",
         asked,
         AnalysisOutput,
         check=lambda answer: check_analysis_text(answer.text, ids),
@@ -1057,6 +1144,7 @@ def _analysis(
 
 
 _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, RunState]]] = {
+    "ideation": _ideation,
     "methodology": _methodology,
     "implementation": _implementation,
     "experiment": _experiment,
@@ -1095,11 +1183,13 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
             check_method((context.project / "method.md").read_text(encoding="utf-8"))
         if node in GATE_BEFORE:
             gate, path = GATE_BEFORE[node]
-            if context.config.oversight.gate_enabled(gate):
+            # A run that starts without an idea has none to approve (until M3-09).
+            wanted = gate is not Gate.IDEA or (context.project / path).is_file()
+            if wanted and context.config.oversight.gate_enabled(gate):
                 _pass_gate(context, gate, path)
         stage = STAGE_OF[node]
-        if node in _ROLE_OF:
-            _log_estimate(context, node)
+        for role in _ROLES_OF.get(node, ()):
+            _log_estimate(context, node, role)
         context.log.append(
             NewEvent(
                 actor=SYSTEM_ACTOR,
@@ -1331,11 +1421,13 @@ RETRY_LIMIT = "retry_limit"
 # Gates and pauses (M1-11, ADR-0011)
 
 GATE_BEFORE: dict[str, tuple[Gate, str]] = {
+    "methodology": (Gate.IDEA, "idea.md"),
     "implementation": (Gate.METHOD, "method.md"),
     "experiment": (Gate.EXPERIMENT_PLAN, "code/main.py"),
 }
 """The gate checked before a node starts, and the file it approves.
 
+The idea gate approves `idea.md`, if there is one, before the methodology.
 The method gate approves `method.md` before the implementation. The
 experiment-plan gate approves the code the experiment will run, before it
 runs.
@@ -1662,21 +1754,27 @@ def _outcome(
 # Where a run starts and stops (utux run --from and --to)
 
 RUN_STAGES = (Stage.METHODOLOGY, Stage.IMPLEMENTATION, Stage.EXPERIMENT)
-"""The stages a run has in M1, in order."""
+"""The stages `utux run` has, in order. Ideation (M3-07) joins them in M3-09; until
+then only `run_workflow(from_stage=Stage.IDEATION)` runs it."""
+
+_ALL_RUN_STAGES = (Stage.IDEATION, *RUN_STAGES)
 
 _FIRST_NODE = {
+    Stage.IDEATION: "ideation",
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
     Stage.EXPERIMENT: "experiment",
 }
 # The node after which a run stops for --to; None runs to the end, check included.
 _LAST_NODE: dict[Stage, str | None] = {
+    Stage.IDEATION: "ideation",
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
     Stage.EXPERIMENT: None,
 }
 # The files a node reads that an earlier node of the run would have made.
-_FROM_INPUTS = {
+_FROM_INPUTS: dict[str, tuple[str, ...]] = {
+    "ideation": (),
     "methodology": (),
     "implementation": ("method.md",),
     "experiment": ("method.md", "code/main.py"),
@@ -1704,9 +1802,10 @@ def run_stage(name: str, option: str) -> Stage:
 
 def _check_stages(from_stage: Stage, to_stage: Stage | None) -> None:
     for stage, option in ((from_stage, "--from"), (to_stage, "--to")):
-        if stage is not None:
+        if stage is not None and stage is not Stage.IDEATION:
             run_stage(stage.value, option)
-    if to_stage is not None and RUN_STAGES.index(to_stage) < RUN_STAGES.index(from_stage):
+    order = _ALL_RUN_STAGES
+    if to_stage is not None and order.index(to_stage) < order.index(from_stage):
         raise RunRefusedError(
             f"--to {to_stage.value} comes before --from {from_stage.value}; a run goes "
             "forward from the stage it starts at"
@@ -2082,7 +2181,11 @@ def run_or_resume(
         return run_workflow(project, services, to_stage=to_stage, supplied_by=supplied_by)
 
 
-_PRODUCER = {Gate.METHOD: "methodology", Gate.EXPERIMENT_PLAN: "implementation"}
+_PRODUCER = {
+    Gate.IDEA: "ideation",
+    Gate.METHOD: "methodology",
+    Gate.EXPERIMENT_PLAN: "implementation",
+}
 """The node that makes the file a gate approves."""
 
 
@@ -2169,6 +2272,7 @@ def _record_edits(project: Path, state: RunState) -> None:
 
 
 _REPLACES = {
+    "ideation": "idea.md",
     "methodology": "method.md",
     "implementation": "code/main.py",
     "analysis": "results.md",

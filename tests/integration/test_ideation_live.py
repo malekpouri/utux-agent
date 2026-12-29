@@ -67,12 +67,8 @@ def test_real_models_propose_and_choose_a_feasible_idea(
     defaults = PROFILE_MODELS["default"].tiers
     standard = os.environ.get("UTUX_LIVE_STANDARD_MODEL", defaults[Tier.STANDARD])
     strong = os.environ.get("UTUX_LIVE_STRONG_MODEL", defaults[Tier.STRONG])
-    config.write_text(
-        text.replace(
-            "  tiers: {}\n", f"  tiers:\n    standard: {standard}\n    strong: {strong}\n"
-        ),
-        encoding="utf-8",
-    )
+    tiers = f"  tiers:\n    standard: {standard}\n    strong: {strong}\n"
+    config.write_text(text.replace("  tiers: {}\n", tiers), encoding="utf-8")
     services = WorkflowServices(
         provider=openrouter(),
         executor=ScriptedExecutor(project, []),

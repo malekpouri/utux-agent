@@ -340,6 +340,13 @@ class AnswerRejectedError(AgentOutputError):
         self.code = code
 
 
+class RoleFailedError(AgentOutputError):
+    """A role has no valid answer left to give, so its stage fails.
+
+    It is not a rejection of another role's answer whose check asked this one.
+    """
+
+
 class ArtifactAcceptError(UtuxError):
     """`utux accept` could not re-accept an artifact: unknown, not stale, or a bad id."""
 

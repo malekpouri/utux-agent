@@ -48,7 +48,7 @@ HAND_CODE = "print('synthetic code, written by hand')\n"
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A project with no input file and both gates off."""
+    """A project with no input file and every gate of stages 1 to 5 off."""
     config = tmp_path / "synthetic.gitconfig"
     config.write_text(
         "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
@@ -58,6 +58,11 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project = init_project(tmp_path / "p", budget_usd=5, data_policy=DataPolicy.LOCAL_ONLY)
     configure_models(project)
     switch_gates_off(project)
+    # A supplied idea passes the idea gate since M3-07 (test_ideation_stage.py).
+    file = project / "utux.yaml"
+    text = file.read_text(encoding="utf-8")
+    assert text.count("    idea: null\n") == 1
+    file.write_text(text.replace("    idea: null\n", "    idea: false\n"), encoding="utf-8")
     return project
 
 
