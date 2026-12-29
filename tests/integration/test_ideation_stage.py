@@ -197,6 +197,29 @@ def test_no_feasible_idea_is_asked_again_one_tier_up_with_the_reasons(project: P
         ("standard", "no_feasible_idea"),
     ]
     assert "## Chosen idea: Second B (I2)" in _idea(project)
+    # One tier up is the critic's own model, and idea.md says so.
+    shared = "The ideator and the idea critic used the same model, scripted/strong-model"
+    assert shared in _idea(project)
+
+
+def test_idea_md_says_nothing_of_models_when_the_two_roles_used_different_ones(
+    project: Path,
+) -> None:
+    _idea_gate_off(project)
+    _run(project, _ideas(), _critique(), to=Stage.IDEATION)
+    assert "same model" not in _idea(project)
+
+
+def test_a_shared_model_is_named_from_the_cache_too(project: Path) -> None:
+    _idea_gate_off(project)
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("scripted/strong-model", "scripted/standard-model"), "utf-8")
+    _run(project, _ideas(), _critique(), to=Stage.IDEATION)
+    first = _idea(project)
+    assert "used the same model, scripted/standard-model" in first
+    run_workflow(project, services(project, ()), from_stage=Stage.IDEATION, to_stage=Stage.IDEATION)
+    assert _idea(project) == first
 
 
 def test_no_feasible_idea_at_strong_fails_the_stage_and_keeps_no_answer(project: Path) -> None:
