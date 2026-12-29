@@ -123,6 +123,7 @@ from utux.verification.scope import SCOPE_PROMPT, assess_scope
 from utux.verification.semantic import AGREEMENT_PROMPT, assess_agreement
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
+from utux.workspace.staleness import unusable_versions
 
 ROLES = ("verifier_s1", "verifier_s2", "verifier_s3", "verifier_s4", "verifier_s5")
 DEFAULT_TIERS: Mapping[str, Tier] = VERIFIER_TIERS
@@ -423,6 +424,12 @@ def _run_steps(
         verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
         steps["s6"] = _json({"failed_references": failed_cited, "claim": verdict})
         return verdict, []
+    unusable = _unusable(state, claim)
+    if unusable:
+        # ADR-0026: nothing found from a stale search verifies a claim.
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, unusable)
+        steps["s6"] = _json({"unusable_sources": [r.value for r in unusable], "claim": verdict})
+        return verdict, []
     outcome = run_protocol(
         claim.text,
         claim.kind,
@@ -660,10 +667,33 @@ def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
     atomic_write_text(project / CLAIM_LEDGER_FILE, text)
 
 
+def _unusable(state: _State, claim: ExtractedClaim) -> tuple[Reason, ...]:
+    """Why a cited source cannot back a claim now, whatever it says (M3-08, ADR-0026).
+
+    A source the literature review found rests on the idea and the search
+    it was found from.
+    """
+    found_from = [
+        artifact_id
+        for sid in {state.citations[key] for key in claim.cited_sources}
+        if sid not in state.failed_references
+        for artifact_id in read_source(state.project, sid).record.found_from
+    ]
+    stale, unrecorded = unusable_versions(state.project, found_from)
+    given = ((stale, Reason.STALE_EVIDENCE), (unrecorded, Reason.EVIDENCE_IN_DOUBT))
+    return tuple(reason for holds, reason in given if holds)
+
+
+_UNUSABLE = {Reason.STALE_EVIDENCE, Reason.EVIDENCE_IN_DOUBT}
+
+
 def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> ClaimLedgerEntry | None:
     for entry in state.ledger.values():
         if entry.claim_hash != current.claim_hash or entry.trace is None:
             continue
+        if _UNUSABLE & set(entry.reasons) or _unusable(state, claim):
+            # The verdict says what the source rested on then, not now.
+            return None
         path = state.project / entry.trace
         if not path.is_file():
             return None
