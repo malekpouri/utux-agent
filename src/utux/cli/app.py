@@ -694,6 +694,12 @@ def _status_lines(status: ProjectStatus) -> list[str]:
                 f"  {pending.approval_id}: {request.gate.value} gate, {request.path} "
                 f"({request.artifact_id}, {request.content_hash}){answered}"
             )
+        elif request.kind is ApprovalKind.IDEA_FINDING:
+            lines.append(
+                f"  {pending.approval_id}: idea finding {request.finding}, {request.path} "
+                f"({request.artifact_id}, {request.content_hash}){answered}"
+            )
+            lines += [f"    {line}" for line in str(request.question).splitlines() if line]
         else:
             stage = request.stage.value if request.stage is not None else "none"
             lines.append(
@@ -716,6 +722,8 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         note = last.note()
         if note is not None:
             lines.append(f"  Note: {note}.")
+    if status.novelty is not None:
+        lines.append(f"Novelty of {status.novelty}")
     lines += _stale_lines(status.stale)
     lines += [f"Warning: {doubt}." for doubt in status.in_doubt]
     lines.append(_last_verification_line(status))

@@ -6,19 +6,14 @@ synthetic catalogs, nothing reaches the network and nothing is executed.
 """
 
 import json
-from collections.abc import Sequence
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+from literature_scripts import CLEAR, QUERY, WORKS, judge, review, scripted_sources, work
 from test_ideation_stage import _critique, _idea_gate_off, _ideas
 from typer.testing import CliRunner
-from utux.schemas.literature_search import (
-    SEARCH_FILE,
-    LiteratureSearch,
-    Verdict,
-    load_literature_search,
-)
 from workflow_scripts import (
     CODE,
     METHOD,
@@ -49,94 +44,28 @@ from utux.errors import (
     RunRefusedError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata
 from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState
-from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
+from utux.schemas.literature_search import (
+    SEARCH_FILE,
+    LiteratureSearch,
+    Verdict,
+    load_literature_search,
+)
 from utux.schemas.project_config import DataPolicy
-from utux.schemas.source_record import Author, SourceVersion
 from utux.sources.cache import ContentCache
 from utux.sources.scripted import ScriptedLiteratureSource, ScriptedWork
-from utux.sources.store import read_source, stored_passages
+from utux.sources.store import read_source, record_for, stored_passages, write_source
 from utux.verification.claims import citation_keys
 from utux.verification.document import text_units
 from utux.workspace.project import init_project
+from utux.workspace.staleness import files_in_doubt
 from utux.workspace.validation import validate_project
 
 HYPOTHESIS = "Synthetic hypothesis: a line fits the synthetic table.\n"
-QUERY = Raw("query_writer", json.dumps({"queries": ["line fits"]}))
 DOWN = ScriptedWork(error=LiteratureUnavailableError("a synthetic outage"))
-
-
-def _work(number: int, *, text: bool = True, title: str | None = None) -> FetchedSource:
-    abstract = (
-        f"Synthetic work {number} asks if a line fits a table. "
-        "It uses the least squares method. The data is one synthetic table."
-    )
-    return FetchedSource(
-        metadata=WorkMetadata(
-            identifier=f"doi:10.0000/w{number}",
-            title=title or f"A line fits table number {number}",
-            authors=(Author(display_name="Ann Example"),),
-            year=2020,
-        ),
-        text=abstract if text else None,
-        checked_text=CheckedText.ABSTRACT if text else None,
-        source_version=SourceVersion.INDEX_ABSTRACT,
-        licence=None,
-        extraction_method="synthetic_catalog" if text else None,
-    )
-
-
-WORKS = tuple(_work(n) for n in range(1, 7))
-
-
-def _sources(
-    works: Sequence[FetchedSource] = WORKS,
-    crossref: Sequence[FetchedSource] | None = None,
-    **changed: ScriptedLiteratureSource,
-) -> dict[str, ScriptedLiteratureSource]:
-    return {
-        "openalex": ScriptedLiteratureSource(works, name="openalex"),
-        "arxiv": ScriptedLiteratureSource((), name="arxiv"),
-        "crossref": ScriptedLiteratureSource(
-            works if crossref is None else crossref, name="crossref"
-        ),
-    } | changed
-
-
-def _judge(count: int = 6, *, first: int = 1, shares: str = "", data: str = "not_stated") -> Raw:
-    """The judge's answer for a batch; its first work shares what `shares` names."""
-    works = []
-    for number in range(first, first + count):
-        close = number == first
-        quote = {"passage": f"W{number}.1", "quote": "asks if a line fits a table"}
-        method = {"passage": f"W{number}.2", "quote": "uses the least squares method"}
-        stated = {"passage": f"W{number}.3", "quote": "one synthetic table"}
-        works.append(
-            {
-                "id": f"W{number}",
-                "question": quote if close and "q" in shares else None,
-                "approach": method if close and "a" in shares else None,
-                "data": data if close else "not_stated",
-                "data_quote": stated if close and data != "not_stated" else None,
-            }
-        )
-    return Raw("literature_judge", json.dumps({"works": works}))
-
-
-def _review(passage: str = "W1.2", text: str = "Least squares is one way to fit a line.") -> Raw:
-    return Raw(
-        "literature_review",
-        json.dumps(
-            {
-                "statements": [{"text": text, "passages": [passage]}],
-                "gaps": [{"topic": "Tables", "passages": ["W1.1"], "open": "Larger tables."}],
-            }
-        ),
-    )
 
 
 def _critic(**changed: Any) -> Raw:
@@ -150,9 +79,8 @@ def _critic(**changed: Any) -> Raw:
     return Raw("hypothesis_critic", json.dumps(answer | changed))
 
 
-CLEAR = (QUERY, _judge(), _review())
-CLOSE_SAME = (QUERY, _judge(shares="qa", data="same"), _review())
-CLOSE_OTHER = (QUERY, _judge(shares="qa", data="different"), _review())
+CLOSE_SAME = (QUERY, judge(shares="qa", data="same"), review())
+CLOSE_OTHER = (QUERY, judge(shares="qa", data="different"), review())
 
 
 @pytest.fixture
@@ -202,7 +130,7 @@ def _with(
     sources: dict[str, ScriptedLiteratureSource] | None = None,
 ) -> WorkflowServices:
     found = services(project, (*replies, METHOD, CODE))
-    found.literature = _sources() if sources is None else sources
+    found.literature = scripted_sources() if sources is None else sources
     return found
 
 
@@ -324,9 +252,9 @@ def test_each_stored_source_records_what_it_was_found_from(project: Path) -> Non
 def test_an_answer_that_quotes_what_no_passage_says_is_asked_again_one_tier_up(
     project: Path,
 ) -> None:
-    wrong = json.loads(_judge(shares="qa").text)
+    wrong = json.loads(judge(shares="qa").text)
     wrong["works"][0]["question"]["quote"] = "asks whether a line is enough"
-    replies = (QUERY, Raw("literature_judge", json.dumps(wrong)), _judge(), _review())
+    replies = (QUERY, Raw("literature_judge", json.dumps(wrong)), judge(), review())
     _run(project, _ideas(), _critique(), *replies, start=Stage.IDEATION, to=Stage.LITERATURE)
     calls = [
         e
@@ -341,12 +269,12 @@ def test_an_answer_that_quotes_what_no_passage_says_is_asked_again_one_tier_up(
 
 
 def test_works_are_judged_in_batches(project: Path) -> None:
-    works = tuple(_work(n) for n in range(1, 11)) + (_work(11), _work(12))
+    works = tuple(work(n) for n in range(1, 13))
     second = (Raw("query_writer", json.dumps({"queries": ["line fits", "table number"]})),)
     # Ten results for each query: the second query finds the same first ten.
-    sources = _sources(works)
+    sources = scripted_sources(works)
     sources["arxiv"] = ScriptedLiteratureSource(works[10:], name="arxiv")
-    replies = (*second, _judge(10), _judge(2, first=11), _review())
+    replies = (*second, judge(10), judge(2, first=11), review())
     _run(
         project,
         _ideas(),
@@ -362,10 +290,10 @@ def test_works_are_judged_in_batches(project: Path) -> None:
 def test_a_reference_that_fails_the_existence_check_is_not_in_the_bibliography(
     project: Path,
 ) -> None:
-    other = _work(1, title="Quite another synthetic title")
-    sources = _sources(crossref=(other, *WORKS[1:]))
+    other = work(1, title="Quite another synthetic title")
+    sources = scripted_sources(crossref=(other, *WORKS[1:]))
     # The work whose reference failed is not offered to the reviewer.
-    replies = (QUERY, _judge(), _review("W1.2"), _review("W2.2"))
+    replies = (QUERY, judge(), review("W1.2"), review("W2.2"))
     _run(
         project,
         _ideas(),
@@ -382,7 +310,7 @@ def test_a_reference_that_fails_the_existence_check_is_not_in_the_bibliography(
 
 
 def test_searches_are_made_afresh_and_their_date_is_theirs(project: Path, tmp_path: Path) -> None:
-    sources = _sources()
+    sources = scripted_sources()
     for _ in range(2):
         found = _with(project, _ideas(), _critique(), *CLEAR, sources=sources)
         found.literature_cache = ContentCache(tmp_path / "cache")
@@ -409,11 +337,51 @@ def test_the_estimate_covers_every_role_of_the_stage(hypothesis: Path) -> None:
     ]
 
 
+def test_a_new_search_keeps_a_stored_text_and_renews_what_it_was_found_from(project: Path) -> None:
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    first = read_source(project, "doi:10.0000/w1")
+    more = scripted_sources((*WORKS, work(7)))
+    _run(project, judge(7), review(), to=Stage.LITERATURE, sources=more)
+    again = read_source(project, "doi:10.0000/w1")
+    assert again.record.found_from == ("idea-v001", "search-v002")
+    assert again.record.retrieved_at == first.record.retrieved_at
+    assert again.text == first.text
+    # utux's own files are replaced without a copy.
+    assert _events(project, EventType.FILE_KEPT) == []
+
+
+def test_a_source_a_person_cited_does_not_come_to_rest_on_a_search(project: Path) -> None:
+    record, text = record_for(
+        "doi:10.0000/w1", WORKS[0], route="crossref", retrieved_at="2026-12-01T10:00:00Z"
+    )
+    (project / "sources").mkdir(exist_ok=True)
+    write_source(project, record, text)
+    _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION, to=Stage.LITERATURE)
+    assert read_source(project, "doi:10.0000/w1").record == record
+
+
+def test_a_review_that_stopped_halfway_is_in_doubt_and_is_written_again(project: Path) -> None:
+    replace = os.replace
+
+    def dying(source: Any, target: Any) -> None:
+        if Path(target).name == "literature-v001.json" and "staging" not in str(target):
+            raise OSError("a synthetic crash")
+        replace(source, target)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("utux.core.workflow.os.replace", dying)
+        with pytest.raises(OSError, match="synthetic crash"):
+            _run(project, _ideas(), _critique(), *CLEAR, start=Stage.IDEATION)
+    assert "literature.md" in {d.path for d in files_in_doubt(project)}
+    assert resume_workflow(project, _with(project)).finished
+    assert validate_project(project).problems == ()
+
+
 # Searches that fail
 
 
 def test_a_source_that_is_down_makes_the_result_incomplete(project: Path) -> None:
-    sources = _sources(arxiv=ScriptedLiteratureSource((), every_call=DOWN, name="arxiv"))
+    sources = scripted_sources(arxiv=ScriptedLiteratureSource((), every_call=DOWN, name="arxiv"))
     _run(
         project,
         _ideas(),
@@ -432,7 +400,7 @@ def test_a_source_that_is_down_makes_the_result_incomplete(project: Path) -> Non
 
 
 def test_when_every_search_fails_the_stage_fails_and_resuming_tries_again(project: Path) -> None:
-    down = _sources(
+    down = scripted_sources(
         openalex=ScriptedLiteratureSource((), every_call=DOWN, name="openalex"),
         arxiv=ScriptedLiteratureSource((), every_call=DOWN, name="arxiv"),
     )
@@ -441,7 +409,7 @@ def test_when_every_search_fails_the_stage_fails_and_resuming_tries_again(projec
     (error,) = _events(project, EventType.ERROR)
     assert error.status_reason == "literature_search_failed"
     assert not (project / "literature.md").exists()
-    found = _with(project, _judge(), _review())
+    found = _with(project, judge(), review())
     assert resume_workflow(project, found).finished
     assert _search(project).score == 2
 
@@ -459,17 +427,17 @@ def test_local_only_makes_no_search_and_says_so(project: Path) -> None:
 
 
 def test_too_few_works_read_is_no_score_and_unread_works_are_listed(project: Path) -> None:
-    works = (*WORKS[:4], *(_work(n, text=False) for n in range(5, 9)))
+    works = (*WORKS[:4], *(work(n, text=False) for n in range(5, 9)))
     _run(
         project,
         _ideas(),
         _critique(),
         QUERY,
-        _judge(4),
-        _review(),
+        judge(4),
+        review(),
         start=Stage.IDEATION,
         to=Stage.LITERATURE,
-        sources=_sources(works),
+        sources=scripted_sources(works),
     )
     search = _search(project)
     assert (search.verdict, search.score) == (Verdict.TOO_FEW_READ, None)
@@ -527,7 +495,7 @@ def test_other_data_is_not_routed_back_the_person_decides(project: Path) -> None
 @pytest.mark.parametrize("data", ["different", "not_stated"])
 def test_auto_goes_on_with_other_or_unstated_data(project: Path, data: str) -> None:
     _auto(project)
-    replies = (_ideas(), _critique(), QUERY, _judge(shares="qa", data=data), _review())
+    replies = (_ideas(), _critique(), QUERY, judge(shares="qa", data=data), review())
     _run(project, *replies, start=Stage.IDEATION)
     assert _events(project, EventType.ROUTE_BACK) == []
     assert "a known question and approach" in _literature(project)
@@ -675,7 +643,7 @@ def test_an_older_generated_idea_never_replaces_a_new_hypothesis(project: Path) 
 
 
 def test_a_hypothesis_that_is_not_feasible_pauses_before_any_search(hypothesis: Path) -> None:
-    sources = _sources()
+    sources = scripted_sources()
     found = _with(hypothesis, _critic(data="insufficient", data_reason="No such column."))
     found.literature = sources
     with pytest.raises(RunPausedError) as paused:
@@ -709,7 +677,7 @@ def test_auto_stops_before_any_search_when_the_hypothesis_is_not_feasible(
     hypothesis: Path,
 ) -> None:
     _auto(hypothesis)
-    sources = _sources()
+    sources = scripted_sources()
     found = _with(hypothesis, _critic(packages=["torch"]), sources=sources)
     with pytest.raises(IdeaNotFeasibleError, match="torch"):
         run_workflow(hypothesis, found, from_stage=Stage.LITERATURE)
@@ -753,7 +721,7 @@ def test_a_review_needs_an_idea_and_a_source(project: Path) -> None:
 def test_a_failing_reviewer_writes_nothing(project: Path) -> None:
     bad = Raw("literature_review", "not JSON")
     with pytest.raises(AgentOutputError, match="literature_reviewer"):
-        _run(project, _ideas(), _critique(), QUERY, _judge(), bad, bad, start=Stage.IDEATION)
+        _run(project, _ideas(), _critique(), QUERY, judge(), bad, bad, start=Stage.IDEATION)
     assert not (project / "literature.md").exists()
     assert not (project / "sources" / "search").exists()
 

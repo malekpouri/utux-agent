@@ -287,7 +287,8 @@ def files_in_doubt(project: Path) -> tuple[Doubt, ...]:
         return ()
     current = {s.path: s for s in current_versions(project)}
     owned = {**SUPPLIABLE, "results.md": Stage.EXPERIMENT}
-    owned |= {path: sidecar.stage for path, sidecar in current.items()}
+    # No stage writes a person's input files.
+    owned |= {p: s.stage for p, s in current.items() if not p.startswith("inputs/")}
     found = []
     for path, stage in owned.items():
         run = nodes.get(_owner(path, stage))
@@ -327,6 +328,17 @@ def sources_in_doubt(project: Path, sources: Iterable[str]) -> frozenset[str]:
         return False
 
     return frozenset(path for path in set(sources) if rests_on_doubt(path))
+
+
+def unusable_versions(project: Path, artifact_ids: Iterable[str]) -> tuple[bool, bool]:
+    """Whether one of the versions is stale, and whether one has no sidecar.
+
+    A stage moves its files before their sidecars, so a version without one
+    may come from a stage that stopped halfway.
+    """
+    states = {s.artifact_id: s.state for s in sidecars(project)}
+    found = [states.get(artifact_id) for artifact_id in artifact_ids]
+    return ArtifactState.STALE in found, None in found
 
 
 def detect_edits(project: Path) -> tuple[str, ...]:

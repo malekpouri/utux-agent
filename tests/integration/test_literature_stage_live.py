@@ -16,15 +16,16 @@ import time
 from pathlib import Path
 
 import pytest
-from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
 
 from utux.core.workflow import WorkflowServices, run_workflow
 from utux.errors import RunPausedError
 from utux.events.log import EventLog
 from utux.executors.scripted import ScriptedExecutor
 from utux.providers.openai_compatible import openrouter
+from utux.schemas.approval import load_approval_request
 from utux.schemas.common import Stage
 from utux.schemas.event import EventType
+from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
 from utux.schemas.project_config import DataPolicy
 from utux.sources.arxiv import ArxivSource
 from utux.sources.cache import ContentCache
@@ -79,8 +80,13 @@ def test_real_models_and_sources_review_a_hypothesis(
     try:
         run_workflow(project, services, from_stage=Stage.LITERATURE, to_stage=Stage.LITERATURE)
     except RunPausedError as paused:
-        # Only an infeasible hypothesis pauses inside the stage; none is expected here.
-        pytest.fail(f"the run paused: {paused}")
+        # In guided mode a person's hypothesis with a close match asks the person,
+        # which this question may well have; an infeasible one is not expected.
+        request = load_approval_request(
+            project / "approvals" / f"{paused.approval_id}.request.json"
+        )
+        print(f"paused: {request.finding}\n{request.question}")
+        assert str(request.finding).startswith("close_match_")
     finally:
         calls = [e for e in EventLog(project / "events.jsonl") if e.type is EventType.MODEL_CALL]
         for call in calls:
