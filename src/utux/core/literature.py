@@ -40,11 +40,11 @@ from utux.interfaces.literature_source import FetchedSource, WorkMetadata
 from utux.schemas.literature_search import (
     CLOSE_MATCHES,
     MIN_WORKS_READ,
-    DataMatch,
     Feasibility,
     FoundWork,
     Judgement,
     LiteratureSearch,
+    Match,
     NotRead,
     PassageQuote,
     SearchRun,
@@ -74,6 +74,7 @@ MAX_QUOTE_LENGTH = 300
 
 QUOTE_NOT_FOUND = "quote_not_found"
 DATA_QUOTE_MISMATCH = "data_quote_mismatch"
+MATCH_QUOTE_MISMATCH = "match_quote_mismatch"
 WORKS_MISMATCH = "works_mismatch"
 UNKNOWN_PASSAGE = "unknown_passage"
 NOVELTY_CLAIMED = "novelty_claimed"
@@ -115,16 +116,22 @@ class WorkJudgement(_Output):
     """What one work shares with the idea."""
 
     id: Line
-    question: Quote | None
-    approach: Quote | None
-    data: DataMatch
+    question: Match
+    question_quote: Quote | None
+    approach: Match
+    approach_quote: Quote | None
+    data: Match
     data_quote: Quote | None
 
 
 class Judgements(_Output):
-    """The reviewer's judgement of a batch of works."""
+    """The reviewer's judgement of a batch of works.
+
+    `titles` names the works not read, such as `U2`, that may be close by title.
+    """
 
     works: tuple[WorkJudgement, ...]
+    titles: tuple[Line, ...]
 
 
 class Statement(_Output):
@@ -388,28 +395,46 @@ def _check_quote(
         )
 
 
-def check_judgements(answer: Judgements, works: Sequence[ReadWork]) -> None:
+def check_judgements(
+    answer: Judgements, works: Sequence[ReadWork], titles: Sequence[str] = ()
+) -> None:
     """Refuse judgements that miss a work or quote what its passages do not say.
+
+    Args:
+        answer: The reviewer's answer.
+        works: The works it was given to read.
+        titles: The names of the works it was given only the titles of.
 
     Raises:
         AnswerRejectedError: The works are not judged exactly once each, a
-            quote does not stand in the passage it names, or stated data has
-            no quote.
+            title is marked that was not given, a quote does not stand in the
+            passage it names, or an answer that needs a quote has none.
     """
     by_name = {w.name: w for w in works}
     if sorted(j.id for j in answer.works) != sorted(by_name):
         raise AnswerRejectedError(
             WORKS_MISMATCH, f"judge each of {', '.join(by_name)} exactly once, by its id"
         )
+    if len(set(answer.titles)) != len(answer.titles) or not set(answer.titles) <= set(titles):
+        given = f"only {', '.join(titles)}, each once" if titles else "none, as none was given"
+        raise AnswerRejectedError(WORKS_MISMATCH, f'"titles" may name {given}')
     known = _passages(works)
     for judged in answer.works:
         work = by_name[judged.id]
-        if (judged.data is DataMatch.NOT_STATED) != (judged.data_quote is None):
+        if (judged.data is Match.NOT_STATED) != (judged.data_quote is None):
             raise AnswerRejectedError(
                 DATA_QUOTE_MISMATCH,
                 f"{judged.id}: data_quote is given exactly when data is same or different",
             )
-        for quote in (judged.question, judged.approach):
+        for name, match, quote in (
+            ("question", judged.question, judged.question_quote),
+            ("approach", judged.approach, judged.approach_quote),
+        ):
+            if (match is Match.SAME) != (quote is not None):
+                raise AnswerRejectedError(
+                    MATCH_QUOTE_MISMATCH,
+                    f"{judged.id}: {name}_quote is given exactly when {name} is same",
+                )
             if quote is not None:
                 _check_quote(quote, work, known, MIN_QUOTE_WORDS)
         if judged.data_quote is not None:
@@ -478,8 +503,10 @@ def judgement_of(judged: WorkJudgement, works: Sequence[ReadWork]) -> Judgement:
         )
 
     return Judgement(
-        question=quoted(judged.question),
-        approach=quoted(judged.approach),
+        question=judged.question,
+        question_quote=quoted(judged.question_quote),
+        approach=judged.approach,
+        approach_quote=quoted(judged.approach_quote),
         data=judged.data,
         data_quote=quoted(judged.data_quote),
     )
@@ -637,9 +664,10 @@ def candidates(
 ) -> tuple[ReadWork, ...]:
     """The works offered for citation: first those that share something, then as found."""
 
-    def shared(work: ReadWork) -> int:
+    def shared(work: ReadWork) -> tuple[int, int]:
         judged = judgements[work.name]
-        return -((judged.question is not None) + (judged.approach is not None))
+        parts = (judged.question, judged.approach)
+        return -parts.count(Match.SAME), -parts.count(Match.NOT_STATED)
 
     return tuple(sorted(works, key=shared)[:MAX_CITABLE])
 
@@ -711,10 +739,32 @@ def _incomplete_text(search: LiteratureSearch) -> str:
     return " and ".join(parts)
 
 
+def _titled(work: FoundWork) -> str:
+    """A work by title and identifier, on one line and without control characters."""
+    title = " ".join((work.title or "untitled").split())
+    title = "".join(c for c in title if c.isprintable())
+    return f"{title} ({work.source_id or work.identifiers[0]})"
+
+
+def _doubts(search: LiteratureSearch) -> str:
+    """The works that may be close although the score does not say so, or an empty text."""
+    text = ""
+    possible = [_titled(w) for w in search.works if w.judgement and w.judgement.possibly_close]
+    if possible:
+        said = search.verdict is Verdict.POSSIBLE_CLOSE
+        label = "Possibly close" if said else "Possible close match, not settled by the abstract"
+        text += f" {label}: {'; '.join(possible)}."
+    unread = [_titled(w) for w in search.works if w.may_be_close]
+    if unread:
+        text += f" Not read, but may be close by title: {'; '.join(unread)}."
+    return text
+
+
 def novelty_text(search: LiteratureSearch) -> str:
     """The result in words: the score with its meaning, and what it rests on.
 
-    It never says that an idea is novel, and never gives the number alone.
+    It never says that an idea is novel, and never gives the number alone. It
+    names the works that may be close and that the score does not settle.
     """
     if search.verdict is Verdict.NO_SEARCH:
         return (
@@ -731,6 +781,13 @@ def novelty_text(search: LiteratureSearch) -> str:
         f"{_count(read, 'work')} {'was' if read == 1 else 'were'} read and judged from their "
         "abstracts, not their full text"
     )
+    unsettled = sum(
+        w.judgement.question is Match.NOT_STATED and w.judgement.approach is Match.NOT_STATED
+        for w in search.works
+        if w.judgement is not None
+    )
+    if unsettled:
+        basis += f"; for {unsettled} of them the abstract settles neither question nor approach"
     if unread:
         basis += f"; {unread} more {'was' if unread == 1 else 'were'} found but not read"
     where = f"in {names} on {on}, with {queries}"
@@ -738,11 +795,12 @@ def novelty_text(search: LiteratureSearch) -> str:
         return (
             f"There is no novelty score: the search is incomplete ({_incomplete_text(search)}), "
             f"so finding no close match shows nothing. Searched {where}. {basis}."
+            f"{_doubts(search)}"
         )
     if search.verdict is Verdict.TOO_FEW_READ:
         return (
             f"There is no novelty score: too few works read to judge (at least {MIN_WORKS_READ} "
-            f"are needed). Searched {where}. {basis}."
+            f"are needed). Searched {where}. {basis}.{_doubts(search)}"
         )
     meaning = {
         Verdict.CLOSE_SAME_DATA: (
@@ -757,43 +815,49 @@ def novelty_text(search: LiteratureSearch) -> str:
             "a work read shares both the idea's question and its approach: the idea is a known "
             "question and approach, and whether the data is the same is not stated"
         ),
+        Verdict.POSSIBLE_CLOSE: (
+            "possible close match, not settled by the abstract: a work read shares the idea's "
+            "question or its approach, and its abstract does not say whether it shares the other"
+        ),
         Verdict.PARTLY_SHARED: (
             "the nearest works read share the idea's question or its approach, and none shares both"
         ),
-        Verdict.NO_MATCH: "no work read shares the idea's question or its approach",
+        Verdict.NO_MATCH: "no work read is shown to share the idea's question or its approach",
     }[search.verdict]
     text = f"Novelty score {search.score} of 2: {meaning}."
     if search.verdict in CLOSE_MATCHES:
         text += f" Found {where}."
         if is_incomplete(search.searches, search.works):
             text += f" The search is also incomplete: {_incomplete_text(search)}."
+    elif search.verdict is Verdict.POSSIBLE_CLOSE:
+        text += f" Searched {where}."
     else:
         text += f" No close match was found {where}."
-    return f"{text} {basis}."
+    return f"{text} {basis}.{_doubts(search)}"
 
 
 def nearest(search: LiteratureSearch) -> tuple[tuple[FoundWork, Judgement], ...]:
-    """The works that share the question or the approach, those that share both first."""
+    """The works that share the question or the approach, the closest first."""
     sharing = [
         (w, w.judgement)
         for w in search.works
-        if w.judgement is not None and (w.judgement.question or w.judgement.approach)
+        if w.judgement is not None and Match.SAME in (w.judgement.question, w.judgement.approach)
     ]
-    return tuple(sorted(sharing, key=lambda pair: not pair[1].close))
+    return tuple(sorted(sharing, key=lambda pair: (not pair[1].close, not pair[1].possibly_close)))
 
 
 def match_reason(search: LiteratureSearch) -> str:
     """Why an idea has a close match, with the passages that show it."""
     lines = [novelty_text(search)]
     for work, judged in nearest(search):
-        if not judged.close or judged.question is None or judged.approach is None:
+        if judged.question_quote is None or judged.approach_quote is None:
             continue
         data = judged.data.value.replace("_", " ")
         stated = "" if judged.data_quote is None else f' ("{judged.data_quote.quote}")'
         lines.append(
-            f'- {work.title} ({work.source_id}). Question: "{judged.question.quote}" '
-            f'({judged.question.passage_id}). Approach: "{judged.approach.quote}" '
-            f"({judged.approach.passage_id}). Data: {data}{stated}."
+            f'- {work.title} ({work.source_id}). Question: "{judged.question_quote.quote}" '
+            f'({judged.question_quote.passage_id}). Approach: "{judged.approach_quote.quote}" '
+            f"({judged.approach_quote.passage_id}). Data: {data}{stated}."
         )
     return "\n".join(lines)
 
@@ -856,8 +920,13 @@ def render_literature(
             if held is not None and held.key in listed:
                 name += f" @{held.key}"
             shown = [
-                "no" if q is None else f'"{q.quote}" ({q.passage_id})'
-                for q in (judged.question, judged.approach)
+                ("no" if match is Match.DIFFERENT else "not stated")
+                if q is None
+                else f'"{q.quote}" ({q.passage_id})'
+                for match, q in (
+                    (judged.question, judged.question_quote),
+                    (judged.approach, judged.approach_quote),
+                )
             ]
             data = judged.data.value.replace("_", " ")
             if judged.data_quote is not None:

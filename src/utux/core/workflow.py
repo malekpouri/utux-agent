@@ -93,6 +93,7 @@ from utux.core.literature import (
     judgement_of,
     limit_text,
     match_reason,
+    novelty_text,
     render_bibliography,
     render_literature,
     run_searches,
@@ -244,6 +245,8 @@ class WorkflowServices:
             with each unrecorded file the run is going to replace.
         file_kept_shown: Called with the copy of an unrecorded file, before
             a stage replaces the file.
+        novelty_shown: Called with what the literature search showed, in
+            words, once stage 2 has written its files;
         estimate_shown: Called with the estimate before a stage that asks a
             model; `utux run` prints it (M3-03).
         literature: The literature sources by name: `openalex` and `arxiv`
@@ -270,6 +273,7 @@ class WorkflowServices:
     start_shown: Callable[[RunStart], None] | None = None
     replacing_shown: Callable[["ReplacedFile"], None] | None = None
     file_kept_shown: Callable[[KeptFile], None] | None = None
+    novelty_shown: Callable[[str], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
     literature: Mapping[str, LiteratureSource] = field(default_factory=dict)
     literature_cache: ContentCache | None = None
@@ -1219,6 +1223,7 @@ def _found_work(
     source_id: str | None,
     judgement: Judgement | None,
     not_read: NotRead | None,
+    may_be_close: bool | None = None,
 ) -> FoundWork:
     first = group[0][1]
     return FoundWork(
@@ -1228,25 +1233,49 @@ def _found_work(
         source_id=source_id,
         not_read_reason=not_read,
         judgement=judgement,
+        may_be_close=may_be_close,
     )
 
 
-def _judge_works(context: _Context, idea: str, works: Sequence[ReadWork]) -> dict[str, Judgement]:
-    """Ask the literature reviewer what each work read shares with the idea."""
+def _judge_works(
+    context: _Context, idea: str, works: Sequence[ReadWork], unread: Mapping[str, str]
+) -> tuple[dict[str, Judgement], frozenset[str]]:
+    """Ask the literature reviewer what each work read shares with the idea.
+
+    Args:
+        context: The run.
+        idea: The idea and the person's files.
+        works: The works read.
+        unread: The titles of the works not read, by a name such as `U1`.
+            They go with the first batch.
+
+    Returns:
+        The judgements by the work's name, and the names of the works not
+        read that may be close by title.
+    """
     judged: dict[str, Judgement] = {}
-    for first in range(0, len(works), BATCH):
+    marked: set[str] = set()
+    for first in range(0, len(works) or min(1, len(unread)), BATCH):
         batch = works[first : first + BATCH]
+        titles = unread if first == 0 else {}
+        parts = [idea]
+        if batch:
+            parts += ["The works:", *(work_text(w) for w in batch)]
+        if titles:
+            listed = "\n".join(f"{name}: {title}" for name, title in titles.items())
+            parts += ["Works found but not read, by title only:", listed]
         answer = _ask(
             context,
             "literature",
             "literature_reviewer",
-            f"{idea}\n\nThe works:\n\n" + "\n\n".join(work_text(w) for w in batch),
+            "\n\n".join(parts),
             Judgements,
-            check=partial(check_judgements, works=batch),
+            check=partial(check_judgements, works=batch, titles=tuple(titles)),
             prompt_name="literature_judge",
         )
         judged |= {w.id: judgement_of(w, batch) for w in answer.works}
-    return judged
+        marked.update(answer.titles)
+    return judged, frozenset(marked)
 
 
 def _record_provenance(
@@ -1308,12 +1337,21 @@ def _literature(
             )
         entries, metadata = _read_works(context, staging, found.works, sources)
         read = [e for e in entries if isinstance(e, ReadWork)]
-        judged = _judge_works(context, asked, read)
-        for group, entry in zip(found.works, entries, strict=True):
+        unread: dict[str, str] = {}
+        names: dict[int, str] = {}
+        for index, (group, entry) in enumerate(zip(found.works, entries, strict=True)):
+            title = group[0][1].title
+            if isinstance(entry, NotRead) and title is not None:
+                names[index] = f"U{len(names) + 1}"
+                year = group[0][1].year
+                unread[names[index]] = " ".join(title.split()) + (f" ({year})" if year else "")
+        judged, marked = _judge_works(context, asked, read, unread)
+        for index, (group, entry) in enumerate(zip(found.works, entries, strict=True)):
             if isinstance(entry, ReadWork):
                 works.append(_found_work(group, entry.source_id, judged[entry.name], None))
             elif entry is not None:
-                works.append(_found_work(group, None, None, entry))
+                close = names[index] in marked if index in names else None
+                works.append(_found_work(group, None, None, entry, close))
     verdict, score = assess(searches, works)
     search = LiteratureSearch(
         schema_version=LiteratureSearch.SCHEMA_VERSION,
@@ -1809,6 +1847,9 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
         )
         if context.commits:
             commit_stage(context.project, f"utux: {node} ({context.run_id})")
+        if node == "literature" and context.services.novelty_shown is not None:
+            search = load_literature_search(context.project / SEARCH_FILE)
+            context.services.novelty_shown(novelty_text(search))
         stages = dict(state.get("stages", {}))
         stages[node] = record
         result: RunState = {"stages": stages}

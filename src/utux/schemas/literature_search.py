@@ -14,8 +14,12 @@ model judges each work and quotes the passage; these rules decide:
 - else no score, when a search failed or a work found could not be fetched:
   a missing match then shows nothing;
 - else no score, when fewer than `MIN_WORKS_READ` works were read;
-- 1, a work read shares the question or the approach;
-- 2, no work read shares either.
+- 1, a work read shares the question or the approach. If the abstract does
+  not state the other one, it is a possible close match;
+- 2, no work read is shown to share either.
+
+A work that was not read never changes the score. One whose title suggests a
+close match is marked (`may_be_close`) and named with the result.
 
 A document whose score or verdict does not follow is refused.
 """
@@ -79,8 +83,11 @@ class PassageQuote(ContractPart):
     quote: NonEmptyText
 
 
-class DataMatch(StrEnum):
-    """Whether a work uses the idea's data."""
+class Match(StrEnum):
+    """Whether a work shares the idea's question, approach or data.
+
+    Unsure is `not_stated`, never `different`: a doubt must not favour novelty.
+    """
 
     SAME = "same"
     DIFFERENT = "different"
@@ -91,26 +98,40 @@ class Judgement(ContractPart):
     """What a work read shares with the idea.
 
     Attributes:
-        question: The passage that shows the same question, or null.
-        approach: The passage that shows the same approach, or null.
+        question: Whether it asks the idea's question.
+        question_quote: The passage that shows the same question; given
+            exactly when `question` is `same`.
+        approach: Whether it uses the idea's approach.
+        approach_quote: The passage that shows the same approach; given
+            exactly when `approach` is `same`.
         data: Whether its data is the idea's.
         data_quote: The passage that states its data; null exactly when
             `data` is `not_stated`.
     """
 
-    question: PassageQuote | None
-    approach: PassageQuote | None
-    data: DataMatch
+    question: Match
+    question_quote: PassageQuote | None
+    approach: Match
+    approach_quote: PassageQuote | None
+    data: Match
     data_quote: PassageQuote | None
 
     @model_validator(mode="after")
-    def _data_is_quoted_when_stated(self) -> Self:
+    def _quotes_follow_the_answers(self) -> Self:
         problems = []
-        if self.data is not DataMatch.NOT_STATED and self.data_quote is None:
+        for name, match, quote in (
+            ("question_quote", self.question, self.question_quote),
+            ("approach_quote", self.approach, self.approach_quote),
+        ):
+            if match is Match.SAME and quote is None:
+                problems.append(field_problem("required_when_same", "a match is quoted", name))
+            if match is not Match.SAME and quote is not None:
+                problems.append(field_problem("not_allowed_unless_same", "must be null", name))
+        if self.data is not Match.NOT_STATED and self.data_quote is None:
             problems.append(
                 field_problem("required_with_data", "stated data is quoted", "data_quote")
             )
-        if self.data is DataMatch.NOT_STATED and self.data_quote is not None:
+        if self.data is Match.NOT_STATED and self.data_quote is not None:
             problems.append(field_problem("not_allowed_without_data", "must be null", "data_quote"))
         raise_field_problems(type(self).__name__, problems)
         return self
@@ -118,7 +139,12 @@ class Judgement(ContractPart):
     @property
     def close(self) -> bool:
         """Whether the work shares both the question and the approach."""
-        return self.question is not None and self.approach is not None
+        return self.question is Match.SAME and self.approach is Match.SAME
+
+    @property
+    def possibly_close(self) -> bool:
+        """Whether it shares one of the two, and the abstract does not settle the other."""
+        return {self.question, self.approach} == {Match.SAME, Match.NOT_STATED}
 
 
 class NotRead(StrEnum):
@@ -139,6 +165,8 @@ class FoundWork(ContractPart):
         source_id: The id of its stored source, or null when it was not read.
         not_read_reason: Why it was not read; null when it was.
         judgement: What it shares with the idea; null when it was not read.
+        may_be_close: Whether the title of a work not read suggests a close
+            match; null for a work read or without a title.
     """
 
     identifiers: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
@@ -147,6 +175,7 @@ class FoundWork(ContractPart):
     source_id: NonEmptyText | None
     not_read_reason: NotRead | None
     judgement: Judgement | None
+    may_be_close: StrictBool | None
 
     @model_validator(mode="after")
     def _fields_follow_whether_it_was_read(self) -> Self:
@@ -158,6 +187,13 @@ class FoundWork(ContractPart):
             )
         if not read and self.judgement is not None:
             problems.append(field_problem("not_allowed_unread", "must be null", "judgement"))
+        by_title = not read and self.title is not None
+        if by_title and self.may_be_close is None:
+            problems.append(
+                field_problem("required_when_unread", "its title is judged", "may_be_close")
+            )
+        if not by_title and self.may_be_close is not None:
+            problems.append(field_problem("not_allowed_here", "must be null", "may_be_close"))
         if read == (self.not_read_reason is not None):
             problems.append(
                 field_problem(
@@ -215,6 +251,7 @@ class Verdict(StrEnum):
     CLOSE_SAME_DATA = "close_match_same_data"
     CLOSE_OTHER_DATA = "close_match_other_data"
     CLOSE_DATA_NOT_STATED = "close_match_data_not_stated"
+    POSSIBLE_CLOSE = "possible_close_match"
     PARTLY_SHARED = "partly_shared"
     NO_MATCH = "no_match_found"
     INCOMPLETE = "search_incomplete"
@@ -245,11 +282,11 @@ def assess(
         return Verdict.NO_SEARCH, None
     read = [w.judgement for w in works if w.judgement is not None]
     close = {j.data for j in read if j.close}
-    if DataMatch.SAME in close:
+    if Match.SAME in close:
         return Verdict.CLOSE_SAME_DATA, 0
-    if DataMatch.DIFFERENT in close:
+    if Match.DIFFERENT in close:
         # A close match whose data is not stated may be on the same data.
-        if DataMatch.NOT_STATED in close:
+        if Match.NOT_STATED in close:
             return Verdict.CLOSE_DATA_NOT_STATED, 0
         return Verdict.CLOSE_OTHER_DATA, 0
     if close:
@@ -258,7 +295,9 @@ def assess(
         return Verdict.INCOMPLETE, None
     if len(read) < MIN_WORKS_READ:
         return Verdict.TOO_FEW_READ, None
-    if any(j.question is not None or j.approach is not None for j in read):
+    if any(j.possibly_close for j in read):
+        return Verdict.POSSIBLE_CLOSE, 1
+    if any(Match.SAME in (j.question, j.approach) for j in read):
         return Verdict.PARTLY_SHARED, 1
     return Verdict.NO_MATCH, 2
 
