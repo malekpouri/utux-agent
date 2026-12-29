@@ -92,6 +92,16 @@ for once more at the same tier, with the problems in the request and
 invalid answer at that tier fails the stage with `AgentOutputError`, records
 an `error` event with that reason, and writes nothing.
 
+**Output limits.** Every call of a role asks for at most its model's limit,
+`models.output_limits` in `utux.yaml`, else the profile's, else 4,096 tokens.
+Without a limit OpenRouter holds credit for the model's largest answer and
+may refuse the call (HTTP 402). An answer that the limit cut off is never
+used, even if it is valid JSON. It is asked for once more at the same tier
+with `retry_reason` `output_limit_reached`; a second failure fails the stage
+as above, and the message names the setting that raises the limit. A cut-off
+answer and an invalid one together are two failures, and the `error` event
+has the reason of the last.
+
 **Traces.** The raw text of every answer that is not valid is kept in
 `.utux/traces/<event_id>.txt`, named by the answer's `model_call` event, and
 the `error` event names the last one in `data.trace`; `utux status` shows it
