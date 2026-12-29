@@ -363,12 +363,13 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     # The codes of numeric traceability, for result claims (M2-15, M2-16).
     numeric = {"value_mismatch", "context_mismatch", "inconsistent_number", "unknown_record"}
     # ADR-0026 (M3-05): evidence that is a result of a stale run.
-    stale = {"stale_evidence"}
+    # M3-06: evidence that rests on a file in doubt.
+    stale = {"stale_evidence", "evidence_in_doubt"}
     expected = (
         {flag.value for flag in ScopeFlag} | listed | {"degraded_source_text"} | numeric | stale
     )
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 21
+    assert len(Reason) == 22
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:
