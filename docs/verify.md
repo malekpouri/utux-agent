@@ -99,10 +99,17 @@ Its text is its sentence, its evidence is the result record, and
 | `value_mismatch`, `context_mismatch`, `inconsistent_number` | `contradicted` | `low` | the finding's code |
 | `unknown_record` | `unverified` | `low` | `unknown_record` |
 | the record's source file is a stale artifact | `unverified` | `low` | `stale_evidence` |
+| the record's source file, or a file it was built from, is in doubt | `unverified` | `low` | `evidence_in_doubt` |
 
 Stale evidence comes before the comparison: a record of a stale run backs
 no verdict, whatever its value, until its stage is re-run or the artifact is
 re-accepted with `utux accept` ([Stale artifacts](artifact-metadata.md#stale-artifacts)).
+
+A file is in doubt when an interrupted stage may have written it
+([Where a run starts](run.md#where-a-run-starts)). Evidence that rests on one
+backs no verdict either; both reasons are given when both apply. If the text
+to check is itself in doubt, such as `results.md`, the command refuses, names
+it, and checks nothing.
 
 A contradicted result claim stays `low`, as spec section 8, RFC-001
 section 6 and the ledger's rules require. The verdict is deterministic,

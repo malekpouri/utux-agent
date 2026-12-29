@@ -189,30 +189,45 @@ stage. Then:
 - a supplied file keeps deciding the entry stage of later runs until a stage
   writes that file. To run the stage instead, give `--from`;
 - a file that has a sidecar is not a supplied file: a change to it is an
-  edit, recorded as made by `human:unknown` (below).
+  edit, recorded as made by `human:unknown` (below), unless it is in doubt.
 
 **A file in doubt.** A stage moves its files into place before their
-sidecars, so a crash between the two leaves a file without one. A stage logs
-its `stage_start` before it writes and its `stage_end` after the move, so a
-file without a sidecar is in doubt while the last start of the stage that
-owns it, in any run, has no end. A run that only stopped before that stage,
-at a gate or after `--to`, leaves no doubt. A stage that failed before it
-wrote anything also has no end, so its file is in doubt too.
+sidecars, so a crash between the two leaves a file without one, or beside
+the sidecar of an older version. A stage logs its `stage_start` before it
+writes and its `stage_end` after both are in place and forced to disk. So a
+file with no sidecar, or whose content is not that of its current version, is
+in doubt while the last start of the stage that owns it, in any run, has no
+end. A run that only stopped before that stage, at a gate or after `--to`,
+leaves no doubt. A stage that failed before it wrote anything also has no
+end, so a file changed since is in doubt too. The doubt ends when the stage
+runs to its end, when a person confirms the file, or when a later run starts
+after that stage, since it has then checked the file.
+
+A file in doubt is not recorded as an edit by any command:
+
+- `utux approve`, `review` and `accept` leave it alone and name it. An
+  answer about the file itself, or accepting a version of it, is refused;
+- `utux verify` refuses to check it, and a number whose evidence rests on it
+  is `unverified` ([utux verify](verify.md#numbers-in-the-ledger));
+- `utux status` and `utux validate` name it as a warning.
 
 A run refuses to start from a file in doubt and names it. Then either
 
 - confirm that it is yours, with `utux run DIR --supplied PATH`. The file is
-  recorded as made by you, and a `file_supplied` event holds its path and
+  recorded as made by you, built from the older version if it has one, and a
+  `file_supplied` event holds its path and
   hash, your id, and the stage and run that left the doubt; or
 - remove it; or
 - let the stage write it again, by finishing the last run with `utux run` or
   with `--from` at that stage. Both replace the file, after copying it.
 
-**Content with no record is never destroyed.** Before a stage replaces a
+**Content with no record, and a person's version, are never destroyed.** Before a stage replaces a
 file that has no sidecar, or whose content is not that of its current
 version, the old content is copied to `.utux/unrecorded/<run id>/<path>`,
 which is not in git, and a `file_kept` event names the file, the copy and
-the hash. For example, a `code/main.py` added while the run waits at the
+the hash. The same is done for a person's current version, such as a
+supplied file or an edit saved at a gate, that the project's current commit
+does not hold, because commits are off or failed. For example, a `code/main.py` added while the run waits at the
 method gate is copied before the implementation replaces it. No copy is made
 when the new content starts with the old, as when records are added to
 `results.jsonl`. When a run resumes, `utux run` first names each such file

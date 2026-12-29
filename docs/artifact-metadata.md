@@ -108,7 +108,9 @@ A version is replaced in three ways:
   every artifact whose file no longer matches its current sidecar becomes a
   new version, made by `human:unknown` from the old one. The file of an
   open approval request, one no run has taken an answer to, is left alone:
-  an edit saved at a gate is recorded from its answer, as the person's. A missing file is
+  an edit saved at a gate is recorded from its answer, as the person's. A file
+  in doubt, which an interrupted stage may have written, is left alone too
+  ([Where a run starts](run.md#where-a-run-starts)). A missing file is
   not a change: a file kept out of git is missing in a fresh clone. A run
   `--from` a later stage is then refused if a file it needs has gone stale.
 - **A hand edit while a run is paused**, of a file a finished node wrote:
