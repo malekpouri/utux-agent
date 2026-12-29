@@ -357,7 +357,7 @@ _CLAIM_REASONS = frozenset(
         "no_evidence_found", "assessor_disagreement", "conflict_within_source",
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
-        "unknown_record", "stale_evidence",
+        "unknown_record", "stale_evidence", "evidence_in_doubt",
     }
 )  # fmt: skip
 

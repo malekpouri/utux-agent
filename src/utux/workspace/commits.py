@@ -153,6 +153,26 @@ def commit_stage(project: Path, message: str) -> str:
     return _git(project, "rev-parse", "HEAD").strip()
 
 
+def committed(project: Path, path: str) -> bool:
+    """Whether the current commit holds a file with exactly its present content.
+
+    False also when git cannot tell, so that a caller who asks before the file
+    is replaced keeps a copy.
+    """
+    try:
+        shown = subprocess.run(
+            ["git", "-C", str(project), "cat-file", "blob", f"HEAD:./{path}"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            env=_environment(),
+            timeout=_STAGE_COMMIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return shown.returncode == 0 and shown.stdout == (project / path).read_bytes()
+
+
 def head_commit(project: Path) -> tuple[str, bool]:
     """The project's current commit and whether the working tree has changes.
 

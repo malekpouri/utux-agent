@@ -12,9 +12,15 @@ person re-accepts it with `utux accept`, which is logged.
 - `accept_artifact`: one stale version back to `valid`, under the project
   lock, with an `artifact_reaccepted` event naming the person. Nothing built
   from it changes.
+- `files_in_doubt`: files that differ from their current version, or have
+  none, while the stage that owns them has started and not ended (M3-06). A
+  stage moves its files before their sidecars, so it may have written them;
+  they are not recorded as edits.
 """
 
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,7 +28,8 @@ from utux.errors import ArtifactAcceptError
 from utux.events.log import EventLog
 from utux.schemas.approval import load_approval_request
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
-from utux.schemas.event import EventStatus, EventType, NewEvent
+from utux.schemas.common import Stage
+from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_file
@@ -202,13 +209,135 @@ def open_request_paths(project: Path) -> frozenset[str]:
     return frozenset(paths)
 
 
+SUPPLIABLE = {
+    "idea.md": Stage.IDEATION,
+    "literature.md": Stage.LITERATURE,
+    "method.md": Stage.METHODOLOGY,
+    "code/main.py": Stage.IMPLEMENTATION,
+}
+"""The files a person may supply in place of a stage, with the stage, in order.
+Each is written by the one node of its stage, which has the stage's name."""
+
+_STAGES = tuple(Stage)
+
+
+def _owner(path: str, stage: Stage) -> str:
+    """The node that writes a path: the experiment stage has two."""
+    if stage is Stage.EXPERIMENT:
+        return "analysis" if path == "results.md" else "experiment"
+    return stage.value
+
+
+@dataclass(frozen=True)
+class Doubt:
+    """A file that an interrupted stage may have written.
+
+    Attributes:
+        path: The file, relative to the project.
+        stage: The stage that owns it, which started and did not end.
+        run_id: The run of that stage.
+    """
+
+    path: str
+    stage: Stage
+    run_id: str
+
+    def __str__(self) -> str:
+        return (
+            f"{self.path} is in doubt: the {self.stage.value} stage of run {self.run_id} "
+            "started and did not end, so it may have written the file"
+        )
+
+    def remedy(self, project: Path) -> str:
+        """What a person can do about it."""
+        finish = f"finish the last run with utux run {project}"
+        if self.path not in SUPPLIABLE:
+            return finish
+        return f"if it is yours, utux run {project} --supplied {self.path}; if not, {finish}"
+
+
+def open_nodes(events: Iterable[Event]) -> dict[str, str]:
+    """The nodes whose last start, in any run, has no end, each with its run.
+
+    A node logs its start before it writes and its end after its files and
+    sidecars are in place. Two later events also settle its file: a run that
+    started after its stage, since a run checks the files it reads before it
+    starts, and a person's confirmation with `--supplied`.
+    """
+    found: dict[str, tuple[Stage, str]] = {}
+    for event in events:
+        if event.type is EventType.STAGE_START and event.stage is not None:
+            found[str(event.data["node"])] = (event.stage, str(event.run_id))
+        elif event.type is EventType.STAGE_END:
+            found.pop(str(event.data["node"]), None)
+        elif event.type is EventType.FILE_SUPPLIED:
+            found.pop(str(event.data["open_stage"]), None)
+        elif event.type is EventType.RUN_STARTED and event.status is EventStatus.OK:
+            first = event.data.get("first_stage")
+            if first is not None:
+                before = _STAGES[: _STAGES.index(Stage(str(first)))]
+                found = {n: held for n, held in found.items() if held[0] not in before}
+    return {node: run for node, (_, run) in found.items()}
+
+
+def files_in_doubt(project: Path) -> tuple[Doubt, ...]:
+    """The files that an interrupted stage may have written, by stage and path."""
+    nodes = open_nodes(EventLog(project / EVENT_LOG_FILE))
+    if not nodes:
+        return ()
+    current = {s.path: s for s in current_versions(project)}
+    owned = {**SUPPLIABLE, "results.md": Stage.EXPERIMENT}
+    owned |= {path: sidecar.stage for path, sidecar in current.items()}
+    found = []
+    for path, stage in owned.items():
+        run = nodes.get(_owner(path, stage))
+        actual = None if run is None else _actual_hash(project, path)
+        if run is None or actual is None:
+            continue
+        if path not in current or current[path].content_hash != actual:
+            found.append(Doubt(path, stage, run))
+    return tuple(sorted(found, key=lambda d: (_STAGES.index(d.stage), d.path)))
+
+
+def sources_in_doubt(project: Path, sources: Iterable[str]) -> frozenset[str]:
+    """The files among `sources` that are in doubt, or were built from one that is.
+
+    The files are the sources of result records, which the experiment writes.
+    One without a sidecar is in doubt while the experiment is open: its
+    records may come from the interrupted stage.
+    """
+    doubtful = {d.path for d in files_in_doubt(project)}
+    experiment_open = "experiment" in open_nodes(EventLog(project / EVENT_LOG_FILE))
+    by_id = {s.artifact_id: s for s in sidecars(project)}
+    current = {s.path: s for s in current_versions(project)}
+
+    def rests_on_doubt(path: str) -> bool:
+        if path not in current:
+            return path in doubtful or experiment_open
+        reached: set[str] = set()
+        frontier = [current[path].artifact_id]
+        while frontier:
+            artifact_id = frontier.pop()
+            if artifact_id in reached or artifact_id not in by_id:
+                continue
+            reached.add(artifact_id)
+            if by_id[artifact_id].path in doubtful:
+                return True
+            frontier += by_id[artifact_id].input_artifacts
+        return False
+
+    return frozenset(path for path in set(sources) if rests_on_doubt(path))
+
+
 def detect_edits(project: Path) -> tuple[str, ...]:
     """Record hand edits, as every command that writes to a project does first (ADR-0026).
 
     The files of open approval requests are left to the run that takes the
-    answer. The caller holds the project lock. Return the new versions' ids.
+    answer, and files in doubt are left alone (M3-06). The caller holds the
+    project lock. Return the new versions' ids.
     """
-    return record_changed_artifacts(project, skip=open_request_paths(project))
+    doubtful = frozenset(doubt.path for doubt in files_in_doubt(project))
+    return record_changed_artifacts(project, skip=open_request_paths(project) | doubtful)
 
 
 def stale_artifacts(project: Path) -> tuple[ArtifactMetadata, ...]:
@@ -228,7 +357,7 @@ def accept_artifact(project: Path, artifact_id: str, *, person: str) -> Artifact
 
     Raises:
         ArtifactAcceptError: The id is not a person's id, the artifact does
-            not exist, or it is not stale.
+            not exist, its file is in doubt, or it is not stale.
         ProjectLockedError: Another command holds the project lock.
     """
     if not is_person_id(person):
@@ -241,6 +370,11 @@ def accept_artifact(project: Path, artifact_id: str, *, person: str) -> Artifact
         sidecar = by_id.get(artifact_id)
         if sidecar is None:
             raise ArtifactAcceptError(f"{artifact_id} is not an artifact of the project")
+        for doubt in files_in_doubt(project):
+            if doubt.path == sidecar.path:
+                raise ArtifactAcceptError(
+                    f"{artifact_id} is not accepted: {doubt}; {doubt.remedy(project)}"
+                )
         if sidecar.state is not ArtifactState.STALE:
             raise ArtifactAcceptError(f"{artifact_id} is not stale; there is nothing to accept")
         accepted = sidecar.model_copy(update={"state": ArtifactState.VALID})

@@ -1,16 +1,18 @@
 """Content of a project file that no artifact version records (M3-06).
 
-A stage replaces its files when it completes. Content that a sidecar records
-may be replaced; content that none does, such as a file a person added while
-a run waited at a gate, exists nowhere else. It is copied to
-`.utux/unrecorded/<run id>/<path>`, which is not in git, before it is
+A stage replaces its files when it completes. What a stage wrote may be
+replaced. Content that no sidecar records, such as a file a person added
+while a run waited at a gate, exists nowhere else, and neither does a
+person's version that git does not hold. Both are copied to
+`.utux/unrecorded/<run id>/<path>`, which is not in git, before they are
 replaced.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
 
-from utux.workspace.atomic import atomic_write_bytes
+from utux.workspace.atomic import atomic_write_bytes, sync_directories
+from utux.workspace.commits import committed
 from utux.workspace.hashing import hash_file
 from utux.workspace.layout import UNRECORDED_DIRECTORY
 from utux.workspace.staleness import current_versions
@@ -40,17 +42,26 @@ def is_unrecorded(project: Path, path: str) -> bool:
     return recorded.get(path) != hash_file(target)
 
 
+def _is_uncommitted_human(project: Path, path: str) -> bool:
+    """Whether a file is a person's current version and git does not hold it."""
+    made_by = {s.path: s.created_by for s in current_versions(project)}.get(path, "")
+    return made_by.startswith("human:") and not committed(project, path)
+
+
 def keep_unrecorded(project: Path, run_id: str, path: str, incoming: Path) -> KeptFile | None:
     """Copy a file that is about to be replaced, if its content would be lost.
 
-    Nothing is lost if a version records the content, or if the incoming file
+    Nothing is lost if a stage's version records the content, if it is a
+    person's version and the current commit holds it, or if the incoming file
     starts with it, as `results.jsonl` does, to which a run adds records. A
     copy never replaces another one: the name gains `.2`, `.3` and so on.
 
     Returns:
         The copy, or None if none was needed.
     """
-    if not is_unrecorded(project, path):
+    if not (project / path).is_file():
+        return None
+    if not is_unrecorded(project, path) and not _is_uncommitted_human(project, path):
         return None
     content = (project / path).read_bytes()
     if incoming.read_bytes().startswith(content):
@@ -63,4 +74,5 @@ def keep_unrecorded(project: Path, run_id: str, path: str, incoming: Path) -> Ke
     target = project / kept
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(target, content)
+    sync_directories([target], project)
     return KeptFile(path, kept, hash_file(target))

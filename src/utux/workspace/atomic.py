@@ -13,6 +13,7 @@ new one, never a part of either.
 import contextlib
 import os
 import secrets
+from collections.abc import Iterable
 from pathlib import Path
 
 from utux.errors import AtomicWriteError
@@ -56,7 +57,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             os.close(fd)
         os.replace(temporary, path)
         replaced = True
-        _sync_directory(path.parent)
+        sync(path.parent)
     except OSError as error:
         raise AtomicWriteError(f"cannot write {path}: {error.strerror}") from error
     finally:
@@ -66,10 +67,22 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
                 os.unlink(temporary)
 
 
-def _sync_directory(directory: Path) -> None:
-    """Force the rename itself to disk."""
-    fd = os.open(directory, os.O_RDONLY)
+def sync(path: Path) -> None:
+    """Force a file's content, or the names in a directory, to disk."""
+    fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def sync_directories(files: Iterable[Path], root: Path) -> None:
+    """Force to disk the directories of files below `root`, up to and including `root`."""
+    directories: set[Path] = set()
+    for file in files:
+        for parent in file.parents:
+            directories.add(parent)
+            if parent == root:
+                break
+    for directory in sorted(directories):
+        sync(directory)

@@ -41,6 +41,7 @@ from utux.schemas.project_config import DataPolicy
 from utux.workspace.layout import EVENT_LOG_FILE, UNRECORDED_DIRECTORY
 from utux.workspace.model_calls import ping_model
 from utux.workspace.project import init_project
+from utux.workspace.staleness import files_in_doubt
 from utux.workspace.unrecorded import KeptFile
 from utux.workspace.validation import require_valid, validate_project
 from utux.workspace.writer import LOCK_FILE, LockState, repair_project_log, unlock_project
@@ -503,7 +504,7 @@ def _show_start(start: RunStart) -> None:
         else:
             typer.echo(f"Not run: {stage.value}: its current files are used.")
     for file in start.supplied:
-        typer.echo(f"Recorded as {start.actor}: {file.path} ({file.name}-v001)")
+        typer.echo(f"Recorded as {start.actor}: {file.path} ({file.artifact_id})")
     for path in start.unattributed:
         typer.echo(
             f"Not recorded as yours: {path}; an interrupted stage may have written it, and "
@@ -523,6 +524,12 @@ def _show_replacing(directory: Path, file: ReplacedFile) -> None:
             f"utux run {directory} --from {file.use_from.value}{confirm}"
         )
     typer.echo(line)
+
+
+def _show_doubts(directory: Path) -> None:
+    """One line for each file in doubt, which the command left as it is."""
+    for doubt in files_in_doubt(directory):
+        typer.echo(f"Not recorded: {doubt}; {doubt.remedy(directory)}.")
 
 
 def _show_kept(file: KeptFile) -> None:
@@ -611,6 +618,7 @@ def approve(
             f"({response.edited_content_hash})."
         )
     typer.echo(f"utux run {directory} takes the answer and continues the run.")
+    _show_doubts(directory)
 
 
 def _limits(limits: ExecutionLimits) -> str:
@@ -709,6 +717,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         if note is not None:
             lines.append(f"  Note: {note}.")
     lines += _stale_lines(status.stale)
+    lines += [f"Warning: {doubt}." for doubt in status.in_doubt]
     lines.append(_last_verification_line(status))
     lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
@@ -800,6 +809,7 @@ def accept(
         f"{accepted.artifact_id} ({accepted.path}) is valid again, accepted by human:{person}. "
         "What was built from it is unchanged."
     )
+    _show_doubts(directory)
 
 
 @app.command("unlock")
@@ -943,3 +953,4 @@ def review(
         f"Recorded you as {entry.human.reviewer}. This id stays in the project and is shared "
         "through git; set it with --by."
     )
+    _show_doubts(directory)

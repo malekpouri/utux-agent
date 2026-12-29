@@ -58,7 +58,7 @@ from utux.core.agents import (
     unwrap_code_fence,
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
-from utux.core.entry import STAGE_FILES, RunStart, files_in_doubt, plan_start
+from utux.core.entry import RunStart, plan_start
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -112,7 +112,7 @@ from utux.schemas.run_manifest import (
     load_run_manifest,
 )
 from utux.workspace import staleness
-from utux.workspace.atomic import atomic_write_text
+from utux.workspace.atomic import atomic_write_text, sync, sync_directories
 from utux.workspace.commits import check_commits, commit_stage, head_commit
 from utux.workspace.hashing import hash_file
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE, TRACES_DIRECTORY
@@ -317,12 +317,20 @@ class _Staging:
         """
         files = sorted(p for p in self.root.rglob("*") if p.is_file())
         sidecars = [p for p in files if p.relative_to(self.root).parts[:2] == (".utux", "meta")]
-        for path in [p for p in files if p not in sidecars] + sidecars:
-            target = self.project / path.relative_to(self.root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if path not in sidecars:
-                before_replace(path.relative_to(self.root).as_posix(), path)
-            os.replace(path, target)
+        # Forced to disk in this order, so that after a power loss too a
+        # sidecar on disk means its file is, and `stage_end`, which is logged
+        # after this, means both are.
+        for group in ([p for p in files if p not in sidecars], sidecars):
+            moved = []
+            for path in group:
+                target = self.project / path.relative_to(self.root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if path not in sidecars:
+                    before_replace(path.relative_to(self.root).as_posix(), path)
+                sync(path)
+                os.replace(path, target)
+                moved.append(target)
+            sync_directories(moved, self.project)
         shutil.rmtree(self.root)
         staging = self.project / STAGING_DIRECTORY
         if staging.is_dir() and not any(staging.iterdir()):
@@ -1767,7 +1775,9 @@ def _plan_start(
 
 
 def _record_supplied(project: Path, start: RunStart) -> None:
-    """Record each supplied file as the person's; what it was built from is not known.
+    """Record each supplied file as the person's.
+
+    It is built from the version it replaces, if any; else that is not known.
 
     A file that was in doubt first gets the event of its confirmation.
     """
@@ -1778,18 +1788,23 @@ def _record_supplied(project: Path, start: RunStart) -> None:
                 actor=start.actor,
                 type=EventType.FILE_SUPPLIED,
                 status=EventStatus.OK,
-                stage=doubt.file.stage,
+                stage=doubt.stage,
                 data={
-                    "path": doubt.file.path,
-                    "content_hash": hash_file(project / doubt.file.path),
-                    "open_stage": doubt.file.stage.value,
+                    "path": doubt.path,
+                    "content_hash": hash_file(project / doubt.path),
+                    "open_stage": doubt.stage.value,
                     "open_run": doubt.run_id,
                 },
             )
         )
     for file in start.supplied:
         assert start.actor is not None
-        _record_artifact(project, None, file.name, file.path, file.stage, start.actor, ())
+        name = file.artifact_id.rsplit("-v", 1)[0]
+        inputs = () if file.replaces is None else (file.replaces,)
+        _record_artifact(project, None, name, file.path, file.stage, start.actor, inputs)
+        if file.replaces is not None:
+            # What was built from the replaced version is stale (ADR-0026).
+            mark_stale(project, file.replaces)
 
 
 def run_workflow(
@@ -2129,12 +2144,19 @@ def _route_after_rejection(context: _Context, node: str) -> None:
 
 
 def _record_edits(project: Path, state: RunState) -> None:
-    """Record a new version of every output of a finished node that changed."""
+    """Record a new version of every output of a finished node that changed.
+
+    A file in doubt is left alone: after a route back, a second pass of the
+    node may have half-moved it, and that node runs again.
+    """
+    in_doubt = {d.path for d in staleness.files_in_doubt(project)}
     for record in state.get("stages", {}).values():
         for path, recorded in record["outputs"].items():
             current = current_artifact(project, path)
             actual = _hash_or_none(project / path)
             if current is None or actual is None or actual == current.content_hash:
+                continue
+            if path in in_doubt:
                 continue
             if actual == recorded:
                 continue
@@ -2159,13 +2181,12 @@ def _show_replacing(context: _Context, position: int) -> None:
     show = context.services.replacing_shown
     if show is None:
         return
-    in_doubt = {d.file.path for d in files_in_doubt(context.project, list(context.log))}
-    owned = {file.path for file in STAGE_FILES}
+    in_doubt = {d.path for d in staleness.files_in_doubt(context.project)}
     for node in NODES[position:]:
         path = _REPLACES.get(node)
         if path is None or not is_unrecorded(context.project, path):
             continue
-        following = NODES[NODES.index(node) + 1] if path in owned else None
+        following = NODES[NODES.index(node) + 1] if path in staleness.SUPPLIABLE else None
         show(
             ReplacedFile(
                 path=path,
@@ -2179,7 +2200,12 @@ def _show_replacing(context: _Context, position: int) -> None:
 def _restart_point(
     project: Path, state: RunState
 ) -> tuple[int, str, str, str | None, str | None] | None:
-    """The earliest finished node whose inputs changed, and the first change."""
+    """The earliest finished node whose inputs changed, and the first change.
+
+    A file in doubt is not a change to restart from: the interrupted node that
+    owns it is the one the run continues with, and it writes the file again.
+    """
+    in_doubt = {d.path for d in staleness.files_in_doubt(project)}
     stages = state.get("stages", {})
     seen = False
     for position, node in enumerate(NODES):
@@ -2194,6 +2220,6 @@ def _restart_point(
         for path in sorted(set(record["inputs"]) | set(now)):
             expected = record["inputs"].get(path)
             actual = now.get(path)
-            if expected != actual:
+            if expected != actual and path not in in_doubt:
                 return position, node, path, expected, actual
     return None
