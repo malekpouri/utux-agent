@@ -141,6 +141,12 @@ pack's tools, and ranks them all. Fixed rules then decide
   `strong` either, the stage fails, writes nothing, and its message gives the
   reasons.
 
+With the default tiers and models the two roles use models of different
+families. When the ideator escalates to `strong`, it uses the critic's own
+model, so the critique is then not independent. That is allowed, no family
+check covers this pair (ADR-0024), and `idea.md` names the model whenever one
+model gave both accepted answers.
+
 `idea.md` holds the chosen idea with the reason, the other feasible
 candidates by rank, and those that are not feasible with the reason. The
 estimate before the stage is shown per role. Ideas a person rejects at the
