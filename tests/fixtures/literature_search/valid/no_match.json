@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "idea_path": "idea.md",
+  "idea_artifact": "idea-v001",
+  "feasibility": null,
+  "searches": [
+    {
+      "source": "openalex",
+      "query": "line fits",
+      "searched_at": "2026-12-29T10:00:00Z",
+      "outcome": "ok",
+      "reason": null,
+      "results": 6
+    },
+    {
+      "source": "arxiv",
+      "query": "line fits",
+      "searched_at": "2026-12-29T10:00:00Z",
+      "outcome": "ok",
+      "reason": null,
+      "results": 6
+    }
+  ],
+  "works": [
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-1"
+      ],
+      "title": "Synthetic work 1",
+      "year": 2020,
+      "source_id": "doi:10.0000/synthetic-1",
+      "not_read_reason": null,
+      "judgement": {
+        "question": null,
+        "approach": null,
+        "data": "not_stated",
+        "data_quote": null
+      }
+    },
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-2"
+      ],
+      "title": "Synthetic work 2",
+      "year": 2020,
+      "source_id": "doi:10.0000/synthetic-2",
+      "not_read_reason": null,
+      "judgement": {
+        "question": null,
+        "approach": null,
+        "data": "not_stated",
+        "data_quote": null
+      }
+    },
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-3"
+      ],
+      "title": "Synthetic work 3",
+      "year": 2020,
+      "source_id": "doi:10.0000/synthetic-3",
+      "not_read_reason": null,
+      "judgement": {
+        "question": null,
+        "approach": null,
+        "data": "not_stated",
+        "data_quote": null
+      }
+    },
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-4"
+      ],
+      "title": "Synthetic work 4",
+      "year": 2020,
+      "source_id": "doi:10.0000/synthetic-4",
+      "not_read_reason": null,
+      "judgement": {
+        "question": null,
+        "approach": null,
+        "data": "not_stated",
+        "data_quote": null
+      }
+    },
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-5"
+      ],
+      "title": "Synthetic work 5",
+      "year": 2020,
+      "source_id": "doi:10.0000/synthetic-5",
+      "not_read_reason": null,
+      "judgement": {
+        "question": null,
+        "approach": null,
+        "data": "not_stated",
+        "data_quote": null
+      }
+    },
+    {
+      "identifiers": [
+        "doi:10.0000/synthetic-6"
+      ],
+      "title": "Synthetic work 6",
+      "year": 2020,
+      "source_id": null,
+      "not_read_reason": "no_abstract",
+      "judgement": null
+    }
+  ],
+  "score": 2,
+  "verdict": "no_match_found"
+}

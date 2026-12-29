@@ -74,8 +74,8 @@ def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
     run_workflow(project, services(project))
     calls = _events(project, EventType.MODEL_CALL)
     assert [e.prompt_version for e in calls] == [
-        "methodologist@3",
-        "implementer@3",
+        "methodologist@5",
+        "implementer@4",
         "analyst@5",
     ]
 

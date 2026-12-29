@@ -123,7 +123,7 @@ v1 covers computational research only: data analysis, simulation, algorithm deve
 | # | Stage | What it does | Main output | Approval gate (default mode) |
 | --- | --- | --- | --- | --- |
 | 1 | Research ideation | Generates several candidate ideas, critiques and ranks them, checks feasibility against available data and tools | `idea.md` | Approve or edit the idea |
-| 2 | Literature review | Searches sources, summarizes, scores novelty, builds a gap table | `literature.md`, `references.bib` | None; loops back to stage 1 if the idea is not novel |
+| 2 | Literature review | Checks that a person's hypothesis is feasible, searches sources, summarizes, scores novelty from the abstracts read, builds a gap table | `literature.md`, `references.bib` | No gate. A generated idea with a close match on the same data is not novel and loops back to stage 1. With a close match on other or unstated data, or for a person's own idea, the user decides in `guided` mode, and in `auto` mode the run continues with the match stated |
 | 3 | Methodology design | Writes a step-by-step plan with a success criterion, cost and time estimate per step | `method.md` | Approve or edit the method |
 | 4 | Implementation | Writes code for each step and smoke-tests it on a small sample | `code/` | None |
 | 5 | Experiment and analysis | Runs the full experiments in the sandbox, records manifests, analyses results | `results.md`, `figures/`, `runs/` | Approve the experiment plan before full execution |
@@ -155,7 +155,7 @@ Each interface is a Python `Protocol`. Implementations are separate packages dis
 | Interface | Problem it solves | Contract | v1 implementations | Status in v1 | Reason for the status |
 | --- | --- | --- | --- | --- | --- |
 | `ModelProvider` | Users have different providers, budgets and access, and models change often | `complete(request) -> response`; the request carries a model already chosen by the core's router, and the response carries usage and cost | OpenRouter, a direct OpenAI key and local OpenAI-compatible servers such as Ollama, through one OpenAI-compatible client in the core (ADR-0008) | Public | Many models and providers |
-| `LiteratureSource` | Each field has its own databases | `search(query, limit) -> works`, `fetch(identifier) -> work and its text`, `resolve(identifier) -> bibliographic metadata`; blocking and thread-safe; typed errors for unavailable, rate limited, not found and invalid response; read-only `name` and `is_external` (ADR-0017) | OpenAlex, arXiv, Semantic Scholar, PubMed through BioMCP; several can be active at once | Public | Many scientific sources, and new ones per field |
+| `LiteratureSource` | Each field has its own databases | `search(query, limit) -> works`, `fetch(identifier) -> work and its text`, `resolve(identifier) -> bibliographic metadata`; blocking and thread-safe; typed errors for unavailable, rate limited, not found and invalid response; read-only `name` and `is_external` (ADR-0017) | OpenAlex, arXiv, PubMed through BioMCP; several can be active at once. Semantic Scholar is not built | Public | Many scientific sources, and new ones per field |
 | `ToolProvider` | Domain tools cannot be hard-coded into a general core | Lists and calls domain tools | MCP client; any MCP server is added by configuration | Public | Connects MCP servers and specialised tools |
 | `Executor` | Compute differs: laptop, GPU workstation, cluster | `run(step) -> result`; the step names the command, image digest, read-only paths, output directory, limits, timeout and environment, and the result holds the exit status, capped output, the output files with their hashes, and the limit that stopped the run, if any | Local Docker sandbox | Internal | Docker is the only real implementation so far |
 | `Writer` | Venues and report types need different formats | `render(claims, sections, figures, refs)` | LaTeX, Markdown | Internal | LaTeX and Markdown are enough for now |
@@ -224,7 +224,7 @@ Python 3.12+ is the implementation language. The table lists the v1 default for 
 | --- | --- | --- | --- |
 | Orchestration | LangGraph, validated by the M1 spike below | None; fixed layer | None |
 | Model access | OpenRouter through a small OpenAI-compatible client in the core | Direct OpenAI key and local OpenAI-compatible servers such as Ollama, through the same client | Direct Anthropic and Gemini keys, through an optional provider package |
-| Literature | OpenAlex, arXiv | Semantic Scholar; PubMed and NCBI through BioMCP in the bio pilot | PaperQA2 for full-text Q&A |
+| Literature | OpenAlex, arXiv | PubMed and NCBI through BioMCP in the bio pilot | Semantic Scholar, which is not built; PaperQA2 for full-text Q&A |
 | Citation resolution | Crossref, with OpenAlex and arXiv as fallbacks | None | None |
 | Domain tools | MCP client with permission manifests | Any MCP server by configuration | Curated server list per pack |
 | Code execution | Hardened Docker sandbox with a Jupyter kernel (section 10) | NVIDIA GPU passthrough when detected | Remote executor over SSH or Slurm; cloud sandbox; cmbagent |
@@ -239,7 +239,7 @@ Python 3.12+ is the implementation language. The table lists the v1 default for 
 ### Recommendations added to the initial proposal
 
 - **Model access without LiteLLM.** Models are reached through one small OpenAI-compatible client in the core, for the reasons recorded in ADR-0008.
-- **ML pack first, thin bio pilot alongside.** The main test domain is machine learning, so OpenAlex, arXiv and Semantic Scholar are the first literature sources. BioMCP and PubMed enter v1 only through the bio pilot pack (section 5).
+- **ML pack first, thin bio pilot alongside.** The main test domain is machine learning, so OpenAlex and arXiv are the first literature sources. BioMCP and PubMed enter v1 only through the bio pilot pack (section 5).
 - **Pydantic schemas** for every file contract in section 7, so agents and humans get the same validation errors.
 - **One git repository per project.** Each stage completion is a commit. Rollback, diff and branching two methods from one idea come for free.
 - **GPU and remote compute.** v1 runs on a Linux laptop with 16 GB RAM and no dedicated GPU. The executor uses a GPU when present. Heavy jobs move to a remote executor after v1.
@@ -263,6 +263,7 @@ my-project/
   literature.md             # [later]
   references.bib            # [later]
   sources/                  # [init]  per source: a record (metadata, URL, licence, retrieval date) and its stored text; passages are computed
+  sources/search/           # [later] literature-search.json: the searches of stage 2, the works found and the novelty score
   method.md                 # [later]
   code/                     # [init]
   runs/                     # [init]
@@ -473,7 +474,7 @@ A run that reaches a gate with no answer writes the request and pauses: the proc
  "requested_by": "system:utux", "requested_at": "2026-11-15T10:05:00Z"}
 ```
 
-A request has a `kind` (ADR-0011). Kind `artifact` is a gate's question about one artifact version, bound to its content hash. Kinds `budget_exhausted` and `retry_limit` pause the run when a budget or the retry cap is reached; they name no artifact, record the stage and the event of the refused call, and are answered with `approve` (continue, repeating that call) or `reject` (stop). Fields that do not apply to a kind are null.
+A request has a `kind` (ADR-0011). Kind `artifact` is a gate's question about one artifact version, bound to its content hash. Kinds `budget_exhausted` and `retry_limit` pause the run when a budget or the retry cap is reached; they name no artifact, record the stage and the event of the refused call, and are answered with `approve` (continue, repeating that call) or `reject` (stop). Kind `idea_finding` asks about the idea when stage 2 finds a close match or that a hypothesis is not feasible or is wider than its data supports: it is bound to the idea's version and content hash, its text says what was found and what each answer does, and it is answered with `approve` (keep the idea and continue), `reject` with feedback (back to stage 1) or `edit` (the changed idea is searched again). Fields that do not apply to a kind are null.
 
 ```json
 {"schema_version": 1, "approval_id": "a-000009", "kind": "budget_exhausted",
@@ -556,7 +557,7 @@ Each agent role maps to a tier, and each tier maps to a model in the profile. Th
 | `strong` | Planning, methodology, debugging, review | Best available model |
 
 - **Escalation.** A task starts at its role's tier. If a deterministic check or a reviewer rejects the output, it is retried one tier up. Only the pipeline roles escalate; the verification steps of RFC-001 keep their re-ask at the same tier (ADR-0025).
-- **Roles.** The roles are a registry in code, each with its default tier: `ideator` standard, `idea_critic` strong, `methodologist` strong, `implementer` and `analyst` standard, `verifier_s1` and `verifier_s2` light, `verifier_s3` and `verifier_s4` standard, `verifier_s5` strong. `utux.yaml` may move a role to another tier but may not name a role that does not exist. Later roles join the registry with their tasks.
+- **Roles.** The roles are a registry in code, each with its default tier: `ideator` standard, `idea_critic` strong, `query_writer` light, `literature_reviewer` standard, `methodologist` strong, `implementer` and `analyst` standard, `verifier_s1` and `verifier_s2` light, `verifier_s3` and `verifier_s4` standard, `verifier_s5` strong. `utux.yaml` may move a role to another tier but may not name a role that does not exist. Later roles join the registry with their tasks.
 - **Reviewer independence.** The reviewer's model must come from a different model family than the writer's.
 - **Caching.** Model responses are cached by input hash, so re-running an unchanged step costs nothing. The cache is per project and keeps only answers that passed their checks; evaluation runs do not use it (ADR-0025).
 

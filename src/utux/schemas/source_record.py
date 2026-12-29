@@ -15,7 +15,7 @@ from pydantic_core import PydanticCustomError
 
 from utux.schemas.base import ContractDocument, ContractPart, field_problem, raise_field_problems
 from utux.schemas.claim_ledger import CheckedText, ExtractionQuality
-from utux.schemas.common import Identifier, NonEmptyText, Sha256Hash, UtcTimestamp
+from utux.schemas.common import ArtifactId, Identifier, NonEmptyText, Sha256Hash, UtcTimestamp
 from utux.schemas.json_io import read_json
 
 
@@ -90,6 +90,11 @@ class SourceRecord(ContractDocument):
         authors: The resolved authors, in order; empty when none were given.
         year: The year of publication, or null.
         venue: The journal, conference or repository, or null.
+        found_from: The artifact versions the literature review found the
+            source from: the idea and the search (M3-08, ADR-0026). Empty for
+            a source fetched because a bibliography cites it. A source found
+            from a stale version backs no verified claim. Absent, and so
+            empty, in records written before M3-08.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -111,6 +116,7 @@ class SourceRecord(ContractDocument):
     authors: tuple[Author, ...]
     year: Annotated[int, Field(ge=1000, le=2999, strict=True)] | None
     venue: NonEmptyText | None
+    found_from: tuple[ArtifactId, ...] = ()
 
     @model_validator(mode="after")
     def _text_fields_follow_stored_text(self) -> Self:

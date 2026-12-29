@@ -14,24 +14,27 @@ from enum import StrEnum
 from pathlib import Path
 
 from utux.budget.accounting import CostReport, project_cost_report
+from utux.core.literature import novelty_text
 from utux.core.workflow import (
     APPROVALS_DIRECTORY,
     CHECKPOINT_FILE,
     END_ROUTE,
     checkpointed_state,
+    current_artifact,
 )
 from utux.errors import NoRunToResumeError
 from utux.events.log import EventLog
 from utux.schemas.approval import (
-    ApprovalKind,
+    ABOUT_A_FILE,
     ApprovalRequest,
     Decision,
     load_approval_request,
 )
-from utux.schemas.artifact_metadata import ArtifactMetadata
+from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
 from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, event_number
+from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
 from utux.schemas.run_manifest import load_run_manifest
 from utux.workspace.layout import EVENT_LOG_FILE
 from utux.workspace.staleness import Doubt, files_in_doubt, stale_artifacts
@@ -147,6 +150,8 @@ class ProjectStatus:
             latest `checked_at` of the ledger, or None without a claim.
         stale: The current artifact versions that are stale (M3-05).
         in_doubt: The files an interrupted stage may have written (M3-06).
+        novelty: What the last literature search showed, in words, with the
+            idea version it was made for; None without one (M3-08).
     """
 
     run: RunStatus | None
@@ -159,6 +164,7 @@ class ProjectStatus:
     last_checked_at: str | None = None
     stale: tuple[ArtifactMetadata, ...] = ()
     in_doubt: tuple[Doubt, ...] = ()
+    novelty: str | None = None
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -171,6 +177,16 @@ def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
         answered = (path.parent / f"{approval_id}.response.json").is_file()
         pending.append(PendingApproval(approval_id, load_approval_request(path), answered))
     return tuple(pending)
+
+
+def _novelty(project: Path) -> str | None:
+    if not (project / SEARCH_FILE).is_file():
+        return None
+    search = load_literature_search(project / SEARCH_FILE)
+    current = current_artifact(project, SEARCH_FILE)
+    old = current is not None and current.state is ArtifactState.STALE
+    stale = ", which has changed since" if old else ""
+    return f"{search.idea_artifact}{stale}: {novelty_text(search)}"
 
 
 def _last_execution(project: Path) -> LastExecution | None:
@@ -226,7 +242,7 @@ def _run(
         and load_approval_request(
             project / APPROVALS_DIRECTORY / f"{approval_id}.request.json"
         ).kind
-        is not ApprovalKind.ARTIFACT
+        not in ABOUT_A_FILE
     ]
     holder = lock.holder
     waiting_for: str | None = None
@@ -296,6 +312,7 @@ def project_status(project: Path) -> ProjectStatus:
         # Timestamps are UTC with a Z suffix, so the latest is the greatest text.
         stale=stale_artifacts(project),
         in_doubt=files_in_doubt(project),
+        novelty=_novelty(project),
         last_checked_at=max(
             (e.checked_at for e in ledger.values() if e.checked_at is not None), default=None
         ),

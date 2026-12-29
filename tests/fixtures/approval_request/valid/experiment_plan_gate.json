@@ -28,6 +28,8 @@
       "timeout_seconds": 3600.0
     }
   },
+  "finding": null,
+  "question": null,
   "requested_by": "agent:methodologist",
   "requested_at": "2026-11-15T10:05:00Z"
 }

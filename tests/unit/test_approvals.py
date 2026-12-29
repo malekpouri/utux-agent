@@ -43,6 +43,8 @@ REQUEST_FIELDS = [
     "stage",
     "refused_event_id",
     "execution",
+    "finding",
+    "question",
     "requested_by",
     "requested_at",
 ]
@@ -80,6 +82,9 @@ INVALID_REQUESTS: list[Row] = [
     ("missing_kind.json", "kind", "missing"),
     ("unknown_kind.json", "kind", "enum"),
     ("artifact_kind_without_gate.json", "gate", "required_for_kind"),
+    ("idea_finding_without_finding.json", "finding", "required_for_kind"),
+    ("idea_finding_with_gate.json", "gate", "not_allowed_for_kind"),
+    ("artifact_kind_with_question.json", "question", "not_allowed_for_kind"),
     ("artifact_kind_with_refused_event_id.json", "refused_event_id", "not_allowed_for_kind"),
     ("budget_exhausted_with_artifact_id.json", "artifact_id", "not_allowed_for_kind"),
     ("budget_exhausted_without_stage.json", "stage", "required_for_kind"),
@@ -147,7 +152,8 @@ def test_request_names_the_exact_version_to_approve() -> None:
 
 
 def test_every_request_field_is_required() -> None:
-    for field in REQUEST_FIELDS:
+    # `finding` and `question` came with M3-08; requests written before stay valid.
+    for field in [f for f in REQUEST_FIELDS if f not in ("finding", "question")]:
         document = read_valid(REQUEST, "method_gate.json")
         del document[field]
         assert problems(ApprovalRequest, document) == [(field, "missing")]
@@ -352,8 +358,33 @@ ARTIFACT_FIELDS = ("gate", "artifact_id", "content_hash", "path")
 UNBOUND_FIELDS = ("stage", "refused_event_id")
 
 
-def test_the_kinds_are_the_three_of_adr_0011() -> None:
-    assert [kind.value for kind in ApprovalKind] == ["artifact", "budget_exhausted", "retry_limit"]
+def test_the_kinds_are_the_four_of_adr_0011() -> None:
+    # `idea_finding` was added in M3-08 (maintainer, 2026-12-29).
+    assert [kind.value for kind in ApprovalKind] == [
+        "artifact",
+        "budget_exhausted",
+        "retry_limit",
+        "idea_finding",
+    ]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "edit"])
+def test_an_idea_finding_is_bound_to_a_version_and_takes_every_answer(decision: str) -> None:
+    request = load_approval_request(FIXTURES_ROOT / REQUEST / "valid" / "idea_finding.json")
+    edited = decision == "edit"
+    response = _response(
+        approval_id=request.approval_id,
+        kind="idea_finding",
+        artifact_id=request.artifact_id,
+        content_hash=request.content_hash,
+        decision=decision,
+        feedback="Synthetic feedback." if decision == "reject" else None,
+        edited_artifact_id="hypothesis-v002" if edited else None,
+        edited_content_hash=OTHER_HASH if edited else None,
+    )
+    check_response_matches_request(request, response, "response.json")
+    with pytest.raises(ContractValidationError):
+        _response(kind="idea_finding", artifact_id=None, content_hash=None)
 
 
 @pytest.mark.parametrize("name", ["budget_exhausted.json", "retry_limit.json"])

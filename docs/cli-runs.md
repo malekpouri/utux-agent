@@ -144,6 +144,8 @@ it can be read while a run holds it. It shows:
 - the stale artifacts: each current version that is stale, with its path
   and what to do (re-run its stage, or `utux accept`), or "Stale artifacts:
   none" ([Stale artifacts](artifact-metadata.md#stale-artifacts));
+- what the last literature review showed about the idea, with the idea's
+  version, if there was one ([Stage 2](literature-review.md#the-score));
 - a warning for each file in doubt, which an interrupted stage may have
   written ([Where a run starts](run.md#where-a-run-starts));
 - the last verification: when `utux verify` last checked a claim (the

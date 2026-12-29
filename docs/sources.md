@@ -65,6 +65,13 @@ For a source whose `redistribution` is `none`, `verification.md` and other
 shareable outputs carry only the short evidence quote and its offsets, never
 the stored text.
 
+## What the literature review stores
+
+Stage 2 stores each work it reads by the same terms, and records in
+`found_from` the idea and search versions it was found from
+([Stale sources](literature-review.md#stale-sources)). A text that is already
+stored stays as it is, since checked claims quote it.
+
 ## What `utux validate` checks
 
 | Problem | File | Code |

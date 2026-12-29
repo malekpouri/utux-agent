@@ -105,7 +105,17 @@ class RoleScriptedProvider:
     def __init__(self, replies: Sequence[Reply], *, cost_usd: float = 0.0) -> None:
         self._queues: dict[str, list[tuple[str, FinishReason]]] = {
             role: []
-            for role in ("ideator", "idea_critic", "methodologist", "implementer", "analyst")
+            for role in (
+                "ideator",
+                "idea_critic",
+                "hypothesis_critic",
+                "query_writer",
+                "literature_judge",
+                "literature_review",
+                "methodologist",
+                "implementer",
+                "analyst",
+            )
         }
         for reply in replies:
             if isinstance(reply, Raw):

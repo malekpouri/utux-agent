@@ -347,6 +347,14 @@ class RoleFailedError(AgentOutputError):
     """
 
 
+class LiteratureSearchError(UtuxError):
+    """Every search of the literature review failed, so there is nothing to review."""
+
+
+class IdeaNotFeasibleError(UtuxError):
+    """A person's hypothesis cannot be tested here, and nobody is asked, in `auto` mode."""
+
+
 class ArtifactAcceptError(UtuxError):
     """`utux accept` could not re-accept an artifact: unknown, not stale, or a bad id."""
 

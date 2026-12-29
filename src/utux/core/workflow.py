@@ -1,7 +1,8 @@
-"""The workflow graph of stages 3 to 5 (milestone M1).
+"""The workflow graph of stages 1 to 5 (milestones M1 and M3).
 
-Four nodes run in order: `methodology`, `implementation`, `experiment` and
-`analysis`. The analysis belongs to stage 5, experiment and analysis
+Six nodes run in order: `ideation`, `literature`, `methodology`,
+`implementation`, `experiment` and `analysis`. Until M3-09 `utux run` starts at
+the methodology at the earliest. The analysis belongs to stage 5, experiment and analysis
 (specification, section 4), so its events and sidecars name the stage
 `experiment`. Each node writes its outputs with sidecars, between a
 `stage_start` and a `stage_end` event, and the stage is then committed
@@ -23,16 +24,15 @@ builds the graph.
 """
 
 import ast
-import itertools
 import math
 import os
 import platform
 import re
 import shutil
 import sqlite3
-from collections.abc import Callable, Iterator, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -59,7 +59,7 @@ from utux.core.agents import (
     unwrap_code_fence,
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
-from utux.core.entry import RunStart, plan_start
+from utux.core.entry import DATA_FILE, HYPOTHESIS_FILE, RunStart, plan_start
 from utux.core.ideation import (
     Critique,
     Ideas,
@@ -71,6 +71,33 @@ from utux.core.ideation import (
     render_idea,
     tools_text,
 )
+from utux.core.literature import (
+    BATCH,
+    MAX_JUDGE_CALLS,
+    SEARCHED,
+    Citable,
+    HypothesisCheck,
+    Judgements,
+    Queries,
+    ReadWork,
+    Review,
+    answers_text,
+    candidates,
+    check_judgements,
+    check_queries,
+    check_review,
+    citable,
+    feasibility_of,
+    fetch_work,
+    in_bibliography,
+    judgement_of,
+    limit_text,
+    match_reason,
+    render_bibliography,
+    render_literature,
+    run_searches,
+    work_text,
+)
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -79,7 +106,9 @@ from utux.errors import (
     CheckpointMismatchError,
     ExecutorError,
     ExecutorUnavailableError,
+    IdeaNotFeasibleError,
     ImageMismatchError,
+    LiteratureSearchError,
     MethodFormatError,
     ModelProviderConfigError,
     NoRunToResumeError,
@@ -88,11 +117,13 @@ from utux.errors import (
     RunPausedError,
     RunRefusedError,
     RunRejectedError,
+    SourceStoreError,
 )
 from utux.events.log import EventLog
 from utux.executors.docker import DEFAULT_LIMITS
 from utux.executors.image import require_recorded_image
 from utux.interfaces.executor import ExecutionStep, Executor, ResourceLimits, RunResult
+from utux.interfaces.literature_source import FetchedSource, LiteratureSource, WorkMetadata
 from utux.interfaces.model_provider import (
     Message,
     MessageRole,
@@ -102,6 +133,7 @@ from utux.interfaces.model_provider import (
 )
 from utux.providers.profiles import models_for
 from utux.schemas.approval import (
+    ABOUT_A_FILE,
     ApprovalKind,
     ApprovalRequest,
     ApprovalResponse,
@@ -116,7 +148,26 @@ from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
 from utux.schemas.common import Scalar, Stage, Tier
 from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
-from utux.schemas.project_config import Gate, OversightMode, ProjectConfig, load_project_config
+from utux.schemas.literature_search import (
+    CLOSE_MATCHES,
+    SEARCH_FILE,
+    Feasibility,
+    FoundWork,
+    Judgement,
+    LiteratureSearch,
+    NotRead,
+    SearchRun,
+    assess,
+    load_literature_search,
+)
+from utux.schemas.literature_search import Verdict as Novelty
+from utux.schemas.project_config import (
+    DataPolicy,
+    Gate,
+    OversightMode,
+    ProjectConfig,
+    load_project_config,
+)
 from utux.schemas.result_record import ResultRecord
 from utux.schemas.roles import ROLE_TIERS, escalated_tier
 from utux.schemas.run_manifest import (
@@ -126,7 +177,17 @@ from utux.schemas.run_manifest import (
     RunManifest,
     load_run_manifest,
 )
+from utux.sources.cache import ContentCache
+from utux.sources.calls import LoggedLiteratureSource
+from utux.sources.passages import split_passages
+from utux.sources.store import SOURCES_DIRECTORY, read_source, record_for, write_source
 from utux.verification.claims import OUTPUT_LIMIT_REACHED, complete_text, output_limit
+from utux.verification.existence import (
+    BibliographyCheck,
+    Reference,
+    check_bibliography,
+    record_bibliography_check,
+)
 from utux.workspace import staleness
 from utux.workspace.atomic import atomic_write_text, sync, sync_directories
 from utux.workspace.commits import check_commits, commit_stage, head_commit
@@ -138,14 +199,19 @@ from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
 from utux.workspace.unrecorded import KeptFile, is_unrecorded, keep_unrecorded
 from utux.workspace.writer import writing_command
 
-NODES = ("ideation", "methodology", "implementation", "experiment", "analysis")
-"""The nodes of the graph, in order."""
+NODES = ("ideation", "literature", "methodology", "implementation", "experiment", "analysis")
+"""The nodes of the graph that run a stage, in order."""
+
+NOVELTY_NODE = "novelty"
+"""What the search showed decides where the run goes after the literature
+review; not a stage, so it writes no stage events and makes no commit."""
 
 CHECKPOINT_FILE = ".utux/checkpoints.sqlite"
 """The checkpoint database of a project."""
 
 STAGE_OF = {
     "ideation": Stage.IDEATION,
+    "literature": Stage.LITERATURE,
     "methodology": Stage.METHODOLOGY,
     "implementation": Stage.IMPLEMENTATION,
     "experiment": Stage.EXPERIMENT,
@@ -180,6 +246,11 @@ class WorkflowServices:
             a stage replaces the file.
         estimate_shown: Called with the estimate before a stage that asks a
             model; `utux run` prints it (M3-03).
+        literature: The literature sources by name: `openalex` and `arxiv`
+            are searched, and `crossref` resolves references (M3-08). A run
+            that has the literature review needs one that is searched.
+        literature_cache: Where fetched sources are kept, or None. Searches
+            are never cached, so that a date is the date of its search.
         before_stage: Called with a node's name before it starts; tests use
             it to look at the log or to stop a run.
         inside_stage: Called with a node's name and `staged` once its outputs
@@ -200,6 +271,8 @@ class WorkflowServices:
     replacing_shown: Callable[["ReplacedFile"], None] | None = None
     file_kept_shown: Callable[[KeptFile], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
+    literature: Mapping[str, LiteratureSource] = field(default_factory=dict)
+    literature_cache: ContentCache | None = None
 
 
 @dataclass(frozen=True)
@@ -257,6 +330,8 @@ class RunState(TypedDict, total=False):
     a rejection at a gate: the node to go back to (or `end`) and the finding
     that sends the run there (or `none`). After a rejection, `feedback` is
     the id of the approval whose response holds the person's feedback.
+    `novelty_route` is the node after the literature review: `ideation` for
+    a generated idea that is not novel, else `methodology`.
     """
 
     stages: dict[str, StageRecord]
@@ -265,6 +340,7 @@ class RunState(TypedDict, total=False):
     route_to: str
     finding: str
     feedback: str
+    novelty_route: str
 
 
 def _now() -> datetime:
@@ -409,8 +485,54 @@ def _current_id(project: Path, path: str) -> tuple[str, ...]:
 # The inputs of each node, as they are now
 
 
-_EARLIER_FILES = ("idea.md", "literature.md")
-"""The files of stages 1 and 2, which the methodology reads if they are there."""
+IDEA_FILE = "idea.md"
+LITERATURE_FILE = "literature.md"
+REFERENCES_FILE = "references.bib"
+
+
+def _current_idea(project: Path) -> str | None:
+    """The file that holds the project's idea: `idea.md`, `inputs/hypothesis.md` or neither.
+
+    A person's hypothesis is the idea until an idea is built from this very
+    version of it, or a person supplies or edits `idea.md`. So an older
+    generated idea never takes the place of a hypothesis written after it.
+    """
+    generated = (project / IDEA_FILE).is_file()
+    if not (project / HYPOTHESIS_FILE).is_file():
+        return IDEA_FILE if generated else None
+    if not generated:
+        return HYPOTHESIS_FILE
+    idea = current_artifact(project, IDEA_FILE)
+    if idea is None or idea.created_by.startswith("human:"):
+        return IDEA_FILE
+    hypothesis = current_artifact(project, HYPOTHESIS_FILE)
+    built = hypothesis is not None and hypothesis.artifact_id in idea.input_artifacts
+    return IDEA_FILE if built else HYPOTHESIS_FILE
+
+
+def _record_hypothesis(project: Path, actor: str) -> None:
+    """Record `inputs/hypothesis.md` as an artifact, made by the person (M3-08).
+
+    Approvals and staleness speak of a version. A changed file is a new
+    version, made by a person not known by name.
+    """
+    path = project / HYPOTHESIS_FILE
+    if not path.is_file():
+        return
+    current = current_artifact(project, HYPOTHESIS_FILE)
+    if current is None:
+        _record_artifact(project, None, "hypothesis", HYPOTHESIS_FILE, Stage.IDEATION, actor, ())
+    elif hash_file(path) != current.content_hash:
+        _record_artifact(
+            project,
+            None,
+            "hypothesis",
+            HYPOTHESIS_FILE,
+            Stage.IDEATION,
+            EDITED_BY,
+            (current.artifact_id,),
+        )
+        mark_stale(project, current.artifact_id)
 
 
 def _person_files(project: Path) -> list[str]:
@@ -420,12 +542,21 @@ def _person_files(project: Path) -> list[str]:
 
 
 def _question_files(project: Path) -> list[str]:
-    return _person_files(project) + [path for path in _EARLIER_FILES if (project / path).is_file()]
+    """What the methodology reads: the person's files, the idea and the literature review."""
+    literature = [LITERATURE_FILE] if (project / LITERATURE_FILE).is_file() else []
+    return _idea_files(project) + literature
+
+
+def _idea_files(project: Path) -> list[str]:
+    """The person's files, and `idea.md` when it is the idea."""
+    return _person_files(project) + ([IDEA_FILE] if _current_idea(project) == IDEA_FILE else [])
 
 
 def _current_inputs(project: Path, node: str, state: RunState) -> dict[str, str | None]:
     if node == "ideation":
         paths = _person_files(project)
+    elif node == "literature":
+        paths = _idea_files(project)
     elif node == "methodology":
         paths = _question_files(project)
     elif node == "implementation":
@@ -459,6 +590,13 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
     finding = state.get("finding", NO_FINDING)
     if finding == REJECTED_AT_GATE and state.get("feedback"):
         response = _response(context.project, state["feedback"])
+        request = load_approval_request(_request_path(context.project, state["feedback"]))
+        if response is not None and request.kind is ApprovalKind.IDEA_FINDING:
+            found = str(request.question).removesuffix(answers_text(str(request.path))).rstrip()
+            return (
+                f"{inputs}\n\nA person rejected the idea in {request.path} after this finding:"
+                f"\n\n{found}\n\nTheir feedback:\n\n{response.feedback}"
+            )
         if response is not None and response.feedback is not None:
             return (
                 inputs
@@ -466,6 +604,12 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
                 + "this feedback:\n\n"
                 + response.feedback
             )
+    if finding == Novelty.CLOSE_SAME_DATA:
+        search = load_literature_search(context.project / SEARCH_FILE)
+        return (
+            f"{inputs}\n\nThe previous chosen idea was sent back to this stage, because it is not "
+            f"novel. Propose ideas that these works do not cover:\n\n{match_reason(search)}"
+        )
     if finding != NO_FINDING:
         return (
             inputs
@@ -477,12 +621,25 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
 
 _ROLES_OF = {
     "ideation": ("ideator", "idea_critic"),
+    "literature": ("idea_critic", "query_writer", "literature_reviewer"),
     "methodology": ("methodologist",),
     "implementation": ("implementer",),
     "analysis": ("analyst",),
 }
-"""The roles a node asks, in order. A later one is asked about each valid
-answer of the one before it."""
+"""The roles a node asks, in order. In the ideation, the critic is asked about
+each valid answer of the ideator."""
+
+
+def _expected_calls(context: _Context, node: str) -> list[tuple[str, int]]:
+    """The roles a node is going to ask, each with the most valid answers it needs."""
+    roles = _ROLES_OF.get(node, ())
+    if node != "literature":
+        return [(role, 1) for role in roles]
+    calls = [("idea_critic", 1)] if _current_idea(context.project) == HYPOTHESIS_FILE else []
+    if _may_search(context):
+        calls += [("query_writer", 1), ("literature_reviewer", MAX_JUDGE_CALLS + 1)]
+    return calls
+
 
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 
@@ -491,9 +648,10 @@ INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 class StageEstimate:
     """The model calls a stage is expected to make, before it starts (M3-03).
 
-    `calls` is one answer at the start tier. `upper_calls` asks twice at
-    every tier from the start to `strong`, the most the stage's role can be
-    asked with its re-ask and its escalations (ADR-0025). Prices are the
+    `calls` is the answers the stage needs, all at the start tier: one, or
+    for the literature review the most it can need. `upper_calls` asks twice
+    for each at every tier from the start to `strong`, the most the stage's
+    role can be asked with its re-ask and its escalations (ADR-0025). Prices are the
     mean cost of the model's past calls in the project; None when a model
     has no past call of known cost, never zero.
     """
@@ -525,11 +683,13 @@ def _tiers(context: _Context, node: str, role: str) -> list[Tier]:
     return tiers
 
 
-def _estimate(context: _Context, node: str, role: str) -> StageEstimate:
+def _estimate(context: _Context, node: str, role: str, calls: int) -> StageEstimate:
     tiers = _tiers(context, node, role)
-    # Asked again for each answer the role before it gives, one per tier.
-    roles = _ROLES_OF[node]
-    rounds = math.prod(len(_tiers(context, node, r)) for r in roles[: roles.index(role)])
+    rounds = calls
+    if node == "ideation":
+        # Asked again for each answer the role before it gives, one per tier.
+        roles = _ROLES_OF[node]
+        rounds = math.prod(len(_tiers(context, node, r)) for r in roles[: roles.index(role)])
     models = [_model_of(context, role, tier) for tier in tiers]
     means = _mean_costs(context)
     unknown = tuple(sorted({m for m in models if m not in means}))
@@ -538,9 +698,9 @@ def _estimate(context: _Context, node: str, role: str) -> StageEstimate:
         stage=STAGE_OF[node],
         role=role,
         model=models[0],
-        calls=1,
+        calls=calls,
         upper_calls=rounds * RE_ASKS_PER_TIER * len(tiers),
-        usd=means.get(models[0]),
+        usd=None if models[0] not in means else calls * means[models[0]],
         upper_usd=None
         if unknown
         else sum((rounds * RE_ASKS_PER_TIER * means[m] for m in models), Decimal(0)),
@@ -553,8 +713,8 @@ RE_ASKS_PER_TIER = 2
 """An answer and its one re-ask, at each tier a role may reach."""
 
 
-def _log_estimate(context: _Context, node: str, role: str) -> None:
-    estimate = _estimate(context, node, role)
+def _log_estimate(context: _Context, node: str, role: str, calls: int) -> None:
+    estimate = _estimate(context, node, role, calls)
     context.log.append(
         NewEvent(
             actor=SYSTEM_ACTOR,
@@ -674,6 +834,7 @@ def _ask[T: BaseModel](
     inputs: str,
     output: type[T],
     check: Callable[[T], None] | None = None,
+    prompt_name: str | None = None,
 ) -> T:
     """Ask a role for its JSON answer, validate it, and ask again if it fails.
 
@@ -682,14 +843,15 @@ def _ask[T: BaseModel](
     rejection by the role's check is asked again one tier up, and at
     `strong` it stands (ADR-0025, M3-03). The start tier is one up per route
     back from the check after the experiment. The check may itself ask
-    another role; if that one fails, the stage fails with its error.
+    another role; if that one fails, the stage fails with its error. The
+    prompt is the role's own, unless `prompt_name` names another.
 
     Raises:
         RoleFailedError: The answer is still not valid, or still rejected
             at the last tier. An `error` event records it, with the code of
             the last problem.
     """
-    prompt = load_prompt(context.services.prompts, role)
+    prompt = load_prompt(context.services.prompts, prompt_name or role)
     start = _start(context, node, role)
     tier, escalated_from, retry_reason = start.tier, start.escalated_from, start.reason
     problem = ""
@@ -802,7 +964,7 @@ def _ideation(
         + "\n\n"
         + tools_text(packages, _limits_text(limits))
     )
-    if state.get("route_to") == "ideation" and (project / "idea.md").is_file():
+    if state.get("route_to") == "ideation" and _current_idea(project) == IDEA_FILE:
         # The feedback speaks about these ideas.
         given += "\n\nThe previous ideas, which were sent back:\n\n" + _texts(project, ["idea.md"])
     asked = _with_finding(context, state, "ideation", given)
@@ -834,7 +996,13 @@ def _ideation(
         render_idea(verdict, proposed_by if proposed_by == judged_by else None),
     )
     artifact = _record_artifact(
-        project, staging, "idea", "idea.md", Stage.IDEATION, "agent:ideator", ()
+        project,
+        staging,
+        "idea",
+        IDEA_FILE,
+        Stage.IDEATION,
+        "agent:ideator",
+        _current_id(project, HYPOTHESIS_FILE),
     )
     return {
         "inputs": inputs,
@@ -848,14 +1016,15 @@ def _methodology(
 ) -> tuple[StageRecord, RunState]:
     project = context.project
     inputs = {p: hash_file(project / p) for p in _question_files(project)}
-    has_idea = (project / "idea.md").is_file()
+    idea = _current_idea(project)
     asked = _with_finding(
         context,
         state,
         "methodology",
         "The research question and the data description:\n\n"
         + _texts(project, _question_files(project))
-        + ("\n\nDesign the method for the chosen idea of idea.md." if has_idea else ""),
+        + ("\n\nDesign the method for the chosen idea of idea.md." if idea == IDEA_FILE else "")
+        + _limit_of(project, idea),
     )
     plan = _ask(context, "methodology", "methodologist", asked, MethodPlan)
     atomic_write_text(staging.path("method.md"), render_method(plan))
@@ -866,13 +1035,396 @@ def _methodology(
         "method.md",
         Stage.METHODOLOGY,
         "agent:methodologist",
-        tuple(i for path in _EARLIER_FILES for i in _current_id(project, path)),
+        (*(() if idea is None else _current_id(project, idea)), *_literature_id(project)),
     )
     return {
         "inputs": inputs,
         "outputs": {"method.md": hash_file(staging.path("method.md"))},
         "artifacts": [artifact],
     }, {}
+
+
+def _limit_of(project: Path, idea: str | None) -> str:
+    """The limit stage 2 found for this version of the idea, for the methodologist."""
+    if idea is None or not (project / SEARCH_FILE).is_file():
+        return ""
+    search = load_literature_search(project / SEARCH_FILE)
+    if search.feasibility is None or (search.idea_artifact,) != _current_id(project, idea):
+        return ""
+    limit = limit_text(search.feasibility)
+    return f"\n\n{limit}" if limit else ""
+
+
+def _literature_id(project: Path) -> tuple[str, ...]:
+    return _current_id(project, LITERATURE_FILE) if (project / LITERATURE_FILE).is_file() else ()
+
+
+# The literature review (stage 2, M3-08)
+
+
+class _RunSource:
+    """A literature source as a run uses it: searched afresh, fetched through the cache."""
+
+    def __init__(self, context: _Context, source: LiteratureSource) -> None:
+        def logged(cache: ContentCache | None) -> LoggedLiteratureSource:
+            return LoggedLiteratureSource(
+                context.log, source, cache, policy=context.config.data_policy
+            )
+
+        self._run_id = context.run_id
+        self._fresh = logged(None)
+        self._cached = logged(context.services.literature_cache)
+
+    def search(self, query: str, limit: int) -> tuple[WorkMetadata, ...]:
+        return self._fresh.search(query, limit, run_id=self._run_id, stage=Stage.LITERATURE)
+
+    def fetch(self, identifier: str) -> FetchedSource:
+        return self._cached.fetch(identifier, run_id=self._run_id, stage=Stage.LITERATURE)
+
+    def resolve(self, identifier: str) -> WorkMetadata:
+        return self._cached.resolve(identifier, run_id=self._run_id, stage=Stage.LITERATURE)
+
+
+def _may_search(context: _Context) -> bool:
+    """Whether the data policy lets the run search any source."""
+    local_only = context.config.data_policy is DataPolicy.LOCAL_ONLY
+    return any(
+        name in SEARCHED and not (local_only and source.is_external)
+        for name, source in context.services.literature.items()
+    )
+
+
+def _log_error(context: _Context, stage: Stage, reason: str) -> None:
+    context.log.append(
+        NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.ERROR,
+            status=EventStatus.ERROR,
+            status_reason=reason,
+            run_id=context.run_id,
+            stage=stage,
+            data={"trace": None},
+        )
+    )
+
+
+IDEA_NOT_FEASIBLE = "idea_not_feasible"
+NOT_FEASIBLE = "not_feasible"
+NARROWER_DATA = "narrower_data"
+SEARCH_FAILED = "literature_search_failed"
+
+
+def _check_hypothesis(context: _Context, files: str) -> Feasibility:
+    """Check that a person's hypothesis can be tested here, before any search.
+
+    If not, `guided` mode asks the person, and `auto` mode stops. If the data
+    supports only a narrower claim, `guided` mode asks too, and `auto` mode
+    goes on; the limit is stated in `literature.md` and to the methodologist.
+
+    Raises:
+        IdeaNotFeasibleError: It cannot be tested here, in `auto` mode.
+        RunPausedError: It cannot, or only a narrower claim can be tested, and
+            the person has not approved this version.
+    """
+    project, services = context.project, context.services
+    packages = services.locked_packages(services.image_digest)
+    limits = planned_execution(context.config, services.image_digest).limits
+    described = (project / DATA_FILE).is_file()
+    asked = f"{files}\n\n{tools_text(packages, _limits_text(limits))}"
+    if not described:
+        asked += f"\n\nThere is no {DATA_FILE}, so the data is not described."
+    answer = _ask(
+        context,
+        "literature",
+        "idea_critic",
+        asked,
+        HypothesisCheck,
+        prompt_name="hypothesis_critic",
+    )
+    found = feasibility_of(answer, packages, data_described=described)
+    auto = context.config.oversight.mode is OversightMode.AUTO
+    limit = limit_text(found)
+    if found.feasible:
+        if limit and not auto:
+            text = f"{limit}\n\nWhy: {found.data_reason}"
+            _pass_idea_finding(context, HYPOTHESIS_FILE, NARROWER_DATA, text)
+        return found
+    text = f"The hypothesis in {HYPOTHESIS_FILE} cannot be tested here: {found.reason}"
+    if limit:
+        text += f" {limit}"
+    if auto:
+        _log_error(context, Stage.LITERATURE, IDEA_NOT_FEASIBLE)
+        raise IdeaNotFeasibleError(
+            f"{text} No search was made. Change the hypothesis or the project, or run in guided "
+            "mode to decide yourself"
+        )
+    _pass_idea_finding(context, HYPOTHESIS_FILE, NOT_FEASIBLE, text)
+    return found
+
+
+def _read_works(
+    context: _Context,
+    staging: _Staging,
+    groups: Sequence[Sequence[tuple[str, WorkMetadata]]],
+    sources: Mapping[str, _RunSource],
+) -> tuple[list[ReadWork | NotRead | None], dict[str, WorkMetadata]]:
+    """Fetch every work found and put its text into the staging area.
+
+    A text already stored stays as it is, since checked claims quote it.
+
+    Returns:
+        For each group, the work read, why it was not read, or None when it
+        turned out to be a work read already; and the metadata of those read.
+    """
+    entries: list[ReadWork | NotRead | None] = []
+    (staging.root / SOURCES_DIRECTORY).mkdir(parents=True, exist_ok=True)
+    ids: set[str] = set()
+    metadata: dict[str, WorkMetadata] = {}
+    for group in groups:
+        fetched = fetch_work(group, sources)
+        if fetched.source is None or fetched.route is None:
+            entries.append(fetched.not_read)
+            continue
+        work = fetched.source.metadata
+        if work.identifier in ids:
+            entries.append(None)
+            continue
+        try:
+            stored = read_source(context.project, work.identifier)
+        except SourceStoreError:
+            stored = None
+        if stored is not None and stored.text is not None:
+            record, text = stored.record, stored.text
+        else:
+            record, new = record_for(
+                work.identifier, fetched.source, route=fetched.route, retrieved_at=_timestamp()
+            )
+            if new is None:
+                # Its licence does not let utux store the text, so nothing can cite it.
+                entries.append(NotRead.NO_ABSTRACT)
+                continue
+            text = new
+            write_source(staging.root, record, text)
+        assert record.stored_text is not None
+        ids.add(work.identifier)
+        name = f"W{len(ids)}"
+        passages = split_passages(text, record.stored_text)
+        entries.append(ReadWork(name, work.identifier, work.title, work.year, passages))
+        metadata[name] = work
+    return entries, metadata
+
+
+def _found_work(
+    group: Sequence[tuple[str, WorkMetadata]],
+    source_id: str | None,
+    judgement: Judgement | None,
+    not_read: NotRead | None,
+) -> FoundWork:
+    first = group[0][1]
+    return FoundWork(
+        identifiers=tuple(work.identifier for _, work in group),
+        title=first.title,
+        year=first.year,
+        source_id=source_id,
+        not_read_reason=not_read,
+        judgement=judgement,
+    )
+
+
+def _judge_works(context: _Context, idea: str, works: Sequence[ReadWork]) -> dict[str, Judgement]:
+    """Ask the literature reviewer what each work read shares with the idea."""
+    judged: dict[str, Judgement] = {}
+    for first in range(0, len(works), BATCH):
+        batch = works[first : first + BATCH]
+        answer = _ask(
+            context,
+            "literature",
+            "literature_reviewer",
+            f"{idea}\n\nThe works:\n\n" + "\n\n".join(work_text(w) for w in batch),
+            Judgements,
+            check=partial(check_judgements, works=batch),
+            prompt_name="literature_judge",
+        )
+        judged |= {w.id: judgement_of(w, batch) for w in answer.works}
+    return judged
+
+
+def _record_provenance(
+    context: _Context, staging: _Staging, works: Sequence[ReadWork], found_from: tuple[str, ...]
+) -> None:
+    """Record in every source read the versions it was found from (ADR-0026).
+
+    A source stored because a person's bibliography cites it does not rest
+    on a search, and stays as it is.
+    """
+    for work in works:
+        try:
+            stored = read_source(staging.root, work.source_id)
+        except SourceStoreError:
+            stored = read_source(context.project, work.source_id)
+            if not stored.record.found_from:
+                continue
+        record = stored.record.model_copy(update={"found_from": found_from})
+        write_source(staging.root, record, stored.text)
+
+
+def _literature(
+    context: _Context, state: RunState, staging: _Staging
+) -> tuple[StageRecord, RunState]:
+    """Stage 2: search for the idea, judge the works found and write the review (M3-08)."""
+    project = context.project
+    idea_path = _current_idea(project)
+    if idea_path is None:
+        raise RunRefusedError(NO_IDEA)
+    idea = current_artifact(project, idea_path)
+    assert idea is not None
+    inputs = {p: hash_file(project / p) for p in _idea_files(project)}
+    files = "The person's files and the idea:\n\n" + _texts(project, _idea_files(project))
+    feasibility = None
+    if idea_path == HYPOTHESIS_FILE:
+        feasibility = _check_hypothesis(context, files)
+        asked = f"{files}\n\nThe idea is the hypothesis in {HYPOTHESIS_FILE}."
+    else:
+        asked = f"{files}\n\nThe idea is the chosen idea of {IDEA_FILE}, not its other candidates."
+
+    sources = {name: _RunSource(context, s) for name, s in context.services.literature.items()}
+    searches: tuple[SearchRun, ...] = ()
+    works: list[FoundWork] = []
+    read: list[ReadWork] = []
+    metadata: dict[str, WorkMetadata] = {}
+    judged: dict[str, Judgement] = {}
+    if _may_search(context):
+        queries = _ask(
+            context, "literature", "query_writer", asked, Queries, check=check_queries
+        ).queries
+        found = run_searches(queries, sources)
+        searches = found.searches
+        if all(s.outcome == "failed" for s in searches):
+            _log_error(context, Stage.LITERATURE, SEARCH_FAILED)
+            reasons = ", ".join(sorted({f"{s.source}: {s.reason}" for s in searches}))
+            raise LiteratureSearchError(
+                f"every search failed ({reasons}), so nothing can be said about the idea; run "
+                "utux run again to search again"
+            )
+        entries, metadata = _read_works(context, staging, found.works, sources)
+        read = [e for e in entries if isinstance(e, ReadWork)]
+        judged = _judge_works(context, asked, read)
+        for group, entry in zip(found.works, entries, strict=True):
+            if isinstance(entry, ReadWork):
+                works.append(_found_work(group, entry.source_id, judged[entry.name], None))
+            elif entry is not None:
+                works.append(_found_work(group, None, None, entry))
+    verdict, score = assess(searches, works)
+    search = LiteratureSearch(
+        schema_version=LiteratureSearch.SCHEMA_VERSION,
+        idea_path=idea_path,
+        idea_artifact=idea.artifact_id,
+        feasibility=feasibility,
+        searches=searches,
+        works=tuple(works),
+        score=score,
+        verdict=verdict,
+    )
+    atomic_write_text(staging.path(SEARCH_FILE), search.to_json())
+    search_id = _record_artifact(
+        project,
+        staging,
+        "search",
+        SEARCH_FILE,
+        Stage.LITERATURE,
+        "agent:literature_reviewer",
+        (idea.artifact_id,),
+    )
+    built_from = (idea.artifact_id, search_id)
+    _record_provenance(context, staging, read, built_from)
+
+    def check(references: Sequence[Reference]) -> BibliographyCheck:
+        checked = check_bibliography(references, sources)
+        record_bibliography_check(context.log, checked, run_id=context.run_id)
+        return checked
+
+    offered: tuple[Citable, ...] = citable(candidates(read, judged), metadata, check)
+    usable = [w.work for w in offered if w.exists]
+    review = None
+    if usable:
+        review = _ask(
+            context,
+            "literature",
+            "literature_reviewer",
+            f"{asked}\n\nThe works:\n\n" + "\n\n".join(work_text(w) for w in usable),
+            Review,
+            check=partial(check_review, works=usable),
+            prompt_name="literature_review",
+        )
+    atomic_write_text(staging.path(LITERATURE_FILE), render_literature(search, offered, review))
+    atomic_write_text(
+        staging.path(REFERENCES_FILE),
+        render_bibliography(in_bibliography(search, offered, review)),
+    )
+    artifacts = [
+        search_id,
+        *(
+            _record_artifact(
+                project,
+                staging,
+                name,
+                path,
+                Stage.LITERATURE,
+                "agent:literature_reviewer",
+                built_from,
+            )
+            for name, path in (("literature", LITERATURE_FILE), ("references", REFERENCES_FILE))
+        ),
+    ]
+    return {
+        "inputs": inputs,
+        "outputs": {
+            path: hash_file(staging.path(path))
+            for path in (SEARCH_FILE, LITERATURE_FILE, REFERENCES_FILE)
+        },
+        "artifacts": artifacts,
+    }, {}
+
+
+NO_IDEA = (
+    f"the literature review needs an idea, and there is none: write {HYPOTHESIS_FILE}, supply "
+    f"{IDEA_FILE}, or start at the ideation"
+)
+
+
+def _novelty(context: _Context) -> Callable[[RunState], RunState]:
+    """Decide where the run goes with what the search showed (maintainer, 2026-12-29).
+
+    A generated idea that is not novel, with a close match on the same data,
+    goes back to stage 1. With other or unstated data, and for a person's
+    idea with any close match, `guided` mode asks the person, and `auto`
+    mode goes on: `literature.md` and `utux status` say what was found.
+    """
+
+    def run_novelty(state: RunState) -> RunState:
+        # A run that started after stage 2 has nothing to decide here.
+        if "literature" not in state.get("stages", {}):
+            return {"novelty_route": "methodology"}
+        search = load_literature_search(context.project / SEARCH_FILE)
+        if search.verdict not in CLOSE_MATCHES:
+            return {"novelty_route": "methodology"}
+        idea = current_artifact(context.project, search.idea_path)
+        assert idea is not None
+        generated = search.idea_path == IDEA_FILE and not idea.created_by.startswith("human:")
+        finding = search.verdict.value
+        if generated and search.verdict is Novelty.CLOSE_SAME_DATA:
+            _route_back(context, Stage.LITERATURE, Stage.IDEATION, finding)
+            return {
+                "stages": {},
+                "novelty_route": "ideation",
+                "route_to": "ideation",
+                "finding": finding,
+            }
+        if context.config.oversight.mode is OversightMode.GUIDED:
+            _pass_idea_finding(context, search.idea_path, finding, match_reason(search))
+        return {"novelty_route": "methodology"}
+
+    return run_novelty
 
 
 def _implementation(
@@ -1174,6 +1726,7 @@ def _analysis(
 
 _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, RunState]]] = {
     "ideation": _ideation,
+    "literature": _literature,
     "methodology": _methodology,
     "implementation": _implementation,
     "experiment": _experiment,
@@ -1183,6 +1736,9 @@ _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, R
 
 def _keep_unrecorded(context: _Context, stage: Stage, path: str, incoming: Path) -> None:
     """Copy a file no version records before a stage replaces it, and log it (M3-06)."""
+    if Path(path).parent == Path(SOURCES_DIRECTORY):
+        # A stored source has no sidecar, and utux wrote it: nothing is lost.
+        return
     kept = keep_unrecorded(context.project, context.run_id, path, incoming)
     if kept is None:
         return
@@ -1208,17 +1764,19 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
     def run_node(state: RunState) -> RunState:
         if context.services.before_stage is not None:
             context.services.before_stage(node)
+        if node in ("ideation", "literature"):
+            _record_hypothesis(context.project, EDITED_BY)
         if node == "implementation":
             check_method((context.project / "method.md").read_text(encoding="utf-8"))
         if node in GATE_BEFORE:
             gate, path = GATE_BEFORE[node]
             # A run that starts without an idea has none to approve (until M3-09).
-            wanted = gate is not Gate.IDEA or (context.project / path).is_file()
+            wanted = gate is not Gate.IDEA or _current_idea(context.project) == path
             if wanted and context.config.oversight.gate_enabled(gate):
                 _pass_gate(context, gate, path)
         stage = STAGE_OF[node]
-        for role in _ROLES_OF.get(node, ()):
-            _log_estimate(context, node, role)
+        for role, calls in _expected_calls(context, node):
+            _log_estimate(context, node, role, calls)
         context.log.append(
             NewEvent(
                 actor=SYSTEM_ACTOR,
@@ -1276,7 +1834,14 @@ NO_FINDING = "none"
 REJECTED_AT_GATE = "rejected_at_gate"
 HARDCODED_METRIC = "hardcoded_metric"
 END_ROUTE = "end"
-FINDINGS = (RUN_FAILED, HARDCODED_METRIC, METRIC_MISSING, REJECTED_AT_GATE, NO_FINDING)
+FINDINGS = (
+    RUN_FAILED,
+    HARDCODED_METRIC,
+    METRIC_MISSING,
+    REJECTED_AT_GATE,
+    Novelty.CLOSE_SAME_DATA.value,
+    NO_FINDING,
+)
 ROUTES = (*NODES, END_ROUTE)
 
 _ROUTE_FOR = {
@@ -1395,50 +1960,41 @@ def _routes_so_far(context: _Context, to_stage: str) -> tuple[int, int]:
     return routes, raises
 
 
+def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: str) -> None:
+    """Record a route back to a stage, within its retry cap, or pause the run."""
+    routes, raises = _routes_so_far(context, to_stage.value)
+    attempt, cap = routes + 1, context.config.workflow.retry_cap + raises
+    refused = attempt > cap
+    event = context.log.append(
+        NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.ROUTE_BACK,
+            status=EventStatus.REFUSED if refused else EventStatus.OK,
+            status_reason=RETRY_LIMIT if refused else None,
+            run_id=context.run_id,
+            stage=from_stage,
+            data={
+                "from_stage": from_stage.value,
+                "to_stage": to_stage.value,
+                "finding": finding,
+                "attempt": attempt,
+                "cap": cap,
+            },
+        )
+    )
+    if refused:
+        _ask_for_approval(
+            context, from_stage, kind=ApprovalKind.RETRY_LIMIT, refused_event_id=event.event_id
+        )
+
+
 def _check(context: _Context) -> Callable[[RunState], RunState]:
     def run_check(state: RunState) -> RunState:
         finding = _finding(context, state)
         if finding == NO_FINDING:
             return {"route_to": END_ROUTE, "finding": NO_FINDING}
         to = _ROUTE_FOR[finding]
-        to_stage = STAGE_OF[to].value
-        routes, raises = _routes_so_far(context, to_stage)
-        attempt, cap = routes + 1, context.config.workflow.retry_cap + raises
-        data: dict[str, Scalar] = {
-            "from_stage": Stage.EXPERIMENT.value,
-            "to_stage": to_stage,
-            "finding": finding,
-            "attempt": attempt,
-            "cap": cap,
-        }
-        if attempt > cap:
-            refused = context.log.append(
-                NewEvent(
-                    actor=SYSTEM_ACTOR,
-                    type=EventType.ROUTE_BACK,
-                    status=EventStatus.REFUSED,
-                    status_reason=RETRY_LIMIT,
-                    run_id=context.run_id,
-                    stage=Stage.EXPERIMENT,
-                    data=data,
-                )
-            )
-            _ask_for_approval(
-                context,
-                Stage.EXPERIMENT,
-                kind=ApprovalKind.RETRY_LIMIT,
-                refused_event_id=refused.event_id,
-            )
-        context.log.append(
-            NewEvent(
-                actor=SYSTEM_ACTOR,
-                type=EventType.ROUTE_BACK,
-                status=EventStatus.OK,
-                run_id=context.run_id,
-                stage=Stage.EXPERIMENT,
-                data=data,
-            )
-        )
+        _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding)
         return {"route_to": to, "finding": finding}
 
     return run_check
@@ -1450,13 +2006,15 @@ RETRY_LIMIT = "retry_limit"
 # Gates and pauses (M1-11, ADR-0011)
 
 GATE_BEFORE: dict[str, tuple[Gate, str]] = {
+    "literature": (Gate.IDEA, "idea.md"),
     "methodology": (Gate.IDEA, "idea.md"),
     "implementation": (Gate.METHOD, "method.md"),
     "experiment": (Gate.EXPERIMENT_PLAN, "code/main.py"),
 }
 """The gate checked before a node starts, and the file it approves.
 
-The idea gate approves `idea.md`, if there is one, before the methodology.
+The idea gate approves `idea.md`, if it is the idea, before the literature
+review, and before the methodology in a run without the review.
 The method gate approves `method.md` before the implementation. The
 experiment-plan gate approves the code the experiment will run, before it
 runs.
@@ -1510,6 +2068,8 @@ def _ask_for_approval(
     artifact: ArtifactMetadata | None = None,
     refused_event_id: str | None = None,
     execution: PlannedExecution | None = None,
+    finding: str | None = None,
+    question: str | None = None,
 ) -> NoReturn:
     """Write a request and its event, then pause the run."""
     approval_id = _next_approval_id(context.project)
@@ -1524,6 +2084,8 @@ def _ask_for_approval(
         stage=None if kind is ApprovalKind.ARTIFACT else stage,
         refused_event_id=refused_event_id,
         execution=execution,
+        finding=finding,
+        question=question,
         requested_by=SYSTEM_ACTOR,
         requested_at=_timestamp(),
     )
@@ -1543,14 +2105,14 @@ def _ask_for_approval(
             artifacts=() if artifact is None else (artifact.artifact_id,),
         )
     )
-    raise _paused(approval_id)
+    raise _paused(approval_id, question=question)
 
 
-def _paused(approval_id: str, detail: str = "") -> RunPausedError:
+def _paused(approval_id: str, detail: str = "", question: str | None = None) -> RunPausedError:
     path = f"{APPROVALS_DIRECTORY}/{approval_id}.request.json"
     return RunPausedError(
         f"the run waits for an answer to {approval_id} ({path}){detail}; answer it, then run "
-        "utux run again",
+        "utux run again" + ("" if question is None else f".\n\n{question}"),
         approval_id,
     )
 
@@ -1567,6 +2129,8 @@ def _pass_gate(context: _Context, gate: Gate, path: str) -> None:
         if gate is Gate.EXPERIMENT_PLAN
         else None
     )
+    if gate is Gate.IDEA and _accepted_at_finding(context, current.artifact_id):
+        return
     answered = _answered(context)
     for approval_id, request in reversed(_requests_of_run(context)):
         if request.kind is not ApprovalKind.ARTIFACT or request.gate is not gate:
@@ -1596,6 +2160,63 @@ def _pass_gate(context: _Context, gate: Gate, path: str) -> None:
         gate=gate,
         artifact=current,
         execution=planned,
+    )
+
+
+def _accepted_at_finding(context: _Context, artifact_id: str) -> bool:
+    """Whether the person kept this version, or made it, when stage 2 asked about the idea."""
+    answered = _answered(context)
+    for approval_id, request in _requests_of_run(context):
+        if request.kind is not ApprovalKind.IDEA_FINDING:
+            continue
+        if answered.get(approval_id) == Decision.APPROVE.value:
+            accepted = request.artifact_id
+        elif answered.get(approval_id) == Decision.EDIT.value:
+            response = _response(context.project, approval_id)
+            accepted = None if response is None else response.edited_artifact_id
+        else:
+            continue
+        if accepted == artifact_id:
+            return True
+    return False
+
+
+def _pass_idea_finding(context: _Context, path: str, finding: str, text: str) -> None:
+    """Continue if a person keeps this version of the idea in spite of a finding, else ask.
+
+    An approval holds for the version and the finding it names, in every run
+    of the project (maintainer, 2026-12-29).
+    """
+    current = current_artifact(context.project, path)
+    assert current is not None
+    mine = {approval_id for approval_id, _ in _requests_of_run(context)}
+    decisions = {
+        str(event.data["approval_id"]): event.data["decision"]
+        for event in context.log
+        if event.type is EventType.APPROVAL_ANSWERED
+    }
+    for file in sorted((context.project / APPROVALS_DIRECTORY).glob("a-*.request.json")):
+        request = load_approval_request(file)
+        about = (request.kind, request.artifact_id, request.content_hash, request.finding)
+        if about != (
+            ApprovalKind.IDEA_FINDING,
+            current.artifact_id,
+            current.content_hash,
+            finding,
+        ):
+            continue
+        decision = decisions.get(request.approval_id)
+        if decision == Decision.APPROVE.value:
+            return
+        if decision is None and request.approval_id in mine:
+            raise _paused(request.approval_id, question=request.question)
+    _ask_for_approval(
+        context,
+        Stage.LITERATURE,
+        kind=ApprovalKind.IDEA_FINDING,
+        artifact=current,
+        finding=finding,
+        question=f"{text}\n\n{answers_text(path)}",
     )
 
 
@@ -1716,12 +2337,12 @@ def _apply_answers(context: _Context) -> None:
             )
         )
         answered[approval_id] = response.decision.value
-    # A rejected artifact sends the run back to the stage that made it (see
-    # _rejected_gate); a rejected budget or retry pause stops the run.
+    # A rejected file sends the run back to the stage that made it (see
+    # _rejection); a rejected budget or retry pause stops the run.
     unbound = {
         approval_id
         for approval_id, request in _requests_of_run(context)
-        if request.kind is not ApprovalKind.ARTIFACT
+        if request.kind not in ABOUT_A_FILE
     }
     rejected = [
         i for i, decision in answered.items() if decision == Decision.REJECT.value and i in unbound
@@ -1748,8 +2369,16 @@ def _graph(context: _Context, saver: SqliteSaver) -> Any:
     for node in NODES:
         graph.add_node(node, _node(context, node))  # type: ignore[call-overload]
     graph.add_edge(START, NODES[0])
-    for first, second in itertools.pairwise(NODES):
-        graph.add_edge(first, second)
+    graph.add_node(NOVELTY_NODE, _novelty(context))  # type: ignore[call-overload]
+    for node in NODES[1:]:
+        if node != "methodology":
+            graph.add_edge(NODES[NODES.index(node) - 1], node)
+    graph.add_edge("literature", NOVELTY_NODE)
+    graph.add_conditional_edges(
+        NOVELTY_NODE,
+        lambda state: state["novelty_route"],
+        {"ideation": "ideation", "methodology": "methodology"},
+    )
     graph.add_node(CHECK_NODE, _check(context))  # type: ignore[call-overload]
     graph.add_edge(NODES[-1], CHECK_NODE)
     graph.add_conditional_edges(
@@ -1758,6 +2387,15 @@ def _graph(context: _Context, saver: SqliteSaver) -> Any:
         {"implementation": "implementation", "methodology": "methodology", END_ROUTE: END},
     )
     return graph.compile(checkpointer=saver)
+
+
+def _enter(app: Any, run_id: str, node: str, updates: RunState) -> None:
+    """Put a run's state just before a node, so that it runs next."""
+    position = NODES.index(node)
+    before = NODES[position - 1] if position else START
+    if node == "methodology":
+        before, updates = NOVELTY_NODE, {**updates, "novelty_route": node}
+    app.update_state(_thread(run_id), updates, as_node=before)
 
 
 def _thread(run_id: str) -> RunnableConfig:
@@ -1783,13 +2421,15 @@ def _outcome(
 # Where a run starts and stops (utux run --from and --to)
 
 RUN_STAGES = (Stage.METHODOLOGY, Stage.IMPLEMENTATION, Stage.EXPERIMENT)
-"""The stages `utux run` has, in order. Ideation (M3-07) joins them in M3-09; until
-then only `run_workflow(from_stage=Stage.IDEATION)` runs it."""
+"""The stages `utux run` has, in order. Ideation (M3-07) and the literature review
+(M3-08) join them in M3-09; until then only `run_workflow` starts at them."""
 
-_ALL_RUN_STAGES = (Stage.IDEATION, *RUN_STAGES)
+_EARLY_STAGES = (Stage.IDEATION, Stage.LITERATURE)
+_ALL_RUN_STAGES = (*_EARLY_STAGES, *RUN_STAGES)
 
 _FIRST_NODE = {
     Stage.IDEATION: "ideation",
+    Stage.LITERATURE: "literature",
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
     Stage.EXPERIMENT: "experiment",
@@ -1797,6 +2437,7 @@ _FIRST_NODE = {
 # The node after which a run stops for --to; None runs to the end, check included.
 _LAST_NODE: dict[Stage, str | None] = {
     Stage.IDEATION: "ideation",
+    Stage.LITERATURE: "literature",
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
     Stage.EXPERIMENT: None,
@@ -1804,6 +2445,7 @@ _LAST_NODE: dict[Stage, str | None] = {
 # The files a node reads that an earlier node of the run would have made.
 _FROM_INPUTS: dict[str, tuple[str, ...]] = {
     "ideation": (),
+    "literature": (),
     "methodology": (),
     "implementation": ("method.md",),
     "experiment": ("method.md", "code/main.py"),
@@ -1831,7 +2473,7 @@ def run_stage(name: str, option: str) -> Stage:
 
 def _check_stages(from_stage: Stage, to_stage: Stage | None) -> None:
     for stage, option in ((from_stage, "--from"), (to_stage, "--to")):
-        if stage is not None and stage is not Stage.IDEATION:
+        if stage is not None and stage not in _EARLY_STAGES:
             run_stage(stage.value, option)
     order = _ALL_RUN_STAGES
     if to_stage is not None and order.index(to_stage) < order.index(from_stage):
@@ -1841,9 +2483,12 @@ def _check_stages(from_stage: Stage, to_stage: Stage | None) -> None:
         )
 
 
-def _interrupt(to_stage: Stage | None) -> list[str] | None:
+def _interrupt(to_stage: Stage | None) -> dict[str, list[str]]:
+    """Where `--to` stops the run; after stage 2, once its finding is acted on."""
+    if to_stage is Stage.LITERATURE:
+        return {"interrupt_before": ["methodology"]}
     last = None if to_stage is None else _LAST_NODE[to_stage]
-    return None if last is None else [last]
+    return {} if last is None else {"interrupt_after": [last]}
 
 
 def _check_from_inputs(project: Path, node: str, supplied: Set[str]) -> None:
@@ -1877,8 +2522,33 @@ def _record_input_edits(project: Path, node: str) -> None:
             mark_stale(project, current.artifact_id)
 
 
+def _check_literature(
+    project: Path,
+    services: WorkflowServices,
+    start: RunStart,
+    to_stage: Stage | None,
+    person: str | None,
+) -> None:
+    """Refuse a run with the literature review that has no idea or no source to search."""
+    if start.first_stage not in _EARLY_STAGES:
+        return
+    if person is not None and not staleness.is_person_id(person):
+        raise RunRefusedError(
+            f"{person!r} is not an id: use lower-case letters, digits, '.', '_' and '-'"
+        )
+    if to_stage is Stage.IDEATION:
+        return
+    if start.first_stage is Stage.LITERATURE and _current_idea(project) is None:
+        raise RunRefusedError(NO_IDEA)
+    if not set(SEARCHED) & set(services.literature):
+        raise RunRefusedError(
+            f"the literature review needs a source to search, one of {', '.join(SEARCHED)}"
+        )
+
+
 def _plan_start(
     project: Path,
+    services: WorkflowServices,
     from_stage: Stage | None,
     to_stage: Stage | None,
     supplied: tuple[str, ...],
@@ -1893,6 +2563,7 @@ def _plan_start(
         person=person,
     )
     _check_stages(start.first_stage, to_stage)
+    _check_literature(project, services, start, to_stage, person)
     node = _FIRST_NODE[start.first_stage]
     _check_from_inputs(project, node, {f.path for f in start.supplied})
     if node == "experiment":
@@ -1977,12 +2648,12 @@ def run_workflow(
         _check_stages(from_stage, to_stage)
     # Refused before anything is written, setting changes included, if it can
     # be known already; decided again below, under the lock.
-    _plan_start(project, from_stage, to_stage, supplied, supplied_by)
+    _plan_start(project, services, from_stage, to_stage, supplied, supplied_by)
     with writing_command(project, "run"):
         # Files win (ADR-0026): what changed by hand is a new version, and what
         # was built from the old one is stale. Then the inputs are checked again.
         staleness.detect_edits(project)
-        planned = _plan_start(project, from_stage, to_stage, supplied, supplied_by)
+        planned = _plan_start(project, services, from_stage, to_stage, supplied, supplied_by)
         start = _FIRST_NODE[planned.first_stage]
         config = load_project_config(project / CONFIG_FILE)
         log = EventLog(project / EVENT_LOG_FILE)
@@ -2012,6 +2683,10 @@ def run_workflow(
         if services.start_shown is not None:
             services.start_shown(planned)
         _record_supplied(project, planned)
+        if planned.first_stage in _EARLY_STAGES:
+            _record_hypothesis(
+                project, EDITED_BY if supplied_by is None else f"human:{supplied_by}"
+            )
         started = log.append(
             NewEvent(
                 actor=SYSTEM_ACTOR, type=EventType.RUN_STARTED, status=EventStatus.OK, data=data
@@ -2027,16 +2702,11 @@ def run_workflow(
             initial: RunState = {"stages": {}, "results": []}
             interrupt = _interrupt(to_stage)
             if start == NODES[0]:
-                final = app.invoke(
-                    initial, _thread(run_id), interrupt_after=interrupt, durability="sync"
-                )
+                final = app.invoke(initial, _thread(run_id), **interrupt, durability="sync")
             else:
                 _record_input_edits(project, start)
-                previous = NODES[NODES.index(start) - 1]
-                app.update_state(_thread(run_id), initial, as_node=previous)
-                final = app.invoke(
-                    None, _thread(run_id), interrupt_after=interrupt, durability="sync"
-                )
+                _enter(app, run_id, start, initial)
+                final = app.invoke(None, _thread(run_id), **interrupt, durability="sync")
             finished = not app.get_state(_thread(run_id)).next
         return _outcome(project, run_id, check.ok, final, finished)
 
@@ -2109,10 +2779,12 @@ def resume_workflow(
                 raise NoRunToResumeError(f"run {run_id} is finished; there is nothing to resume")
             last = None if to_stage is None else _LAST_NODE[to_stage]
             upcoming = snapshot.next[0]
+            # The finding of stage 2 belongs to it, until the run goes on.
+            at_node = "literature" if upcoming == NOVELTY_NODE else upcoming
             if last is not None and (
-                upcoming == CHECK_NODE or NODES.index(upcoming) > NODES.index(last)
+                upcoming == CHECK_NODE or NODES.index(at_node) > NODES.index(last)
             ):
-                at = Stage.EXPERIMENT if upcoming == CHECK_NODE else STAGE_OF[upcoming]
+                at = Stage.EXPERIMENT if upcoming == CHECK_NODE else STAGE_OF[at_node]
                 raise RunRefusedError(
                     f"run {run_id} is at the {at.value} stage, past --to {to_stage}; continue "
                     "it without --to, or start a new run with --from"
@@ -2130,24 +2802,27 @@ def resume_workflow(
             # person's version, not as an edit outside utux.
             _apply_answers(context)
             _record_edits(project, state)
-            rejection = _rejected_gate(context)
+            if current_artifact(project, HYPOTHESIS_FILE) is not None:
+                _record_hypothesis(project, EDITED_BY)
+            rejection = _rejection(context)
             restart = None if rejection is not None else _restart_point(project, state)
-            next_position = len(NODES) if upcoming == CHECK_NODE else NODES.index(upcoming)
+            following = "methodology" if upcoming == NOVELTY_NODE else upcoming
+            next_position = len(NODES) if upcoming == CHECK_NODE else NODES.index(following)
             if rejection is not None:
-                approval_id, node = rejection
+                approval_id, node, from_stage = rejection
                 position = next_position = NODES.index(node)
-                _route_after_rejection(context, node)
+                _route_back(context, from_stage, STAGE_OF[node], REJECTED_AT_GATE)
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
-                as_node = NODES[position - 1] if position else START
-                app.update_state(
-                    _thread(run_id),
+                _enter(
+                    app,
+                    run_id,
+                    node,
                     {
                         "stages": kept,
                         "route_to": node,
                         "finding": REJECTED_AT_GATE,
                         "feedback": approval_id,
                     },
-                    as_node=as_node,
                 )
             if restart is not None:
                 position, node, path, expected, actual = restart
@@ -2167,12 +2842,9 @@ def resume_workflow(
                     )
                 )
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
-                as_node = NODES[position - 1] if position else START
-                app.update_state(_thread(run_id), {"stages": kept}, as_node=as_node)
+                _enter(app, run_id, node, {"stages": kept})
             _show_replacing(context, next_position)
-            final = app.invoke(
-                None, _thread(run_id), interrupt_after=_interrupt(to_stage), durability="sync"
-            )
+            final = app.invoke(None, _thread(run_id), **_interrupt(to_stage), durability="sync")
             finished = not app.get_state(_thread(run_id)).next
         return _outcome(project, run_id, commits, final, finished)
 
@@ -2218,12 +2890,13 @@ _PRODUCER = {
 """The node that makes the file a gate approves."""
 
 
-def _rejected_gate(context: _Context) -> tuple[str, str] | None:
-    """The rejected gate request the run has not yet acted on, and its node.
+def _rejection(context: _Context) -> tuple[str, str, Stage] | None:
+    """The rejection the run has not yet acted on, the node to go to, and from which stage.
 
-    A rejection is acted on by running the node again, after which the gate
-    asks anew; so a rejection waits as long as it is the latest request of
-    its gate.
+    A rejection at a gate is acted on by running the node again, after which
+    the gate asks anew; so it waits as long as it is the latest request of
+    its gate. The rejection of an idea after a finding of stage 2 waits until
+    an ideation that started after the answer has ended.
     """
     answered = _answered(context)
     latest: dict[Gate, str] = {}
@@ -2232,47 +2905,22 @@ def _rejected_gate(context: _Context) -> tuple[str, str] | None:
             latest[request.gate] = approval_id
     for gate, approval_id in latest.items():
         if answered.get(approval_id) == Decision.REJECT.value and gate in _PRODUCER:
-            return approval_id, _PRODUCER[gate]
-    return None
-
-
-def _route_after_rejection(context: _Context, node: str) -> None:
-    """Record the route back after a rejection, within the retry cap, or pause."""
-    stage = STAGE_OF[node]
-    routes, raises = _routes_so_far(context, stage.value)
-    attempt, cap = routes + 1, context.config.workflow.retry_cap + raises
-    data: dict[str, Scalar] = {
-        "from_stage": stage.value,
-        "to_stage": stage.value,
-        "finding": REJECTED_AT_GATE,
-        "attempt": attempt,
-        "cap": cap,
-    }
-    if attempt > cap:
-        refused = context.log.append(
-            NewEvent(
-                actor=SYSTEM_ACTOR,
-                type=EventType.ROUTE_BACK,
-                status=EventStatus.REFUSED,
-                status_reason=RETRY_LIMIT,
-                run_id=context.run_id,
-                stage=stage,
-                data=data,
-            )
-        )
-        _ask_for_approval(
-            context, stage, kind=ApprovalKind.RETRY_LIMIT, refused_event_id=refused.event_id
-        )
-    context.log.append(
-        NewEvent(
-            actor=SYSTEM_ACTOR,
-            type=EventType.ROUTE_BACK,
-            status=EventStatus.OK,
-            run_id=context.run_id,
-            stage=stage,
-            data=data,
-        )
-    )
+            node = _PRODUCER[gate]
+            return approval_id, node, STAGE_OF[node]
+    findings = {i for i, r in _requests_of_run(context) if r.kind is ApprovalKind.IDEA_FINDING}
+    waiting: str | None = None
+    for event in context.log:
+        if event.run_id != context.run_id:
+            continue
+        if event.type is EventType.STAGE_END and event.data["node"] == "ideation":
+            waiting = None
+        elif (
+            event.type is EventType.APPROVAL_ANSWERED
+            and event.data["approval_id"] in findings
+            and event.data["decision"] == Decision.REJECT.value
+        ):
+            waiting = str(event.data["approval_id"])
+    return None if waiting is None else (waiting, "ideation", Stage.LITERATURE)
 
 
 def _record_edits(project: Path, state: RunState) -> None:
@@ -2302,6 +2950,7 @@ def _record_edits(project: Path, state: RunState) -> None:
 
 _REPLACES = {
     "ideation": "idea.md",
+    "literature": "literature.md",
     "methodology": "method.md",
     "implementation": "code/main.py",
     "analysis": "results.md",
@@ -2319,7 +2968,9 @@ def _show_replacing(context: _Context, position: int) -> None:
         path = _REPLACES.get(node)
         if path is None or not is_unrecorded(context.project, path):
             continue
-        following = NODES[NODES.index(node) + 1] if path in staleness.SUPPLIABLE else None
+        # The next node that `utux run --from` can name.
+        after = (n for n in NODES[NODES.index(node) + 1 :] if STAGE_OF[n] in RUN_STAGES)
+        following = next(after, None) if path in staleness.SUPPLIABLE else None
         show(
             ReplacedFile(
                 path=path,

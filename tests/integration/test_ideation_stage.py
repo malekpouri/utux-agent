@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from literature_scripts import CLEAR, scripted_sources
 from typer.testing import CliRunner
 from workflow_scripts import (
     CODE,
@@ -21,9 +22,9 @@ from workflow_scripts import (
     Reply,
     RoleScriptedProvider,
     configure_models,
-    services,
     switch_gates_off,
 )
+from workflow_scripts import services as _scripted_services
 
 from utux.cli import app
 from utux.core.approvals import answer_approval
@@ -88,7 +89,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config_file.write_text(
         text.replace(
             "    standard: scripted/standard-model\n",
-            "    standard: scripted/standard-model\n    strong: scripted/strong-model\n",
+            "    light: scripted/light-model\n    standard: scripted/standard-model\n"
+            "    strong: scripted/strong-model\n",
         ),
         encoding="utf-8",
     )
@@ -101,6 +103,13 @@ def _idea_gate_off(project: Path) -> None:
     text = config.read_text(encoding="utf-8")
     assert "    idea: null\n" in text
     config.write_text(text.replace("    idea: null\n", "    idea: false\n"), encoding="utf-8")
+
+
+def services(project: Path, replies: Sequence[Reply] = (METHOD, CODE)) -> WorkflowServices:
+    """Scripted services with a stage 2 that finds no close match (M3-08)."""
+    found = _scripted_services(project, (*replies, *CLEAR))
+    found.literature = scripted_sources()
+    return found
 
 
 def _run(project: Path, *replies: Reply, to: Stage | None = None) -> WorkflowServices:
@@ -135,13 +144,20 @@ def test_stage_1_writes_the_idea_and_the_method_is_built_from_it(project: Path) 
     assert "## Chosen idea: Idea B (I2)" in _idea(project)
     idea = _sidecar(project, "idea-v001")
     assert (idea.stage, idea.created_by) == (Stage.IDEATION, "agent:ideator")
-    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v001",)
+    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v001", "literature-v001")
     (asked,) = _provider(run_services).of("methodologist")
     assert "Idea B (I2)" in asked.messages[-1].content
     data = _events(project, EventType.RUN_STARTED)[-1].data
     assert (data["entry_stage"], data["first_stage"]) == ("ideation", "ideation")
     nodes = [e.data["node"] for e in _events(project, EventType.STAGE_START)]
-    assert nodes == ["ideation", "methodology", "implementation", "experiment", "analysis"]
+    assert nodes == [
+        "ideation",
+        "literature",
+        "methodology",
+        "implementation",
+        "experiment",
+        "analysis",
+    ]
     assert validate_project(project).problems == ()
 
 
@@ -276,7 +292,7 @@ def test_guided_mode_pauses_at_the_idea_gate_and_approve_continues(project: Path
     approval_id = _paused(project)
     answer_approval(project, approval_id, Decision.APPROVE, person="jane")
     assert resume_workflow(project, services(project)).finished
-    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v001",)
+    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v001", "literature-v001")
 
 
 def test_a_rejected_idea_goes_back_to_stage_1_with_the_feedback(project: Path) -> None:
@@ -306,7 +322,7 @@ def test_an_edited_idea_is_the_persons_and_is_what_the_method_reads(project: Pat
     assert _sidecar(project, "idea-v002").created_by == "human:jane"
     (asked,) = _provider(after).of("methodologist")
     assert "Synthetic idea, edited at the gate." in asked.messages[-1].content
-    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v002",)
+    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v002", "literature-v001")
 
 
 def test_auto_mode_goes_on_without_the_gate(project: Path) -> None:

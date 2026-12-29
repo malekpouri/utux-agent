@@ -18,7 +18,7 @@ from pathlib import Path
 from utux.core.workflow import APPROVALS_DIRECTORY, EDITED_BY, current_artifact
 from utux.errors import ApprovalAnswerError
 from utux.schemas.approval import (
-    ApprovalKind,
+    ABOUT_A_FILE,
     ApprovalResponse,
     Decision,
     load_approval_request,
@@ -121,7 +121,7 @@ def answer_approval(
             )
         edited_id: str | None = None
         edited_hash: str | None = None
-        if request.kind is not ApprovalKind.ARTIFACT:
+        if request.kind not in ABOUT_A_FILE:
             if decision is Decision.EDIT:
                 raise ApprovalAnswerError(
                     f"{approval_id} is a {request.kind.value} pause, not about a file; answer "

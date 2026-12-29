@@ -1,7 +1,8 @@
 # How a run works
 
-A run takes a project through stages 3 to 5 of the specification:
-methodology, implementation, and experiment and analysis. It is the graph in
+A run takes a project through stages 1 to 5 of the specification; until M3-09
+`utux run` starts at stage 3 at the earliest: methodology, implementation, and
+experiment and analysis. It is the graph in
 `utux.core.workflow`, built on LangGraph, which no module outside `utux.core`
 imports. `run_workflow(project, services)` starts a run and
 `resume_workflow(project, services)` continues one; `utux run` does either
@@ -40,7 +41,8 @@ manifest refuses one.
 | Node | Stage | Reads | Writes |
 | --- | --- | --- | --- |
 | `ideation` | `ideation` | `inputs/*.md` | `idea.md`, from the ideator's candidates and the idea critic's ranking ([Stage 1](#stage-1-ideation)). Not part of `utux run` until M3-09 |
-| `methodology` | `methodology` | `inputs/*.md`, and `idea.md` and `literature.md` if there are any | `method.md`, from the methodologist's plan |
+| `literature` | `literature` | `inputs/*.md`, and `idea.md` if it is the idea | `literature.md`, `references.bib`, the search file and the sources found ([Stage 2](literature-review.md)). Not part of `utux run` until M3-09 |
+| `methodology` | `methodology` | `inputs/*.md`, `idea.md` if it is the idea, and `literature.md` if there is one | `method.md`, from the methodologist's plan |
 | `implementation` | `implementation` | `method.md` | `code/main.py`, from the implementer |
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
 | `analysis` | `experiment` | the run's manifest and records | `results.md`, from the analyst's text and the result records |
@@ -62,22 +64,28 @@ with the run's id.
 
 ## The roles
 
-Five roles answer the model calls of the run, each with its prompt and
+Seven roles answer the model calls of the run, each with its prompt and
 its tier: `models.roles` in `utux.yaml` if it names the role, else the
-role's default, `strong` for the idea critic and the methodologist and
-`standard` for the ideator, the implementer and the analyst (M3-03, M3-07). See [Escalation](#escalation).
+role's default: `strong` for the idea critic and the methodologist, `light`
+for the query writer, and `standard` for the ideator, the literature reviewer,
+the implementer and the analyst (M3-03, M3-07, M3-08). See [Escalation](#escalation).
 
 | Role | Node | Reads | Answers |
 | --- | --- | --- | --- |
 | ideator | `ideation` | the files `inputs/*.md`, the packages of the pack's image and the limits of a run | three to six candidate ideas |
 | idea_critic | `ideation` | the same, and the candidates with their ids | an assessment of each candidate, and a ranking of all of them |
+| idea_critic | `literature` | a person's hypothesis, their other files and the tools | whether the hypothesis can be tested here |
+| query_writer | `literature` | the person's files and the idea | one to four search queries |
+| literature_reviewer | `literature` | the idea, and works with their passages | what each work shares with the idea, with quotes; then statements and gaps, each with its passages |
 | methodologist | `methodology` | the files `inputs/*.md`: the question and the data description | numbered steps, each with a title, a description, a success criterion and the metrics it produces |
 | implementer | `implementation` | `method.md` | the code of the step, which writes `metrics.json` into the directory in the environment variable `UTUX_OUTPUT_DIR` |
 | analyst | `analysis` | the run's result records: id, metric, dataset, split, model, value and unit | a text that refers to every number by its result id, `[R0001]`, and has no other digit |
 
 **Prompts** are versioned files of the pack, `packs/generic/prompts/<role>@<n>.md`,
-whose first line is `# Role: <role>`; the highest version is used, and its
-name, such as `methodologist@1`, is the `prompt_version` of every model call.
+whose first line is `# Role: <role>`. A role that does more than one thing has
+a prompt for each: `hypothesis_critic` of the idea critic, and
+`literature_judge` and `literature_review` of the literature reviewer. The
+highest version of each is used, and its name, such as `methodologist@1`, is the `prompt_version` of every model call.
 The prompt is the call's system message; the inputs are its user message.
 
 **Answers are JSON**, validated against the role's schema
@@ -186,7 +194,7 @@ families (ADR-0021) and the measured protocol does not change.
 
 **The estimate.** Before each stage that asks a model, utux logs a
 `cost_estimate` event with `command` `run` and the stage: `calls` is one
-answer at the start tier, and `upper_calls` asks twice at every tier from
+answer at the start tier, or for the literature review the most it can need, and `upper_calls` asks twice at every tier from
 the start to `strong`, the most the stage can ask with its re-asks and its
 escalations. The prices are the mean cost of past calls of each model in the
 project; a model with no past call of known cost has no price, and the
@@ -214,7 +222,7 @@ the methodologist and decide nothing. With none of these files a run is
 refused.
 
 The **first stage** is the one that runs first. An explicit `--from` wins
-over the entry stage. Until stages 1 and 2 are built (M3-09), an entry at
+over the entry stage. Until stages 1 and 2 join `utux run` (M3-09), an entry at
 `ideation` or `literature` starts at `methodology`, and `utux run` names what
 is not run, for example that novelty is not tested. `run_started` records
 both, as `entry_stage` and `first_stage`.
@@ -305,7 +313,7 @@ Three gates of the specification fall in stages 1 to 5:
 
 | Gate | Checked | Approves |
 | --- | --- | --- |
-| `idea` | before `methodology` starts, if there is an `idea.md`, supplied or generated | the current version of `idea.md` |
+| `idea` | before `literature` starts, and before `methodology` in a run without the review, if `idea.md` is the idea, supplied or generated | the current version of `idea.md` |
 | `method` | before `implementation` starts | the current version of `method.md` |
 | `experiment_plan` | before `experiment` runs anything | the current version of `code/main.py`, the code the experiment will run; M1 has no separate plan file |
 
@@ -337,6 +345,11 @@ recorded as an `approval_answered` event by the person:
   requested version, and every artifact built from the requested version,
   directly or not, is marked `stale`, with an `artifact_stale` event each.
   The run continues with the edited version.
+
+**A finding about the idea.** When stage 2 finds a close match, or that a
+hypothesis is not feasible or is wider than its data supports, `guided` mode asks the person with a request of
+kind `idea_finding` ([Stage 2](literature-review.md#what-is-done-with-it)). A
+version the person approves or saves there passes the idea gate too.
 
 **Budget.** When a model call is refused because the budget is exhausted,
 the run writes a `budget_exhausted` request with the stage and the

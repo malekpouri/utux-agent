@@ -48,6 +48,8 @@ wraps it:
 - results are kept in the machine-wide cache ([Stored sources and the
   cache](sources.md)), so the same call from any project is answered without
   the network, and the event says so (`cache_hit`). A failure is never kept.
+  The searches of [the literature review](literature-review.md) do not use the
+  cache, so that their date is the date of the search.
 
 | Failure | `status_reason` |
 | --- | --- |

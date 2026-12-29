@@ -37,6 +37,15 @@ stop apply.
   sources, their stored texts and the prompt versions. A change of model
   id alone does not discard a verdict. A re-check keeps the claim's id.
 
+**Stale sources (M3-08, ADR-0026).** A source that the literature review found
+names the idea and search versions it was found from
+([Stale sources](literature-review.md#stale-sources)). A claim that cites one
+whose version is stale is `unverified` with the reason `stale_evidence`, and
+one whose version has no sidecar, because a stage stopped halfway, is
+`unverified` with `evidence_in_doubt`. S2 to S5 do not run for it, an earlier
+verdict is not reused, and once the version is valid again the claim is
+checked anew.
+
 **Nothing partial.** A unit's traces are written to
 `.utux/staging/verify/`, then moved into `verification/` only when the
 whole unit is done. The ledger is then rewritten at once, atomically, and

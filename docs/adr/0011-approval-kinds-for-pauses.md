@@ -64,6 +64,24 @@ a `retry_limit` request names. Implemented in task M1-12.
   `route_back` with reason `retry_limit`. Until then it checks only that the
   event exists.
 
+### Addition, 2026-12-29: the kind `idea_finding`
+
+Decided by the maintainer on 2026-12-29 for task M3-08. Stage 2 can find that
+a close match of the idea exists, or that a person's hypothesis is not
+feasible, or states more than the described data can support. In `guided` mode the person decides, and the request is about one
+version of the idea.
+
+- The kind `idea_finding` names the artifact version, its content hash and
+  path, and the stage. Its `gate`, `refused_event_id` and `execution` are
+  null. Two new fields, null for every other kind, hold the `finding`, a
+  stable code, and the `question`: what was found and what each answer does.
+- The answers mean what they mean at a gate: `approve` keeps the idea and
+  continues, `reject` with feedback goes back to stage 1 within its retry
+  cap, and `edit` takes the version the person saved, which is searched
+  again. So `edit` is valid for `artifact` and for `idea_finding`.
+- An approval holds for that version of the idea and that finding, in every
+  run of the project, and is not asked again.
+
 ## Alternatives rejected
 
 - **A separate file contract for pauses.** A second request and response

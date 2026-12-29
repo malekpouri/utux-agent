@@ -9,6 +9,8 @@
   "stage": "experiment",
   "refused_event_id": "e-000057",
   "execution": null,
+  "finding": null,
+  "question": null,
   "requested_by": "system:utux",
   "requested_at": "2026-11-16T15:00:00Z"
 }

@@ -66,6 +66,10 @@ at its default tier unless `models.roles` moves it:
 
 | Role | Default tier | Escalates |
 | --- | --- | --- |
+| `ideator` | `standard` | yes |
+| `idea_critic` | `strong` | yes |
+| `query_writer` | `light` | yes |
+| `literature_reviewer` | `standard` | yes |
 | `methodologist` | `strong` | yes |
 | `implementer` | `standard` | yes |
 | `analyst` | `standard` | yes |

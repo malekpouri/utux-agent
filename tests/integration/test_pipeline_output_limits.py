@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
+from literature_scripts import CLEAR, scripted_sources
 from test_ideation_stage import _critique, _idea_gate_off, _ideas
 from workflow_scripts import (
     CODE,
@@ -53,7 +54,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     assert text.count(tiers) == 1
     limits = "  output_limits: {}\n"
     assert text.count(limits) == 1
-    text = text.replace(tiers, f"{tiers}    strong: scripted/strong-model\n")
+    text = text.replace(
+        tiers, f"    light: scripted/light-model\n{tiers}    strong: scripted/strong-model\n"
+    )
     text = text.replace(limits, "  output_limits:\n    scripted/strong-model: 9000\n")
     file.write_text(text, encoding="utf-8")
     return project
@@ -71,18 +74,33 @@ def _provider(run_services: object) -> RoleScriptedProvider:
 
 
 def test_every_role_asks_for_at_most_its_models_limit(project: Path) -> None:
-    run_services = services(project, (_ideas(), _critique(), METHOD, CODE))
+    run_services = services(project, (_ideas(), _critique(), *CLEAR, METHOD, CODE))
+    run_services.literature = scripted_sources()
     run_workflow(project, run_services, from_stage=Stage.IDEATION)
-    limits = {"scripted/standard-model": 4096, "scripted/strong-model": 9000}
+    limits = {
+        "scripted/light-model": 4096,
+        "scripted/standard-model": 4096,
+        "scripted/strong-model": 9000,
+    }
     requests = _provider(run_services).requests
     assert [r.max_output_tokens for r in requests] == [limits[r.model] for r in requests]
     asked = {
         role: _calls(project, role)[0].data["max_output_tokens"]
-        for role in ("ideator", "idea_critic", "methodologist", "implementer", "analyst")
+        for role in (
+            "ideator",
+            "idea_critic",
+            "query_writer",
+            "literature_reviewer",
+            "methodologist",
+            "implementer",
+            "analyst",
+        )
     }
     assert asked == {
         "ideator": 4096,
         "idea_critic": 9000,
+        "query_writer": 4096,
+        "literature_reviewer": 4096,
         "methodologist": 9000,
         "implementer": 4096,
         "analyst": 4096,
@@ -144,5 +162,10 @@ def test_a_cut_off_and_an_invalid_answer_are_two_failures_named_by_the_last(
 def test_a_cut_off_critique_is_the_critics_failure(project: Path) -> None:
     cut = Raw("idea_critic", "{", CUT)
     with pytest.raises(AgentOutputError, match="idea_critic"):
-        run_workflow(project, services(project, (_ideas(), cut, cut)), from_stage=Stage.IDEATION)
+        run_workflow(
+            project,
+            services(project, (_ideas(), cut, cut)),
+            from_stage=Stage.IDEATION,
+            to_stage=Stage.IDEATION,
+        )
     assert len(_calls(project, "ideator")) == 1

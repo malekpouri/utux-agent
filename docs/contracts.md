@@ -41,6 +41,7 @@ beside it.
 | `authors` | list of `family` (text or null), `given` (text or null) and `display_name` (text or null); `family` or `display_name` is given | The resolved authors, in order; empty when none were given. A display name is the whole name, never split |
 | `year` | integer from 1000 to 2999, or null | The year of publication |
 | `venue` | text or null | The journal, conference or repository |
+| `found_from` | list of artifact ids | The idea and search versions the literature review found the source from ([Stale sources](literature-review.md#stale-sources)); empty for a source that a bibliography cites. It may be absent from a record written before M3-08 |
 
 When text is stored, `text_hash`, `extraction_method` and
 `extraction_quality` must not be null (code `required_with_text`). When no
@@ -170,13 +171,14 @@ A request has a `kind` (ADR-0011):
 | `artifact` | One artifact version at a gate | `approve`, `reject` or `edit` |
 | `budget_exhausted` | Continuing after the budget was reached | `approve` (continue) or `reject` (stop) |
 | `retry_limit` | Continuing after the retry cap was reached | `approve` (continue) or `reject` (stop) |
+| `idea_finding` | One version of the idea, after a finding of stage 2 ([What is done with it](literature-review.md#what-is-done-with-it)) | `approve` (keep it), `reject` (back to stage 1) or `edit` (searched again) |
 
-An approval of kind `artifact` binds to one exact version. The request names
+An approval of kind `artifact` or `idea_finding` binds to one exact version. The request names
 the artifact version and the hash of its content, and the response repeats
 both. If the file is edited after the request, its hash changes, and an
 approval given for the old content does not carry over.
 
-A request of the other two kinds is about no artifact. It records the stage
+A request of kind `budget_exhausted` or `retry_limit` is about no artifact. It records the stage
 that was paused and the event of the refused call; after `approve`, the run
 repeats that call. Continuing after `budget_exhausted` also needs the budget
 to have been raised after the request, which a `setting_changed` event
@@ -189,13 +191,15 @@ other kinds (codes `required_for_kind` and `not_allowed_for_kind`):
 | --- | --- | --- |
 | `schema_version` | integer | Currently `1` |
 | `approval_id` | `a-` and at least six digits | Id of the approval |
-| `kind` | `artifact`, `budget_exhausted` or `retry_limit` | What the request is about |
+| `kind` | `artifact`, `budget_exhausted`, `retry_limit` or `idea_finding` | What the request is about |
 | `gate` | `idea`, `method`, `experiment_plan` or `final_manuscript`; kind `artifact` only | The gate that asks |
-| `artifact_id` | artifact id; kind `artifact` only | The artifact version to approve |
-| `content_hash` | content hash; kind `artifact` only | Hash of the content to approve |
-| `path` | path inside the project; kind `artifact` only | The file that holds the content |
-| `stage` | stage; kinds `budget_exhausted` and `retry_limit` only | The stage that was paused |
+| `artifact_id` | artifact id; kinds `artifact` and `idea_finding` only | The artifact version to approve |
+| `content_hash` | content hash; kinds `artifact` and `idea_finding` only | Hash of the content to approve |
+| `path` | path inside the project; kinds `artifact` and `idea_finding` only | The file that holds the content |
+| `stage` | stage; null for kind `artifact` | The stage that was paused |
 | `refused_event_id` | event id; kinds `budget_exhausted` and `retry_limit` only | The event of the refused call. `utux validate` checks that it is in `events.jsonl` (`unknown_reference`) |
+| `finding` | code; kind `idea_finding` only | What stage 2 found, such as `close_match_same_data`, `narrower_data` or `not_feasible`. It may be absent from a request written before M3-08 |
+| `question` | text; kind `idea_finding` only | The finding in words, and what each answer does. As `finding`, it may be absent |
 | `requested_by` | actor | Who asks |
 | `requested_at` | UTC timestamp | When the request was written |
 
@@ -269,9 +273,9 @@ Response:
 | `schema_version` | integer | Currently `1` |
 | `approval_id` | as in the request | The request this answers |
 | `kind` | as in the request | What the request is about |
-| `artifact_id` | as in the request; null unless kind `artifact` | The artifact version the person saw |
-| `content_hash` | as in the request; null unless kind `artifact` | The hash of the content the person saw |
-| `decision` | `approve`, `reject` or `edit`; `edit` for kind `artifact` only (`edit_not_allowed_for_kind`) | What the person decided |
+| `artifact_id` | as in the request; null unless kind `artifact` or `idea_finding` | The artifact version the person saw |
+| `content_hash` | as in the request; null unless kind `artifact` or `idea_finding` | The hash of the content the person saw |
+| `decision` | `approve`, `reject` or `edit`; `edit` for kinds `artifact` and `idea_finding` only (`edit_not_allowed_for_kind`) | What the person decided |
 | `answered_by` | `human:<id>` | The person. Only a person answers an approval |
 | `answered_at` | UTC timestamp | When the answer was given |
 | `feedback` | text or null | Remarks. Required for `reject` (code `feedback_required`) |
@@ -304,7 +308,7 @@ A response to the request above:
 `check_response_matches_request(request, response, source)` compares the
 four shared fields: `approval_id`, `kind`, `artifact_id` and `content_hash`.
 The last two are null for the kinds that are not about an artifact, so only
-an approval of kind `artifact` is bound to a content hash. Each one that differs is reported on its own field with
+an approval of kind `artifact` or `idea_finding` is bound to a content hash. Each one that differs is reported on its own field with
 code `differs_from_request`. For an edit it also checks that the edited
 version differs from the requested one, in id and in content hash (code
 `same_as_request`).
@@ -327,7 +331,7 @@ source_record.schema.json       gold_item.schema.json
 metrics.schema.json             annotation_pool.schema.json
 annotation_batch.schema.json    extraction_work.schema.json
 labelling_work.schema.json      adjudication.schema.json
-reference_claims.schema.json
+reference_claims.schema.json    literature_search.schema.json
 ```
 
 The directory is created if it does not exist. Existing schema files are

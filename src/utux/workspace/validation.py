@@ -53,6 +53,7 @@ from utux.schemas.claim_ledger import (
 )
 from utux.schemas.event import Event, EventType, event_number, format_event_id
 from utux.schemas.json_io import parse_json
+from utux.schemas.literature_search import SEARCH_FILE, LiteratureSearch
 from utux.schemas.project_config import ProjectConfig
 from utux.schemas.result_record import ResultRecord
 from utux.schemas.run_manifest import RunManifest
@@ -485,6 +486,9 @@ class _Validator:
         """`human:unknown` makes only a version edited outside utux from the one before."""
         name, version = sidecar.artifact_id.rsplit("-v", 1)
         inputs = sidecar.input_artifacts
+        if not inputs and sidecar.path.startswith("inputs/"):
+            # A person's own input file, whose author is not known by name (M3-08).
+            return
         if len(inputs) == 1 and "-v" in inputs[0]:
             input_name, input_version = inputs[0].rsplit("-v", 1)
             if input_name == name and int(input_version) < int(version):
@@ -622,6 +626,7 @@ class _Validator:
             first_use[source_id] = file
             if record is not None:
                 self.stored_text(path, file, record, texts.get(path.stem))
+                self.found_from(file, record)
         for stem, path in sorted(texts.items()):
             if stem not in claimed:
                 self.add(
@@ -631,7 +636,21 @@ class _Validator:
                     "text_without_record",
                     f"no source record {stem}.json stands beside this stored text",
                 )
+        if (self.project / SEARCH_FILE).is_file():
+            self.document(LiteratureSearch, SEARCH_FILE)
         return set(first_use)
+
+    def found_from(self, file: str, record: SourceRecord) -> None:
+        """Check that the versions a source was found from have sidecars (M3-08)."""
+        for artifact_id in record.found_from:
+            if not (self.project / META_DIRECTORY / f"{artifact_id}.json").is_file():
+                self.add(
+                    file,
+                    None,
+                    "found_from",
+                    "unknown_reference",
+                    f"{artifact_id} has no sidecar in {META_DIRECTORY}/",
+                )
 
     def stored_text(self, path: Path, file: str, record: SourceRecord, text: Path | None) -> None:
         """Check a source record's file name and its stored text (M2-03)."""
