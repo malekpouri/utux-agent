@@ -18,6 +18,8 @@ from utux.schemas.common import Tier
 
 PIPELINE_TIERS: Mapping[str, Tier] = MappingProxyType(
     {
+        "ideator": Tier.STANDARD,
+        "idea_critic": Tier.STRONG,
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,
         "analyst": Tier.STANDARD,

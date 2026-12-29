@@ -104,7 +104,8 @@ def _crash_before(stage: str) -> object:
 
 def test_a_run_goes_through_the_four_nodes(project: Path) -> None:
     outcome = run_workflow(project, services(project))
-    assert NODES == ("methodology", "implementation", "experiment", "analysis")
+    # A question starts at the methodology until M3-09, so ideation (M3-07) does not run.
+    assert NODES == ("ideation", "methodology", "implementation", "experiment", "analysis")
     assert (project / "method.md").read_text(encoding="utf-8") == METHOD_MD
     assert (project / "code" / "main.py").read_text(encoding="utf-8") == CODE
     (record,) = outcome.results
@@ -167,7 +168,7 @@ def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -
 def test_each_stage_is_committed(project: Path) -> None:
     outcome = run_workflow(project, services(project))
     subjects = _git(project, "log", "--format=%s").splitlines()
-    assert subjects[:4] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES)]
+    assert subjects[:4] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[1:])]
     assert _git(project, "status", "--porcelain") == ""
 
 
@@ -177,7 +178,7 @@ def test_the_checkpoint_is_in_utux_and_uses_the_strict_serializer(project: Path)
     assert (project / CHECKPOINT_FILE).is_file()
     state, serde = checkpointed_state(project, outcome.run_id)
     assert isinstance(serde, StrictCheckpointSerializer)
-    assert set(state["stages"]) == set(NODES)
+    assert set(state["stages"]) == set(NODES[1:])
 
 
 _ID = re.compile(r"^(e-\d{6,}|r\d{3,}|R\d{3,}|[a-z][a-z0-9_-]*-v\d{3,})$")

@@ -39,7 +39,8 @@ manifest refuses one.
 
 | Node | Stage | Reads | Writes |
 | --- | --- | --- | --- |
-| `methodology` | `methodology` | `inputs/*.md`, and `idea.md` and `literature.md` if a person supplied them | `method.md`, from the methodologist's plan |
+| `ideation` | `ideation` | `inputs/*.md` | `idea.md`, from the ideator's candidates and the idea critic's ranking ([Stage 1](#stage-1-ideation)). Not part of `utux run` until M3-09 |
+| `methodology` | `methodology` | `inputs/*.md`, and `idea.md` and `literature.md` if there are any | `method.md`, from the methodologist's plan |
 | `implementation` | `implementation` | `method.md` | `code/main.py`, from the implementer |
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
 | `analysis` | `experiment` | the run's manifest and records | `results.md`, from the analyst's text and the result records |
@@ -61,13 +62,15 @@ with the run's id.
 
 ## The roles
 
-Three roles answer the model calls of the run, each with its prompt and
+Five roles answer the model calls of the run, each with its prompt and
 its tier: `models.roles` in `utux.yaml` if it names the role, else the
-role's default, `strong` for the methodologist and `standard` for the
-implementer and the analyst (M3-03). See [Escalation](#escalation).
+role's default, `strong` for the idea critic and the methodologist and
+`standard` for the ideator, the implementer and the analyst (M3-03, M3-07). See [Escalation](#escalation).
 
 | Role | Node | Reads | Answers |
 | --- | --- | --- | --- |
+| ideator | `ideation` | the files `inputs/*.md`, the packages of the pack's image and the limits of a run | three to six candidate ideas |
+| idea_critic | `ideation` | the same, and the candidates with their ids | an assessment of each candidate, and a ranking of all of them |
 | methodologist | `methodology` | the files `inputs/*.md`: the question and the data description | numbered steps, each with a title, a description, a success criterion and the metrics it produces |
 | implementer | `implementation` | `method.md` | the code of the step, which writes `metrics.json` into the directory in the environment variable `UTUX_OUTPUT_DIR` |
 | analyst | `analysis` | the run's result records: id, metric, dataset, split, model, value and unit | a text that refers to every number by its result id, `[R0001]`, and has no other digit |
@@ -118,6 +121,36 @@ reach an external provider. Remove them when they are no longer needed.
   it. The check catches digits and these words; it is not a proof that no number was written ("a dozen", a number
   in another language). Configuration numbers, such as the number of folds,
   belong in `method.md`, and the analyst's prompt says so.
+
+## Stage 1: ideation
+
+The ideator proposes three to six candidates, each with a hypothesis, an
+approach, the data it needs and the packages it needs. The idea critic
+assesses each, says whether it is feasible with the described data and the
+pack's tools, and ranks them all. Fixed rules then decide
+(`utux.core.ideation`):
+
+- a critique that does not assess and rank each candidate exactly once is
+  rejected (`candidates_mismatch`);
+- a candidate that needs a package the pack's image does not have is not
+  feasible, whatever the critic says. Whether the data is enough is the
+  critic's judgement;
+- the chosen idea is the best ranked feasible candidate;
+- if none is feasible, the ideas are rejected (`no_feasible_idea`) and the
+  ideator is asked again one tier up with the reasons. If none is feasible at
+  `strong` either, the stage fails, writes nothing, and its message gives the
+  reasons.
+
+With the default tiers and models the two roles use models of different
+families. When the ideator escalates to `strong`, it uses the critic's own
+model, so the critique is then not independent. That is allowed, no family
+check covers this pair (ADR-0024), and `idea.md` names the model whenever one
+model gave both accepted answers.
+
+`idea.md` holds the chosen idea with the reason, the other feasible
+candidates by rank, and those that are not feasible with the reason. The
+estimate before the stage is shown per role. Ideas a person rejects at the
+gate are given to both roles again with the feedback.
 
 ## Escalation
 
@@ -258,10 +291,11 @@ The id of the `run_started` event is the run's id, for example `e-000004`.
 
 ## Gates and pauses
 
-Two gates of the specification fall in stages 3 to 5:
+Three gates of the specification fall in stages 1 to 5:
 
 | Gate | Checked | Approves |
 | --- | --- | --- |
+| `idea` | before `methodology` starts, if there is an `idea.md`, supplied or generated | the current version of `idea.md` |
 | `method` | before `implementation` starts | the current version of `method.md` |
 | `experiment_plan` | before `experiment` runs anything | the current version of `code/main.py`, the code the experiment will run; M1 has no separate plan file |
 

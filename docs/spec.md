@@ -556,7 +556,7 @@ Each agent role maps to a tier, and each tier maps to a model in the profile. Th
 | `strong` | Planning, methodology, debugging, review | Best available model |
 
 - **Escalation.** A task starts at its role's tier. If a deterministic check or a reviewer rejects the output, it is retried one tier up. Only the pipeline roles escalate; the verification steps of RFC-001 keep their re-ask at the same tier (ADR-0025).
-- **Roles.** The roles are a registry in code, each with its default tier: `methodologist` strong, `implementer` and `analyst` standard, `verifier_s1` and `verifier_s2` light, `verifier_s3` and `verifier_s4` standard, `verifier_s5` strong. `utux.yaml` may move a role to another tier but may not name a role that does not exist. Later roles join the registry with their tasks.
+- **Roles.** The roles are a registry in code, each with its default tier: `ideator` standard, `idea_critic` strong, `methodologist` strong, `implementer` and `analyst` standard, `verifier_s1` and `verifier_s2` light, `verifier_s3` and `verifier_s4` standard, `verifier_s5` strong. `utux.yaml` may move a role to another tier but may not name a role that does not exist. Later roles join the registry with their tasks.
 - **Reviewer independence.** The reviewer's model must come from a different model family than the writer's.
 - **Caching.** Model responses are cached by input hash, so re-running an unchanged step costs nothing. The cache is per project and keeps only answers that passed their checks; evaluation runs do not use it (ADR-0025).
 

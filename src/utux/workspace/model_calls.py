@@ -111,6 +111,10 @@ def status_reason(error: Exception) -> str:
     return UNEXPECTED_ERROR
 
 
+type KeepableAnswer = tuple[ModelRequest, str | None, ModelResponse]
+"""An answer that is not in the cache yet: its request, prompt version and response."""
+
+
 class LoggedModelCaller:
     """Calls a model provider and logs every call as one `model_call` event."""
 
@@ -147,7 +151,7 @@ class LoggedModelCaller:
         # The last answer from the provider, kept in the cache only when its
         # caller accepts it (keep_last): an answer a check rejects is not a
         # successful answer (ADR-0025).
-        self._unkept: tuple[ModelRequest, str | None, ModelResponse] | None = None
+        self._unkept: KeepableAnswer | None = None
         # The event of the last successful call, so that a caller can name
         # the call, for example in the file name of a trace of its answer.
         self.last_event: Event | None = None
@@ -308,8 +312,15 @@ class LoggedModelCaller:
         self._unkept = (request, prompt_version, response)
         return response
 
-    def keep_last(self) -> bool:
+    def last_answer(self) -> KeepableAnswer | None:
+        """The last answer, to give to `keep_last` after other calls were made."""
+        return self._unkept
+
+    def keep_last(self, answer: KeepableAnswer | None = None) -> bool:
         """Keep the last answer in the project's cache, once its caller has accepted it.
+
+        `answer`, from `last_answer`, is kept instead when it is given: an
+        answer whose check itself asks a model is accepted only after that call.
 
         Only a complete answer is kept. Nothing is kept without a cache, for
         an answer that came from the cache, or after a call that failed or
@@ -319,9 +330,10 @@ class LoggedModelCaller:
             CacheError: The request or the answer holds the value of a secret
                 variable; nothing is kept.
         """
-        if self.cache is None or self._unkept is None:
+        kept = self._unkept if answer is None else answer
+        if self.cache is None or kept is None:
             return False
-        request, prompt_version, response = self._unkept
+        request, prompt_version, response = kept
         self._unkept = None
         return self.cache.put(request, prompt_version, self._provider.name, response)
 

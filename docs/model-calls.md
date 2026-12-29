@@ -19,7 +19,7 @@ A run's model calls go through the project's cache, `.utux/cache/`
   kept answer, and `data.cached` true. The data policy is checked first, so a
   `local_only` project is not answered with an external provider's answer;
   the budget is not, since a hit spends nothing.
-- **What is kept:** only an answer its caller accepted (`keep_last`), and
+- **What is kept:** only an answer its caller accepted (`keep_last`; an answer whose check asks another model is kept after that check), and
   only a complete one, whose `finish_reason` is `stop`. In a run, that is an
   answer that passed its schema and its role's check. An answer that was not
   valid, was rejected, was cut off or filtered, and a failed or refused call,

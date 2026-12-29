@@ -56,7 +56,13 @@ def _record(
 
 @pytest.mark.parametrize(
     ("role", "version"),
-    [("methodologist", 3), ("implementer", 3), ("analyst", 5)],
+    [
+        ("ideator", 1),
+        ("idea_critic", 1),
+        ("methodologist", 3),
+        ("implementer", 3),
+        ("analyst", 5),
+    ],
 )
 def test_each_role_has_a_versioned_prompt_in_the_pack(role: str, version: int) -> None:
     prompt = load_prompt(PROMPTS, role)

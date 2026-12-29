@@ -23,7 +23,10 @@ from utux.verification.support import DEFAULT_TIERS
 
 def test_every_role_has_its_default_tier() -> None:
     # Specification section 9: methodology is strong work; code and analysis standard.
+    # Ideas are drafting; their critique is review (M3-07).
     assert ROLE_TIERS == {
+        "ideator": Tier.STANDARD,
+        "idea_critic": Tier.STRONG,
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,
         "analyst": Tier.STANDARD,
@@ -36,7 +39,8 @@ def test_every_role_has_its_default_tier() -> None:
 
 
 def test_the_roles_are_pipeline_or_verifier_roles() -> None:
-    assert frozenset({"methodologist", "implementer", "analyst"}) == PIPELINE_ROLES
+    pipeline = {"ideator", "idea_critic", "methodologist", "implementer", "analyst"}
+    assert frozenset(pipeline) == PIPELINE_ROLES
     assert frozenset(f"verifier_s{n}" for n in range(1, 6)) == VERIFIER_ROLES
     assert set(ROLE_TIERS) == PIPELINE_ROLES | VERIFIER_ROLES
     assert not PIPELINE_ROLES & VERIFIER_ROLES

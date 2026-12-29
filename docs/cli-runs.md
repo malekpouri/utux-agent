@@ -54,7 +54,7 @@ Recorded as human:jane: method.md (method-v001)
 
 ```text
 First stage: methodology (entry stage: literature).
-Not run: literature (not built yet): novelty is not tested.
+Not run: literature (not part of utux run yet): novelty is not tested.
 ```
 
 Before a resumed run replaces a file that has no record, it says so and

@@ -18,7 +18,7 @@ from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
 from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
-from utux.core.entry import NOT_BUILT, NOT_RUN, RunStart
+from utux.core.entry import NOT_IN_RUN, NOT_RUN, RunStart
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
 from utux.core.workflow import ReplacedFile, StageEstimate, run_or_resume, run_stage
@@ -499,8 +499,8 @@ def _show_start(start: RunStart) -> None:
     entry = "none, as --from was given" if start.entry_stage is None else start.entry_stage.value
     typer.echo(f"First stage: {start.first_stage.value} (entry stage: {entry}).")
     for stage in start.skipped:
-        if stage in NOT_BUILT:
-            typer.echo(f"Not run: {stage.value} (not built yet): {NOT_RUN[stage]}.")
+        if stage in NOT_IN_RUN:
+            typer.echo(f"Not run: {stage.value} (not part of utux run yet): {NOT_RUN[stage]}.")
         else:
             typer.echo(f"Not run: {stage.value}: its current files are used.")
     for file in start.supplied:

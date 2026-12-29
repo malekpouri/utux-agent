@@ -38,7 +38,7 @@ from utux.schemas.result_record import ResultRecord
 PROMPTS_DIRECTORY = "packs/generic/prompts"
 """The prompts of the generic pack, relative to the repository."""
 
-_PROMPT_FILE = re.compile(r"^(?P<role>[a-z]+)@(?P<version>[1-9][0-9]*)\.md$")
+_PROMPT_FILE = re.compile(r"^(?P<role>[a-z]+(?:_[a-z]+)*)@(?P<version>[1-9][0-9]*)\.md$")
 _REFERENCE = re.compile(r"\[(R[0-9]{3,})\]")
 _DIGIT = re.compile(r"[0-9]")
 

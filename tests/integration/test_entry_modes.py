@@ -48,7 +48,7 @@ HAND_CODE = "print('synthetic code, written by hand')\n"
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A project with no input file and both gates off."""
+    """A project with no input file and every gate of stages 1 to 5 off."""
     config = tmp_path / "synthetic.gitconfig"
     config.write_text(
         "[user]\n\tname = Synthetic Person\n\temail = person@example.org\n", encoding="utf-8"
@@ -58,6 +58,11 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     project = init_project(tmp_path / "p", budget_usd=5, data_policy=DataPolicy.LOCAL_ONLY)
     configure_models(project)
     switch_gates_off(project)
+    # A supplied idea passes the idea gate since M3-07 (test_ideation_stage.py).
+    file = project / "utux.yaml"
+    text = file.read_text(encoding="utf-8")
+    assert text.count("    idea: null\n") == 1
+    file.write_text(text.replace("    idea: null\n", "    idea: false\n"), encoding="utf-8")
     return project
 
 
@@ -595,7 +600,7 @@ def test_utux_run_names_the_first_stage_and_what_is_not_run(
     code, output = _cli(monkeypatch, str(project))
     assert code == 0, output
     assert "First stage: methodology (entry stage: literature)." in output
-    assert "Not run: literature (not built yet): novelty is not tested." in output
+    assert "Not run: literature (not part of utux run yet): novelty is not tested." in output
     assert "Not run: ideation" not in output
     # Shown before the run starts, so before its first estimate.
     assert output.index("First stage:") < output.index("Estimate before")
@@ -607,8 +612,8 @@ def test_utux_run_names_both_stages_not_run_for_a_question(
     (project / "inputs" / "question.md").write_text(QUESTION, encoding="utf-8")
     _, output = _cli(monkeypatch, str(project))
     assert "First stage: methodology (entry stage: ideation)." in output
-    assert "Not run: ideation (not built yet): " in output
-    assert "Not run: literature (not built yet): novelty is not tested." in output
+    assert "Not run: ideation (not part of utux run yet): " in output
+    assert "Not run: literature (not part of utux run yet): novelty is not tested." in output
 
 
 def test_utux_run_lists_the_files_it_records_with_the_id(
