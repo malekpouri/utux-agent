@@ -27,7 +27,7 @@ def test_every_role_has_its_default_tier() -> None:
     assert ROLE_TIERS == {
         "ideator": Tier.STANDARD,
         "idea_critic": Tier.STRONG,
-        "query_writer": Tier.LIGHT,
+        "query_writer": Tier.STANDARD,
         "literature_reviewer": Tier.STANDARD,
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,

@@ -30,7 +30,8 @@
       "year": 2020,
       "source_id": "doi:10.0000/synthetic-1",
       "not_read_reason": null,
-      "judgement": null
+      "judgement": null,
+      "may_be_close": null
     },
     {
       "identifiers": [
@@ -41,11 +42,14 @@
       "source_id": "doi:10.0000/synthetic-2",
       "not_read_reason": null,
       "judgement": {
-        "question": null,
-        "approach": null,
+        "question": "different",
+        "question_quote": null,
+        "approach": "different",
+        "approach_quote": null,
         "data": "not_stated",
         "data_quote": null
-      }
+      },
+      "may_be_close": null
     },
     {
       "identifiers": [
@@ -56,11 +60,14 @@
       "source_id": "doi:10.0000/synthetic-3",
       "not_read_reason": null,
       "judgement": {
-        "question": null,
-        "approach": null,
+        "question": "different",
+        "question_quote": null,
+        "approach": "different",
+        "approach_quote": null,
         "data": "not_stated",
         "data_quote": null
-      }
+      },
+      "may_be_close": null
     },
     {
       "identifiers": [
@@ -71,11 +78,14 @@
       "source_id": "doi:10.0000/synthetic-4",
       "not_read_reason": null,
       "judgement": {
-        "question": null,
-        "approach": null,
+        "question": "different",
+        "question_quote": null,
+        "approach": "different",
+        "approach_quote": null,
         "data": "not_stated",
         "data_quote": null
-      }
+      },
+      "may_be_close": null
     },
     {
       "identifiers": [
@@ -86,11 +96,14 @@
       "source_id": "doi:10.0000/synthetic-5",
       "not_read_reason": null,
       "judgement": {
-        "question": null,
-        "approach": null,
+        "question": "different",
+        "question_quote": null,
+        "approach": "different",
+        "approach_quote": null,
         "data": "not_stated",
         "data_quote": null
-      }
+      },
+      "may_be_close": null
     },
     {
       "identifiers": [
@@ -100,7 +113,8 @@
       "year": 2020,
       "source_id": null,
       "not_read_reason": "no_abstract",
-      "judgement": null
+      "judgement": null,
+      "may_be_close": false
     }
   ],
   "score": 2,

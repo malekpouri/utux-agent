@@ -31,9 +31,9 @@ from utux.interfaces.literature_source import WorkMetadata
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.literature_search import (
     MIN_WORKS_READ,
-    DataMatch,
     FoundWork,
     LiteratureSearch,
+    Match,
     SearchRun,
     Verdict,
     assess,
@@ -50,11 +50,26 @@ def _quote(quote: str = "asks if a line fits") -> dict[str, str]:
     return {"passage_id": "p-3ee9b44b-000000", "quote": quote}
 
 
-def _work(number: int, shares: str = "", data: str = "not_stated", read: bool = True) -> Any:
-    """A found work; `shares` holds q for the question and a for the approach."""
+def _part(letter: str, shares: str) -> str:
+    if letter in shares:
+        return "same"
+    return "not_stated" if letter.upper() in shares else "different"
+
+
+def _work(
+    number: int,
+    shares: str = "",
+    data: str = "not_stated",
+    read: bool = True,
+    may_be_close: bool = False,
+) -> Any:
+    """A found work; `shares` holds q and a for the same question and approach, Q and A
+    for ones that are not stated."""
     judgement = {
-        "question": _quote() if "q" in shares else None,
-        "approach": _quote() if "a" in shares else None,
+        "question": _part("q", shares),
+        "question_quote": _quote() if "q" in shares else None,
+        "approach": _part("a", shares),
+        "approach_quote": _quote() if "a" in shares else None,
         "data": data,
         "data_quote": None if data == "not_stated" else _quote(),
     }
@@ -65,6 +80,7 @@ def _work(number: int, shares: str = "", data: str = "not_stated", read: bool = 
         "source_id": f"doi:10.0000/w{number}" if read else None,
         "not_read_reason": None if read else "no_abstract",
         "judgement": judgement if read else None,
+        "may_be_close": None if read else may_be_close,
     }
 
 
@@ -108,6 +124,10 @@ def _search(works: list[Any], runs: list[Any] | None = None, **changed: Any) -> 
         (_work(1), Verdict.NO_MATCH, 2),
         (_work(1, "q"), Verdict.PARTLY_SHARED, 1),
         (_work(1, "a"), Verdict.PARTLY_SHARED, 1),
+        # Unsure is not "no": one part shared and the other not stated is a possible match.
+        (_work(1, "qA"), Verdict.POSSIBLE_CLOSE, 1),
+        (_work(1, "aQ", "same"), Verdict.POSSIBLE_CLOSE, 1),
+        (_work(1, "QA"), Verdict.NO_MATCH, 2),
         # The same data alone is not a shared question or approach.
         (_work(1, "", "same"), Verdict.NO_MATCH, 2),
         (_work(1, "qa", "same"), Verdict.CLOSE_SAME_DATA, 0),
@@ -118,6 +138,42 @@ def _search(works: list[Any], runs: list[Any] | None = None, **changed: Any) -> 
 def test_the_score_follows_from_the_judged_works(first: Any, verdict: Verdict, score: int) -> None:
     search = _search([first, *(_work(n) for n in range(2, 7))])
     assert (search.verdict, search.score) == (verdict, score)
+
+
+def test_a_possible_close_match_is_named_and_never_called_no_match() -> None:
+    works = [_work(1, "qA"), _work(2, "a"), *(_work(n) for n in range(3, 8))]
+    text = novelty_text(_search(works))
+    assert "score 1 of 2: possible close match, not settled by the abstract" in text
+    assert "Synthetic work 1 (doi:10.0000/w1)" in text
+    assert "Synthetic work 2" not in text
+    assert "No close match was found" not in text
+
+
+def test_a_possible_close_match_is_named_without_a_score_too() -> None:
+    failed = [_run(), _run("arxiv", "failed")]
+    for runs in (None, failed):
+        search = _search([_work(1, "qA"), _work(2)], runs)
+        assert search.score is None
+        text = novelty_text(search).lower()
+        assert "possible close match, not settled by the abstract" in text
+        assert "synthetic work 1 (doi:10.0000/w1)" in text
+
+
+def test_a_work_not_read_that_may_be_close_is_named_and_changes_no_score() -> None:
+    read = [_work(n) for n in range(1, 8)]
+    unread = [_work(8, read=False, may_be_close=True), _work(9, read=False)]
+    search = _search(read + unread)
+    assert (search.verdict, search.score) == (Verdict.NO_MATCH, 2)
+    text = novelty_text(search)
+    assert "Not read, but may be close by title: Synthetic work 8 (doi:10.0000/w8)" in text
+    assert "Synthetic work 9" not in text
+    assert "may be close" not in novelty_text(_search(read))
+
+
+def test_the_works_whose_abstract_settles_nothing_are_counted() -> None:
+    works = [_work(1, "QA"), _work(2, "QA"), *(_work(n) for n in range(3, 8))]
+    assert "for 2 of them the abstract settles neither" in novelty_text(_search(works))
+    assert "settles neither" not in novelty_text(_search(works[2:]))
 
 
 def test_two_works_that_share_one_part_each_are_no_close_match() -> None:
@@ -212,17 +268,25 @@ def _read(count: int = 2) -> tuple[ReadWork, ...]:
     )
 
 
-def _judged(**first: Any) -> Judgements:
-    none = {"question": None, "approach": None, "data": "not_stated", "data_quote": None}
+def _judged(titles: tuple[str, ...] = (), **first: Any) -> Judgements:
+    none = {
+        "question": "different",
+        "question_quote": None,
+        "approach": "not_stated",
+        "approach_quote": None,
+        "data": "not_stated",
+        "data_quote": None,
+    }
     works = [{"id": "W1"} | none | first, {"id": "W2"} | none]
-    return Judgements.model_validate({"works": works})
+    return Judgements.model_validate({"works": works, "titles": list(titles)})
 
 
 def test_a_judgement_quotes_its_passage_word_for_word() -> None:
     quote = {"passage": "W1.1", "quote": "asks if a line fits"}
-    check_judgements(_judged(question=quote), _read())
+    check_judgements(_judged(question="same", question_quote=quote), _read())
     # Whitespace may differ; nothing else may.
-    check_judgements(_judged(question=quote | {"quote": "asks  if a\nline fits"}), _read())
+    spaced = quote | {"quote": "asks  if a\nline fits"}
+    check_judgements(_judged(question="same", question_quote=spaced), _read())
     for wrong in (
         quote | {"quote": "asks whether a line fits"},
         quote | {"passage": "W1.2"},
@@ -232,7 +296,7 @@ def test_a_judgement_quotes_its_passage_word_for_word() -> None:
         quote | {"quote": "a line"},
     ):
         with pytest.raises(AnswerRejectedError) as caught:
-            check_judgements(_judged(question=wrong), _read())
+            check_judgements(_judged(question="same", question_quote=wrong), _read())
         assert caught.value.code == "quote_not_found"
 
 
@@ -243,6 +307,33 @@ def test_the_data_is_quoted_exactly_when_it_is_stated() -> None:
         with pytest.raises(AnswerRejectedError) as caught:
             check_judgements(_judged(data=data, data_quote=given), _read())
         assert caught.value.code == "data_quote_mismatch"
+
+
+@pytest.mark.parametrize("part", ["question", "approach"])
+def test_a_shared_question_or_approach_is_quoted_and_nothing_else_is(part: str) -> None:
+    quote = {"passage": "W1.1", "quote": "asks if a line fits"}
+    for match, given in (("same", None), ("different", quote), ("not_stated", quote)):
+        with pytest.raises(AnswerRejectedError) as caught:
+            check_judgements(_judged(**{part: match, f"{part}_quote": given}), _read())
+        assert caught.value.code == "match_quote_mismatch"
+
+
+def test_only_titles_that_were_given_can_be_marked() -> None:
+    check_judgements(_judged(titles=("U2",)), _read(), ("U1", "U2"))
+    for wrong in (("U3",), ("U1", "U1"), ("W1",)):
+        with pytest.raises(AnswerRejectedError) as caught:
+            check_judgements(_judged(titles=wrong), _read(), ("U1", "U2"))
+        assert caught.value.code == "works_mismatch"
+
+
+def test_the_judge_says_not_stated_when_unsure() -> None:
+    text = " ".join(load_prompt(PROMPTS, "literature_judge").text.split())
+    assert 'When you are unsure, answer "not_stated"' in text
+
+
+def test_every_query_names_the_ideas_methods_or_its_question() -> None:
+    text = " ".join(load_prompt(PROMPTS, "query_writer").text.split())
+    assert "names the idea's specific methods or its specific question" in text
 
 
 def test_every_work_is_judged_exactly_once() -> None:
@@ -456,7 +547,7 @@ def test_the_reviewer_reads_works_with_numbered_passages() -> None:
 
 
 def test_data_match_has_the_three_values() -> None:
-    assert [m.value for m in DataMatch] == ["same", "different", "not_stated"]
+    assert [m.value for m in Match] == ["same", "different", "not_stated"]
 
 
 # The prompts
@@ -465,8 +556,8 @@ def test_data_match_has_the_three_values() -> None:
 @pytest.mark.parametrize(
     ("name", "version", "model"),
     [
-        ("query_writer", 1, Queries),
-        ("literature_judge", 1, Judgements),
+        ("query_writer", 2, Queries),
+        ("literature_judge", 2, Judgements),
         ("literature_review", 1, Review),
         ("hypothesis_critic", 2, HypothesisCheck),
     ],
