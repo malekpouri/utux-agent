@@ -61,6 +61,8 @@ class EventType(StrEnum):
     COST_ESTIMATE = "cost_estimate"
     ARTIFACT_STALE = "artifact_stale"
     ARTIFACT_REACCEPTED = "artifact_reaccepted"
+    FILE_SUPPLIED = "file_supplied"
+    FILE_KEPT = "file_kept"
 
 
 class EventStatus(StrEnum):
@@ -96,7 +98,13 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.BUDGET_WARNING: ("spent_usd", "total_usd"),
     EventType.STAGE_START: ("node",),
     EventType.STAGE_END: ("node",),
-    EventType.RUN_STARTED: ("mode", "commits", "commit_check_reason"),
+    EventType.RUN_STARTED: (
+        "mode",
+        "commits",
+        "commit_check_reason",
+        "entry_stage",
+        "first_stage",
+    ),
     EventType.RUN_RESTARTED: ("changed_path", "expected_hash", "actual_hash"),
     EventType.APPROVAL_REQUESTED: ("approval_id", "kind", "gate"),
     EventType.APPROVAL_ANSWERED: ("approval_id", "decision", "feedback"),
@@ -125,12 +133,16 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     ),
     EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
     EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
+    EventType.FILE_SUPPLIED: ("path", "content_hash", "open_stage", "open_run"),
+    EventType.FILE_KEPT: ("path", "content_hash", "kept_path"),
 }
 
 # Keys of `data` that may be absent: events of the type written before the key
 # existed stay valid. `trace` of `error` came with the findings of M1-16.
 _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
+    # Where a run starts came with M3-06.
+    EventType.RUN_STARTED: ("entry_stage", "first_stage"),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
     # out, and the error fields are written only for a failed call. The
     # writer and checker model came on 2026-11-30. The output limit came on
@@ -179,6 +191,8 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.COST_ESTIMATE: ("command",),
     EventType.ARTIFACT_STALE: ("artifact_id", "path", "changed"),
     EventType.ARTIFACT_REACCEPTED: ("artifact_id", "path"),
+    EventType.FILE_SUPPLIED: ("path", "content_hash", "open_run"),
+    EventType.FILE_KEPT: ("path", "content_hash", "kept_path"),
 }
 
 # Keys of `data` whose value must be true or false.
@@ -193,6 +207,8 @@ _HASH_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MCP_SERVER_APPROVED: ("manifest_hash", "binary_hash"),
     EventType.LOG_REPAIRED: ("fragment_hash",),
     EventType.CODE_EXECUTION: ("image_digest",),
+    EventType.FILE_SUPPLIED: ("content_hash",),
+    EventType.FILE_KEPT: ("content_hash",),
 }
 
 # Keys of `data` whose value must be an execution run id, `r` and at least three digits.
@@ -238,6 +254,17 @@ _OPTIONAL_TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
 _OPTIONAL_CODE_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.RUN_STARTED: ("commit_check_reason",),
     EventType.APPROVAL_REQUESTED: ("gate",),
+}
+
+# Keys of `data` whose value must be one of the six stages.
+_STAGE_KEYS: dict[EventType, tuple[str, ...]] = {
+    EventType.RUN_STARTED: ("entry_stage", "first_stage"),
+    EventType.FILE_SUPPLIED: ("open_stage",),
+}
+
+# Keys of `_STAGE_KEYS` that may also be null.
+_NULLABLE_STAGE_KEYS: dict[EventType, tuple[str, ...]] = {
+    EventType.RUN_STARTED: ("entry_stage",),
 }
 
 _CODE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -330,7 +357,7 @@ _CLAIM_REASONS = frozenset(
         "no_evidence_found", "assessor_disagreement", "conflict_within_source",
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
-        "unknown_record", "stale_evidence",
+        "unknown_record", "stale_evidence", "evidence_in_doubt",
     }
 )  # fmt: skip
 
@@ -482,6 +509,17 @@ def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str
             text = value[key]
             if not isinstance(text, str) or not text:
                 errors.append({"type": "string_type", "loc": (key,), "input": None})
+    for key in _STAGE_KEYS.get(kind, ()):
+        if key not in value or (value[key] is None and key in _NULLABLE_STAGE_KEYS.get(kind, ())):
+            continue
+        if value[key] not in {stage.value for stage in Stage}:
+            errors.append(
+                {
+                    "type": PydanticCustomError("unknown_stage", "must be one of the six stages"),
+                    "loc": (key,),
+                    "input": None,
+                }
+            )
     for key in _CODE_KEYS.get(kind, ()):
         if key in value:
             code = value[key]

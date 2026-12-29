@@ -136,6 +136,13 @@ A current artifact version that is `stale` gives the warning
 ([Stale artifacts](artifact-metadata.md#stale-artifacts)). The project
 stays valid.
 
+### Files in doubt
+
+A file that an interrupted stage may have written
+([Where a run starts](run.md#where-a-run-starts)) gives the warning
+`file_in_doubt`, naming the stage, its run and what to do. If it has an older
+sidecar, `content_hash_mismatch` is reported as well.
+
 ### Files kept out of git
 
 Under ADR-0009, files under `inputs/` other than `*.md`, and everything

@@ -110,6 +110,7 @@ __pycache__/
 .utux/lock
 .utux/staging/
 .utux/cache/
+.utux/unrecorded/
 .*.tmp
 inputs/**
 !inputs/**/
@@ -121,7 +122,7 @@ runs/*/outputs/
 
 `.utux/checkpoints.sqlite*` covers the checkpoint database and the `-wal`,
 `-shm` and `-journal` files SQLite keeps beside it while it is open and
-after a crash. `.utux/lock` is the project lock (below), `.utux/staging/` the staging area of a node that has not finished ([How a run works](run.md)), and `.utux/cache/` the project's model answers ([The model cache](model-calls.md#the-model-cache)). `.*.tmp` covers the
+after a crash. `.utux/lock` is the project lock (below), `.utux/staging/` the staging area of a node that has not finished ([How a run works](run.md)), `.utux/unrecorded/` the copies of files with no record that a stage replaced ([Where a run starts](run.md#where-a-run-starts)), and `.utux/cache/` the project's model answers ([The model cache](model-calls.md#the-model-cache)). `.*.tmp` covers the
 temporary files of the atomic writer. The last six
 lines are those of ADR-0009: every file under `inputs/` except `*.md` files,
 everything under `runs/<run_id>/outputs/`, and the traces of model answers
@@ -135,9 +136,10 @@ The lines are the constant `GITIGNORE_LINES` in `utux.workspace.layout`.
 to tell a missing file kept out of git from a missing tracked file
 ([Validating a project](validate.md)). A project created before these lines
 existed needs them added by hand; `utux validate` warns until it has them. A
-stage commit never adds `.utux/traces/` or `.utux/cache/`, even without
-their lines. A project made before M3-04 lacks the `.utux/cache/` line; add
-it by hand. `utux validate` warns while a cache exists that git does not
+stage commit never adds `.utux/traces/`, `.utux/cache/` or
+`.utux/unrecorded/`, even without their lines. A project made before M3-04
+lacks the `.utux/cache/` line, and one made before M3-06 the
+`.utux/unrecorded/` line; add them by hand. `utux validate` warns while a cache exists that git does not
 ignore (`model_cache_not_ignored`, [Validating a project](validate.md)).
 
 ## Commands that write to a project

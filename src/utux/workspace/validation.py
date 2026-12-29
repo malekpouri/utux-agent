@@ -22,7 +22,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from utux.errors import DOCUMENT_FIELD, ContractValidationError, HashingError, InvalidProjectError
+from utux.errors import (
+    DOCUMENT_FIELD,
+    ContractValidationError,
+    HashingError,
+    InvalidProjectError,
+    UtuxError,
+)
 from utux.evalkit.evaluation_record import (
     EvaluationLook,
     EvaluationPrediction,
@@ -67,6 +73,7 @@ from utux.workspace.layout import (
     hash_project_directory,
     ignored_by_git,
 )
+from utux.workspace.staleness import files_in_doubt
 
 REPORT_SCHEMA_VERSION = 1
 META_DIRECTORY = ".utux/meta"
@@ -809,6 +816,22 @@ class _Validator:
                 f"committed to git; add: {', '.join(missing)}",
             )
 
+    def files_in_doubt(self) -> None:
+        """Warn about each file an interrupted stage may have written (M3-06)."""
+        try:
+            doubts = files_in_doubt(self.project)
+        except (UtuxError, OSError, UnicodeDecodeError):
+            # A log or sidecar that cannot be read is reported where it is checked.
+            return
+        for doubt in doubts:
+            self.warn(
+                doubt.path,
+                None,
+                DOCUMENT_FIELD,
+                "file_in_doubt",
+                f"{doubt}; {doubt.remedy(self.project)}",
+            )
+
     def model_cache(self) -> None:
         """Warn when `.utux/cache/` exists and git does not confirm it is ignored (M3-04).
 
@@ -1001,6 +1024,7 @@ def validate_project(directory: Path) -> ValidationReport:
     if results is not None:
         validator.result_runs(results)
     validator.sidecars()
+    validator.files_in_doubt()
     validator.runs()
     validator.approvals()
     validator.evaluations()

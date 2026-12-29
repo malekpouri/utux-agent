@@ -5,6 +5,7 @@ import getpass
 import json
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -17,9 +18,10 @@ from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
 from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
+from utux.core.entry import NOT_BUILT, NOT_RUN, RunStart
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
-from utux.core.workflow import StageEstimate, run_or_resume, run_stage
+from utux.core.workflow import ReplacedFile, StageEstimate, run_or_resume, run_stage
 from utux.errors import (
     ApprovalAnswerError,
     ArtifactAcceptError,
@@ -36,9 +38,11 @@ from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
 from utux.schemas.project_config import DataPolicy
-from utux.workspace.layout import EVENT_LOG_FILE
+from utux.workspace.layout import EVENT_LOG_FILE, UNRECORDED_DIRECTORY
 from utux.workspace.model_calls import ping_model
 from utux.workspace.project import init_project
+from utux.workspace.staleness import files_in_doubt
+from utux.workspace.unrecorded import KeptFile
 from utux.workspace.validation import require_valid, validate_project
 from utux.workspace.writer import LOCK_FILE, LockState, repair_project_log, unlock_project
 
@@ -420,6 +424,23 @@ def run(
         str | None,
         typer.Option("--to", help="Stop after this stage; a later utux run continues."),
     ] = None,
+    by: Annotated[
+        str | None,
+        typer.Option(
+            "--by",
+            help="Your id, recorded as human:<id> on files you supplied by hand. "
+            "Default: your login name.",
+        ),
+    ] = None,
+    supplied: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--supplied",
+            metavar="PATH",
+            help="Confirm that this file is yours, when an interrupted stage may have written "
+            "it, and start a new run. Repeat it for each file.",
+        ),
+    ] = None,
 ) -> None:
     """Resume the last run if it is unfinished, else start a new one."""
     try:
@@ -427,9 +448,20 @@ def run(
         start = None if from_stage is None else run_stage(from_stage, "--from")
         stop = None if to_stage is None else run_stage(to_stage, "--to")
         services = dataclasses.replace(
-            services_for_run(directory), estimate_shown=_show_stage_estimate
+            services_for_run(directory),
+            start_shown=_show_start,
+            replacing_shown=partial(_show_replacing, directory),
+            file_kept_shown=_show_kept,
+            estimate_shown=_show_stage_estimate,
         )
-        outcome = run_or_resume(directory, services, from_stage=start, to_stage=stop)
+        outcome = run_or_resume(
+            directory,
+            services,
+            from_stage=start,
+            to_stage=stop,
+            supplied=tuple(supplied or ()),
+            supplied_by=_login_name() if by is None else by,
+        )
     except RunPausedError as paused:
         typer.echo(f"Run paused: {paused}.")
         typer.echo(
@@ -453,6 +485,55 @@ def run(
             f"utux run {directory} continues it."
         )
     typer.echo(_spend(directory))
+
+
+def _login_name() -> str | None:
+    """The login name, or None if it cannot be read; a run asks for --by if it needs one."""
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):
+        return None
+
+
+def _show_start(start: RunStart) -> None:
+    entry = "none, as --from was given" if start.entry_stage is None else start.entry_stage.value
+    typer.echo(f"First stage: {start.first_stage.value} (entry stage: {entry}).")
+    for stage in start.skipped:
+        if stage in NOT_BUILT:
+            typer.echo(f"Not run: {stage.value} (not built yet): {NOT_RUN[stage]}.")
+        else:
+            typer.echo(f"Not run: {stage.value}: its current files are used.")
+    for file in start.supplied:
+        typer.echo(f"Recorded as {start.actor}: {file.path} ({file.artifact_id})")
+    for path in start.unattributed:
+        typer.echo(
+            f"Not recorded as yours: {path}; an interrupted stage may have written it, and "
+            f"this run replaces it, after copying it to {UNRECORDED_DIRECTORY}/."
+        )
+
+
+def _show_replacing(directory: Path, file: ReplacedFile) -> None:
+    line = (
+        f"{file.path} has no record of its content, and the {file.stage.value} stage of this "
+        f"run will replace it, after copying it to {UNRECORDED_DIRECTORY}/."
+    )
+    if file.use_from is not None:
+        confirm = f" --supplied {file.path}" if file.in_doubt else ""
+        line += (
+            " To use your file instead, stop this command and run: "
+            f"utux run {directory} --from {file.use_from.value}{confirm}"
+        )
+    typer.echo(line)
+
+
+def _show_doubts(directory: Path) -> None:
+    """One line for each file in doubt, which the command left as it is."""
+    for doubt in files_in_doubt(directory):
+        typer.echo(f"Not recorded: {doubt}; {doubt.remedy(directory)}.")
+
+
+def _show_kept(file: KeptFile) -> None:
+    typer.echo(f"Kept: {file.path} as {file.kept_path} ({file.content_hash})")
 
 
 def _show_stage_estimate(estimate: StageEstimate) -> None:
@@ -537,6 +618,7 @@ def approve(
             f"({response.edited_content_hash})."
         )
     typer.echo(f"utux run {directory} takes the answer and continues the run.")
+    _show_doubts(directory)
 
 
 def _limits(limits: ExecutionLimits) -> str:
@@ -635,6 +717,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         if note is not None:
             lines.append(f"  Note: {note}.")
     lines += _stale_lines(status.stale)
+    lines += [f"Warning: {doubt}." for doubt in status.in_doubt]
     lines.append(_last_verification_line(status))
     lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
@@ -726,6 +809,7 @@ def accept(
         f"{accepted.artifact_id} ({accepted.path}) is valid again, accepted by human:{person}. "
         "What was built from it is unchanged."
     )
+    _show_doubts(directory)
 
 
 @app.command("unlock")
@@ -869,3 +953,4 @@ def review(
         f"Recorded you as {entry.human.reviewer}. This id stays in the project and is shared "
         "through git; set it with --by."
     )
+    _show_doubts(directory)

@@ -40,7 +40,7 @@ Event types: `project_created`, `stage_start`, `stage_end`, `model_call`,
 `approval_answered`, `budget_warning`, `setting_changed`, `error`,
 `log_repaired`, `run_started`, `run_resumed`, `run_restarted`, `route_back`,
 `lock_removed`, `literature_call`, `mcp_server_approved`, `cost_estimate`,
-`artifact_stale`, `artifact_reaccepted`. An event with any
+`artifact_stale`, `artifact_reaccepted`, `file_supplied`, `file_kept`. An event with any
 other type is rejected.
 
 A `parent_id` must name an earlier event. An event that names itself has code
@@ -79,7 +79,7 @@ Each event type defines its keys. A missing key is reported as
 | `budget_warning` | `spent_usd`, the known cost so far, and `total_usd`, the budget it was compared with (numbers, 0 or more; codes `float_type` and `greater_than_equal`); both required. The event's `stage` names the stage whose budget is exhausted, null for the project budget. See [cost and budget](cost.md) |
 | `log_repaired` | `fragment_file` (non-empty text), `fragment_hash` (content hash), `fragment_bytes` (whole number, 0 or more); all required |
 | `stage_start`, `stage_end` | `node` (non-empty text): the node of the workflow, `methodology`, `implementation`, `experiment` or `analysis`; required. The event's `stage` is the node's stage, `experiment` for the analysis; `stage_end` lists the artifacts the node made in `artifacts`. See [How a run works](run.md) |
-| `run_started` | `mode` (non-empty text, `guided` or `auto`), `commits` (true or false), `commit_check_reason` (a code such as `commit_check_failed` or `commit_check_timeout`, or null); all required. Its `event_id` is the run's id, the `run_id` of every later event of the run (ADR-0010) |
+| `run_started` | `mode` (non-empty text, `guided` or `auto`), `commits` (true or false), `commit_check_reason` (a code such as `commit_check_failed` or `commit_check_timeout`, or null); all required. `entry_stage`, the stage the project's files ask for (one of the six stages, or null when they name none and `--from` was given), and `first_stage`, the stage that runs first (one of the six; code `unknown_stage`): in every event since M3-06, absent from older ones. Its `event_id` is the run's id, the `run_id` of every later event of the run (ADR-0010) |
 | `approval_requested` | `approval_id` (non-empty text), `kind` (non-empty text: `artifact`, `budget_exhausted` or `retry_limit`), `gate` (a gate, or null for the other kinds); all required. `artifacts` names the version asked about |
 | `approval_answered` | `approval_id` and `decision` (`approve`, `reject` or `edit`), both non-empty text, and `feedback`, the person's feedback as text, or null; all required. The actor is the person who answered |
 | `route_back` | `from_stage` and `to_stage` (non-empty text, stages), `finding` (a code: `run_failed`, `hardcoded_metric`, `metric_missing` or `rejected_at_gate`), `attempt` and `cap` (whole numbers, 0 or more); all required. Status `ok` for a route back within the cap; `refused` with `status_reason` `retry_limit` beyond it. See [How a run works](run.md) |
@@ -94,6 +94,8 @@ Each event type defines its keys. A missing key is reported as
 | `run_resumed` | none. Written when a run continues from its checkpoint |
 | `artifact_stale` | `artifact_id`, `path` and `changed` (non-empty text): the artifact marked stale, its path, and the version whose replacement made it stale; all required. One event per artifact newly marked, by `system:utux` (ADR-0026). See [Stale artifacts](artifact-metadata.md#stale-artifacts) |
 | `artifact_reaccepted` | `artifact_id` and `path` (non-empty text); both required. The actor is the person, `human:<id>`, who re-accepted the stale version with `utux accept` (ADR-0026) |
+| `file_supplied` | `path` (non-empty text), `content_hash` (content hash), `open_stage` (one of the six stages) and `open_run` (non-empty text), the stage and run that started and did not end, which left the file in doubt; all required. The actor is the person, `human:<id>`, who confirmed the file with `utux run --supplied` (M3-06) |
+| `file_kept` | `path` and `kept_path` (non-empty text), the file and its copy, and `content_hash` (content hash) of both; all required. Written before a stage replaces a file whose content no artifact version records, or a person's version that the current commit does not hold ([How a run works](run.md#where-a-run-starts), M3-06) |
 | `run_restarted` | `changed_path` (non-empty text), `expected_hash` and `actual_hash` (content hash or null: null when the file is new, or gone); all required. The event's `stage` is the stage of the node the run restarts at |
 | every other type | none; `data` must be `{}` until the task that emits the type defines its keys |
 

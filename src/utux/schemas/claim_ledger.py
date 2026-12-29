@@ -153,6 +153,9 @@ class Reason(StrEnum):
     UNKNOWN_RECORD = "unknown_record"
     # Staleness (M3-05, ADR-0026): the evidence is a result of a stale run.
     STALE_EVIDENCE = "stale_evidence"
+    # A file in doubt (M3-06): the evidence rests on a file an interrupted
+    # stage may have written.
+    EVIDENCE_IN_DOUBT = "evidence_in_doubt"
 
 
 class CheckedText(StrEnum):

@@ -39,7 +39,7 @@ manifest refuses one.
 
 | Node | Stage | Reads | Writes |
 | --- | --- | --- | --- |
-| `methodology` | `methodology` | `inputs/*.md` | `method.md`, from the methodologist's plan |
+| `methodology` | `methodology` | `inputs/*.md`, and `idea.md` and `literature.md` if a person supplied them | `method.md`, from the methodologist's plan |
 | `implementation` | `implementation` | `method.md` | `code/main.py`, from the implementer |
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
 | `analysis` | `experiment` | the run's manifest and records | `results.md`, from the analyst's text and the result records |
@@ -151,6 +151,89 @@ estimate is null rather than zero. `utux run` prints it, as "Estimate before
 implementation (implementer): 1 model call, at most 4 with re-asks and
 escalations, starting on …". The run does not stop on it.
 
+## Where a run starts
+
+The project's files decide the **entry stage** (specification, section 3;
+`utux.core.entry`):
+
+| Files | Entry stage |
+| --- | --- |
+| `inputs/question.md`, `inputs/data.md`, or both | `ideation` |
+| `inputs/hypothesis.md`, alone or with the others | `literature` |
+| A supplied `idea.md` | `literature` |
+| A supplied `literature.md` | `methodology` |
+| A supplied `method.md` | `implementation` |
+| A supplied `code/main.py` | `experiment` |
+
+A supplied file wins over the inputs, and with several the latest in stage
+order decides, not the newest file. Other `inputs/*.md` files are context for
+the methodologist and decide nothing. With none of these files a run is
+refused.
+
+The **first stage** is the one that runs first. An explicit `--from` wins
+over the entry stage. Until stages 1 and 2 are built (M3-09), an entry at
+`ideation` or `literature` starts at `methodology`, and `utux run` names what
+is not run, for example that novelty is not tested. `run_started` records
+both, as `entry_stage` and `first_stage`.
+
+**Supplied files.** A stage's file without a sidecar is recorded as version
+1, made by `human:<id>`, from no known input. `utux run` lists each one with
+the id before the run starts, and the files are committed before the first
+stage. Then:
+
+- a method or code a person supplied passes the same gates and the same
+  checks after the analysis as a generated one; a run that starts at the
+  experiment is refused if `method.md` names no metric;
+- a file a stage of the run needs and that is missing, such as `method.md`
+  beside a supplied `code/main.py`, is refused by name;
+- a supplied file keeps deciding the entry stage of later runs until a stage
+  writes that file. To run the stage instead, give `--from`;
+- a file that has a sidecar is not a supplied file: a change to it is an
+  edit, recorded as made by `human:unknown` (below), unless it is in doubt.
+
+**A file in doubt.** A stage moves its files into place before their
+sidecars, so a crash between the two leaves a file without one, or beside
+the sidecar of an older version. A stage logs its `stage_start` before it
+writes and its `stage_end` after both are in place and forced to disk. So a
+file with no sidecar, or whose content is not that of its current version, is
+in doubt while the last start of the stage that owns it, in any run, has no
+end. A run that only stopped before that stage, at a gate or after `--to`,
+leaves no doubt. A stage that failed before it wrote anything also has no
+end, so a file changed since is in doubt too. The doubt ends when the stage
+runs to its end, when a person confirms the file, or when a later run starts
+after that stage, since it has then checked the file.
+
+A file in doubt is not recorded as an edit by any command:
+
+- `utux approve`, `review` and `accept` leave it alone and name it. An
+  answer about the file itself, or accepting a version of it, is refused;
+- `utux verify` refuses to check it, and a number whose evidence rests on it
+  is `unverified` ([utux verify](verify.md#numbers-in-the-ledger));
+- `utux status` and `utux validate` name it as a warning.
+
+A run refuses to start from a file in doubt and names it. Then either
+
+- confirm that it is yours, with `utux run DIR --supplied PATH`. The file is
+  recorded as made by you, built from the older version if it has one, and a
+  `file_supplied` event holds its path and
+  hash, your id, and the stage and run that left the doubt; or
+- remove it; or
+- let the stage write it again, by finishing the last run with `utux run` or
+  with `--from` at that stage. Both replace the file, after copying it.
+
+**Content with no record, and a person's version, are never destroyed.** Before a stage replaces a
+file that has no sidecar, or whose content is not that of its current
+version, the old content is copied to `.utux/unrecorded/<run id>/<path>`,
+which is not in git, and a `file_kept` event names the file, the copy and
+the hash. The same is done for a person's current version, such as a
+supplied file or an edit saved at a gate, that the project's current commit
+does not hold, because commits are off or failed. For example, a `code/main.py` added while the run waits at the
+method gate is copied before the implementation replaces it. No copy is made
+when the new content starts with the old, as when records are added to
+`results.jsonl`. When a run resumes, `utux run` first names each such file
+that it is going to replace, and the command that uses the file instead.
+utux never deletes the copies.
+
 ## Starting a run, and commits
 
 A new run first takes the project lock and records every artifact whose
@@ -162,7 +245,8 @@ later stage is then refused if a file it needs is stale.
 It then makes the test commit of ADR-0010 in a temporary repository with
 the project's git configuration: standard input closed,
 `GIT_TERMINAL_PROMPT=0`, and a 10-second timeout. Then it writes a
-`run_started` event with `mode`, `commits` and `commit_check_reason`.
+`run_started` event with `mode`, `commits`, `commit_check_reason`,
+`entry_stage` and `first_stage`.
 
 - If the check passes, each node ends with a commit `utux: <node> (<run id>)`.
 - If it fails in `guided` mode, the run continues without commits, and the

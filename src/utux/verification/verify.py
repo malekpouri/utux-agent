@@ -114,7 +114,12 @@ from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
 from utux.workspace.model_calls import LoggedModelCaller
-from utux.workspace.staleness import detect_edits, stale_artifacts
+from utux.workspace.staleness import (
+    detect_edits,
+    files_in_doubt,
+    sources_in_doubt,
+    stale_artifacts,
+)
 from utux.workspace.writer import writing_command
 
 REPORT_FILE = "verification.md"
@@ -467,6 +472,8 @@ def _numeric_ledger(
     # A record whose source file's current version is stale backs no verified
     # claim (ADR-0026, M3-05), whatever its value.
     stale_sources = {s.path for s in stale_artifacts(project)}
+    # Nor does one that rests on a file an interrupted stage may have written.
+    doubtful_sources = sources_in_doubt(project, [r.source for r in records])
     ledger = read_ledger(project)
     previous = {
         e.claim_hash: e
@@ -498,8 +505,13 @@ def _numeric_ledger(
         codes = by_start.get(start, [])
         if "unknown_record" in codes:
             status, reasons, evidence = ClaimStatus.UNVERIFIED, [Reason.UNKNOWN_RECORD], []
-        elif by_id[record_id].source in stale_sources:
-            status, reasons = ClaimStatus.UNVERIFIED, [Reason.STALE_EVIDENCE]
+        elif by_id[record_id].source in stale_sources | doubtful_sources:
+            source = by_id[record_id].source
+            status, reasons = ClaimStatus.UNVERIFIED, []
+            if source in stale_sources:
+                reasons.append(Reason.STALE_EVIDENCE)
+            if source in doubtful_sources:
+                reasons.append(Reason.EVIDENCE_IN_DOUBT)
             evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
         elif any(code in _ERROR_CODES for code in codes):
             status = ClaimStatus.CONTRADICTED
@@ -774,7 +786,8 @@ def verify_project(
         BibTeXError: The bibliography has malformed entries. Nothing is checked.
         CostEstimateError: The estimate exceeds the budget, or a price is
             unknown and `budget.allow_unknown_cost` is false. No model was called.
-        VerifyInputError: A file cannot be read.
+        VerifyInputError: A file cannot be read, or the text to check is a
+            file in doubt.
         ModelProviderConfigError, AssessorConfigError: The routing is not valid.
     """
     if (document is None) != (bib is None):
@@ -812,6 +825,9 @@ def _verify(
         references = project / REFERENCES_FILE
         entries = _read_bibliography(references, REFERENCES_FILE) if references.is_file() else ()
         cited_only = True
+    for doubt in files_in_doubt(project):
+        if doubt.path == file:
+            raise VerifyInputError(f"{doubt}, and is not checked; {doubt.remedy(project)}")
     path = project / file
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     scan = text_units(text, file, cited_only=cited_only)

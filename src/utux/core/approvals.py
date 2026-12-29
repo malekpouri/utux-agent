@@ -25,7 +25,7 @@ from utux.schemas.approval import (
 )
 from utux.workspace.atomic import atomic_write_text
 from utux.workspace.hashing import hash_file
-from utux.workspace.staleness import detect_edits
+from utux.workspace.staleness import detect_edits, files_in_doubt
 from utux.workspace.writer import writing_command
 
 _PERSON = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
@@ -129,6 +129,11 @@ def answer_approval(
                 )
         else:
             assert request.path is not None
+            for doubt in files_in_doubt(project):
+                if doubt.path == request.path:
+                    raise ApprovalAnswerError(
+                        f"{approval_id} cannot be answered now: {doubt}; {doubt.remedy(project)}"
+                    )
             actual = hash_file(project / request.path)
             changed = actual != request.content_hash
             if decision is Decision.EDIT:
