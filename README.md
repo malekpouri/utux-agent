@@ -61,8 +61,8 @@ A quote counts only if code finds it word for word in the stored source.
 
 ## A project's stages
 
-The specification defines six stages. Today, stages 1 to 5 run; writing and
-review are planned.
+The specification defines six stages. Today, stages 1 to 5 run, and
+the project's claims are then checked; writing and review are planned.
 
 <p align="center"><img src="docs/assets/research-flow.svg" alt="Six stages from ideation to writing and review, with approval gates and route-backs"></p>
 

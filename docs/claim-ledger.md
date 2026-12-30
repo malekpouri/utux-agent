@@ -42,6 +42,7 @@ field is required; a field that does not apply is `null`.
 | `claim_hash` | content hash | Hash of the claim text and its source ids |
 | `checked_at` | UTC timestamp or null | When the check ran. Null only for an `unverified` claim |
 | `human` | object or null | The human review. See below |
+| `relation` | object or null; may be left out | For a derived claim, the relation it states: `kind` and `records`. See below |
 
 ### Human review
 
@@ -70,6 +71,22 @@ The confidence stays the machine's when the decision is the machine's
 status and is `low` otherwise. A second review replaces the first, and the
 machine verdict stays as the machine set it.
 
+### Relations
+
+A derived claim's `relation` is computed by code from result records
+(M3-10, `utux.core.relations`). No other inference is checked.
+
+| `kind` | `records` | Holds when |
+| --- | --- | --- |
+| `greater` | two | the first value is greater than the second by more than the two tolerances together |
+| `no_difference` | two | the values differ by no more than that |
+| `difference` | three | the third is the first minus the second, within the greatest of the three tolerances |
+| `all`, `none` | two or more counts | the first count is all, or none, of their sum; counts of folds must cover the folds of the split |
+
+The records must share unit, dataset and split and come from one execution.
+A comparison also needs the same measure: two known metrics that differ, or a
+spread against a mean, are refused.
+
 ### Closed sets
 
 All of these are taken from RFC-001. A value outside a set is rejected.
@@ -81,7 +98,7 @@ All of these are taken from RFC-001. A value outside a set is rejected.
 | Passage-level agreement label | `entails`, `partial`, `neutral`, `contradicts` |
 | Source-level label | the four agreement labels, and `conflicting` |
 | Scope flag, with its severity | `direction_mismatch`, `causal_overreach`, `magnitude_mismatch` (critical); `overgeneralisation`, `metric_mismatch` (major); `certainty_escalation`, `missing_comparator` (minor) |
-| Reason | the seven scope flags, and `no_source`, `no_text`, `no_evidence_found`, `assessor_disagreement`, `conflict_within_source`, `conflict_across_sources`, `citation_not_supporting`, `second_assessor_unavailable`, `degraded_source_text`, and for result claims the codes of numeric traceability, `value_mismatch`, `context_mismatch`, `inconsistent_number` and `unknown_record` (M2-16), and `stale_evidence`, for a result record of a stale run (ADR-0026, M3-05), and `evidence_in_doubt`, for one that rests on a file an interrupted stage may have written (M3-06), and `retracted_source`, for a claim that cites a retracted work (ADR-0016, M3-08) |
+| Reason | the seven scope flags, and `no_source`, `no_text`, `no_evidence_found`, `assessor_disagreement`, `conflict_within_source`, `conflict_across_sources`, `citation_not_supporting`, `second_assessor_unavailable`, `degraded_source_text`, and for result claims the codes of numeric traceability, `value_mismatch`, `context_mismatch`, `inconsistent_number` and `unknown_record` (M2-16), and `stale_evidence`, for a result record of a stale run (ADR-0026, M3-05), and `evidence_in_doubt`, for one that rests on a file an interrupted stage may have written (M3-06), and `outside_scope`, `scope_not_checked`, `parent_not_verified` and `no_relation`, for the project's own claims (M3-10, [the claims of a run](run.md#the-projects-claims)), and `retracted_source`, for a claim that cites a retracted work (ADR-0016, M3-08) |
 | Checked text | `abstract`, `full_text` |
 | Extraction quality | `clean`, `good`, `degraded` |
 
@@ -119,6 +136,7 @@ Each rule is reported on the field to change.
 | After a review, the reviewer is listed in `verified_by` | `verified_by` | `human_reviewer_missing` |
 | The machine confidence follows the same rule as the confidence | `human.machine_confidence` | `confidence_requires_verified` |
 | A claim takes only the evidence types of its claim type (`source` and `unchecked_source` for a literature claim) | `evidence.<n>.evidence_type` | `evidence_type_mismatch` |
+| Only a derived claim has a relation | `relation` | `relation_requires_derived` |
 | A derived claim cannot follow from itself | `evidence.<n>.id` | `self_reference` |
 | A scope flag has the severity RFC-001 gives it | `evidence.<n>.scope_flags.<m>.severity` | `severity_mismatch` |
 | The end offset of a quote is after its start | `evidence.<n>.offsets` | `offsets_not_increasing` |

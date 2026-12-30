@@ -70,6 +70,10 @@ made by the person, so that approvals and staleness can name its version.
    `literature_review`, writes statements and gaps. Each names the passages it
    rests on; one that names none, or an unknown one, is refused
    (`unknown_passage`), as is one that claims novelty (`novelty_claimed`).
+   A statement cites one work, or several that each say all of it alone
+   (`literature_review@2`), because the support check later judges each cited
+   work by itself against the whole statement
+   ([the project's claims](run.md#the-projects-claims)).
 
 A model has no part in the score or in what is done with it.
 

@@ -28,7 +28,7 @@ does not start a citation.
 | --- | --- |
 | Every citation key exists | A key the unit cites that the bibliography lacks refuses the unit, before any model call (`CitationKeyError`). A claim that cites a key the unit does not cite fails the check |
 | Every claim maps to a span of the input | The model copies each claim's words from the unit as an `excerpt`; code finds it, after whitespace normalisation. Of several places, the first at or after the previous claim's is taken whose sentence carries all the claim's citations |
-| No citing sentence is left without a claim | Sentences are those of `passages@1` for an abstract; each that carries a citation must overlap a claim's span |
+| No citing sentence is left without a claim | Sentences are those of `passages@1` for an abstract; each that carries a citation must overlap a claim's span. Citations that follow a full stop belong to the sentence before them, as in `literature.md` |
 
 **Retries.** An answer that fails a check, or is not the JSON the prompt
 asks for, is asked once more, with the problem named. The retry's

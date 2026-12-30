@@ -2,7 +2,8 @@
 
 A run takes a project through stages 1 to 5 of the specification: ideation,
 the literature review, methodology, implementation, and experiment and
-analysis. Stage 6 joins it with M3-10 to M3-14. It is the graph in
+analysis, and then checks the project's claims, the first step of stage 6
+(M3-10). The rest of stage 6 joins it with M3-12 to M3-14. It is the graph in
 `utux.core.workflow`, built on LangGraph, which no module outside `utux.core`
 imports. `run_workflow(project, services)` starts a run and
 `resume_workflow(project, services)` continues one; `utux run` does either
@@ -14,7 +15,7 @@ In short, a run:
 1. starts with a `run_started` event and a record of what it runs with and,
    if git can sign, commits each finished node;
 2. runs `ideation`, `literature`, `methodology`, `implementation`,
-   `experiment` and `analysis`, from the one the project's files ask for, each
+   `experiment`, `analysis` and `ledger`, from the one the project's files ask for, each
    writing into a staging area and moving its files into place only when it
    completes, and checkpoints after each node;
 3. stops at the idea gate, the method gate and the experiment-plan gate until
@@ -49,6 +50,7 @@ manifest refuses one.
 | `implementation` | `implementation` | `method.md` | `code/main.py`, from the implementer |
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
 | `analysis` | `experiment` | the run's manifest and records | `results.md`, from the analyst's text and the result records |
+| `ledger` | `writing` | `results.md`, `literature.md`, the search file and the result records | `conclusions.md`, `limits.json`, `claims.jsonl` and `verification.md` ([The project's claims](#the-projects-claims)) |
 
 Each node writes its outputs with sidecars, between a `stage_start` and a
 `stage_end` event that name it in `data.node`.
@@ -82,7 +84,7 @@ the implementer and the analyst (M3-03, M3-07, M3-08). See [Escalation](#escalat
 | literature_reviewer | `literature` | the idea, and works with their passages | what each work shares with the idea, with quotes; then statements and gaps, each with its passages |
 | methodologist | `methodology` | the files `inputs/*.md`: the question and the data description | numbered steps, each with a title, a description, a success criterion and the metrics it produces |
 | implementer | `implementation` | `method.md` | the code of the step, which writes `metrics.json` into the directory in the environment variable `UTUX_OUTPUT_DIR` |
-| analyst | `analysis` | the run's result records: id, metric, dataset, split, model, value and unit | a text that refers to every number by its result id, `[R0001]`, and has no other digit |
+| analyst | `analysis` | the question or hypothesis, the method, the code, and the run's result records: id, metric, dataset, split, model, value and unit | a text that refers to every number by its result id, `[R0001]`, and has no other digit |
 
 **Prompts** are versioned files of the pack, `packs/generic/prompts/<role>@<n>.md`,
 whose first line is `# Role: <role>`. A role that does more than one thing has
@@ -124,10 +126,13 @@ reach an external provider. Remove them when they are no longer needed.
 - `method.md` is written by utux from the methodologist's steps, so its
   metric lines always have their exact form.
 - `results.md` is written by utux from the analyst's text: each `[R0001]`
-  becomes `<value> <unit> [R0001]` from that record. The value is shown to
-  the decimals its tolerance implies (0.0001 gives four, 0.005 two; a
-  tolerance of 0 shows the full value), and a dimensionless unit (`score`,
-  `ratio`, `fraction`, `dimensionless`, `1`) is not shown. The record in
+  becomes `<value> <unit> [R0001]` from that record
+  ([How values are shown](#how-values-are-shown)). A dimensionless unit
+  (`score`, `ratio`, `fraction`, `dimensionless`, `count`, `1`) is not shown.
+  It has four sections: what was done, whose number of folds must be that of
+  the records; the findings; the answer to the question, which code writes
+  from the relations the analyst proposes; and the scope, which code writes
+  from the records. The record in
   `results.jsonl` keeps the full value. The analyst writes no unit words:
   utux adds them. The text is checked
   before (no digit and no number word outside a reference, no unknown
@@ -142,6 +147,16 @@ reach an external provider. Remove them when they are no longer needed.
   it. The check catches digits and these words; it is not a proof that no number was written ("a dozen", a number
   in another language). Configuration numbers, such as the number of folds,
   belong in `method.md`, and the analyst's prompt says so.
+
+### How values are shown
+
+A tolerance says how far a rerun may differ. It gives the first number of
+decimals (0.005 gives two, 0.0001 four, never more than four), and a
+tolerance of 0 gives four significant digits. A whole number with tolerance 0
+is shown without decimals, such as `5 folds`. When rounding makes related
+numbers disagree, such as two means and their difference, all of them get one
+more decimal until they agree. Two values that differ beyond their tolerances
+are never shown as equal.
 
 ## Stage 1: ideation
 
@@ -482,6 +497,54 @@ for that loop: the next `route_back` event shows the cap raised by one.
 
 Attempts and caps are counted from the event log, not kept in the graph
 state.
+
+## The project's claims
+
+The node `ledger` runs after the check has passed (stage `writing`,
+`utux.core.project_claims`). It is the last step of a run for now, and
+`utux run --from writing` starts with it on a project that has a
+`results.md`. In order:
+
+1. **The analyst's relations.** The analyst, with the prompt
+   `analyst_relations`, proposes which result records to compare, to subtract
+   or to count together. Code refuses a relation between records that do not
+   fit, computes the others and writes each sentence from a template
+   ([Relations](claim-ledger.md#relations)). `conclusions.md` holds them, the
+   refused ones with their reason, and the limits. With fewer than two records
+   nothing is asked.
+2. **The limits.** `limits.json` holds the scope of the records that support
+   claims, and the other limits of the project (specification, section 7).
+3. **Numbers.** Each marked number of `results.md` and `conclusions.md` is a
+   result claim, checked by [numeric traceability](numeric-traceability.md).
+4. **Scope.** Each sentence of `results.md` with a verified number is compared
+   with the scope, and with the narrower claim when there is one, by step S4
+   of the support check. One that is broader in its population or conditions,
+   or about another population, is `unverified` with `outside_scope`. A
+   comparison that fails gives `scope_not_checked`. A derived claim is
+   compared when there is a narrower claim; its own sentence already names
+   the dataset and the split.
+5. **Derived claims.** One is `verified` when code computed its relation, all
+   its result claims are verified, and it is within the limits. A sentence of
+   the findings without a number or a citation is entered as a derived claim
+   that is `unverified` with `no_relation`, for a person.
+6. **Literature claims.** The statements under "What the works say", and
+   any sentence of `results.md` that cites a work, go through
+   [the support check](support-check.md) against the whole stored text of
+   their works. The gaps are limits, not claims.
+
+Only the records of the latest passing execution support claims. When a run
+replaces an execution, the replaced metrics are marked `stale`, and a claim
+that cites one is `unverified` with `stale_evidence`.
+
+Poor results do not stop the run. The command lists each claim that is not
+verified, and it waits for a person (`utux review`). One thing stops it: a
+number that differs from its record (`value_mismatch`). The run then ends with
+status 1 after writing `verification.md`; correct the text and run `utux run`
+again. A claim whose text, evidence and sources have not changed is not
+checked again, and a person's review of it stays.
+
+When the models of S3 and S5 share a family, a run that would check
+statements is refused before its first call (ADR-0021).
 
 ## Checkpoints
 

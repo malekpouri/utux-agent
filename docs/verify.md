@@ -131,6 +131,11 @@ the record's line in `results.jsonl` under the record's id (none for an
 unknown record), and its `steps.numeric` holds the record id, the number
 shown, the status and the finding codes.
 
+A run's claim ledger step also checks whether such a sentence stays within
+the project's limits ([the project's claims](run.md#the-projects-claims)). `utux
+verify` does not repeat that check, and does not lift its reasons
+`outside_scope` and `scope_not_checked`.
+
 An `untraced_number` is a warning in `verification.md`, not a claim. A
 re-run keeps unchanged result claims as they were; a result claim without a
 trace, written before traces existed, is checked again.
