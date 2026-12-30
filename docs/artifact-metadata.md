@@ -101,7 +101,7 @@ printf 'a.txt\0%s\nsub/b.txt\0%s\n' \
 An artifact is `stale` when a version it was built from, directly or not,
 has been replaced (ADR-0026, M3-05). A later version of the same path is the
 replacement, not something built from the old one, so it is never marked.
-A version is replaced in three ways:
+A version is replaced in four ways:
 
 - **A hand edit before a command.** When a run starts, and first in
   `utux approve`, `review`, `verify` and `accept`, under the project lock,
@@ -116,6 +116,9 @@ A version is replaced in three ways:
 - **A hand edit while a run is paused**, of a file a finished node wrote:
   recorded when the run resumes ([How a run works](run.md)).
 - **An edit at a gate:** the person's version.
+- **A route back:** a stage that runs again writes a new version, such as new
+  code. The metrics and results of the replaced one are marked when the
+  project's claims are checked (M3-10), except one a person re-accepted.
 
 Each artifact newly marked gets one `artifact_stale` event naming it, its
 path and the version that changed ([The event log](event-log.md)). Re-running

@@ -14,6 +14,8 @@ from test_support_check import ALL, MODELS, _Caller, _configure, _ledger
 from test_verify import BIB, DOCUMENT, RESULTS, _budget, _past_call, _record, _sources, _work
 
 from utux.cli import app
+from utux.verification.claims import TextUnit
+from utux.verification.support import verify_units
 from utux.workspace.layout import RESULTS_FILE
 
 verify_module = importlib.import_module("utux.verification.verify")
@@ -173,3 +175,25 @@ def test_review_refuses_an_unknown_status(project: Path, decision: str) -> None:
     # The plan names four verdicts; unverified is the machine's, not a person's.
     result = runner.invoke(app, ["review", str(project), "C001", decision])
     assert result.exit_code == 2
+
+
+def test_verify_is_incomplete_while_a_statement_of_another_file_is_unchecked(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run itself found nothing wrong, and the statement is still not checked (M3-10)."""
+    statement = "Method A is synthetic [@doe2020]."
+    (project / "literature.md").write_text(statement, encoding="utf-8")
+    unit = TextUnit(file="literature.md", start=0, text=statement)
+    citations = {"doe2020": "doi:10.0000/synthetic"}
+    verify_units(project, [unit], citations, _Caller(["not json", "not json"]))
+    (project / RESULTS_FILE).write_text(_record("R0001", 0.9512).to_json_line(), encoding="utf-8")
+    (project / "results.md").write_text("The accuracy was 0.95 [R0001].", encoding="utf-8")
+    _manifest_for(project, "r001")
+    _services(monkeypatch, _Caller([]))
+    result = runner.invoke(app, ["verify", str(project)])
+    assert result.exit_code == 1, result.output
+    assert "Result: incomplete" in result.output
+    assert "Result: complete" not in result.output
+    assert "Not checked: 1" in result.output
+    assert statement in result.output
+    assert "Result: incomplete" in (project / "verification.md").read_text(encoding="utf-8")

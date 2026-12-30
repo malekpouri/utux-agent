@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utux.budget.accounting import CostReport, project_cost_report
 from utux.core.findings import AFTER_ANALYSIS, REJECTED_AT_GATE, route_text
@@ -20,6 +21,7 @@ from utux.core.workflow import (
     APPROVALS_DIRECTORY,
     CHECKPOINT_FILE,
     END_ROUTE,
+    LEDGER_NODE,
     checkpointed_state,
     current_artifact,
 )
@@ -32,7 +34,7 @@ from utux.schemas.approval import (
     load_approval_request,
 )
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
-from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
+from utux.schemas.claim_ledger import CLAIM_STATUS_ORDER, ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, event_number
 from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
@@ -40,6 +42,9 @@ from utux.schemas.run_manifest import load_run_manifest
 from utux.workspace.layout import EVENT_LOG_FILE
 from utux.workspace.staleness import Doubt, files_in_doubt, stale_artifacts
 from utux.workspace.writer import LockState, read_lock
+
+if TYPE_CHECKING:
+    from utux.verification.support import Unchecked
 
 _RUN_DIRECTORY = re.compile(r"^r([0-9]+)$")
 
@@ -156,6 +161,8 @@ class ProjectStatus:
         in_doubt: The files an interrupted stage may have written (M3-06).
         novelty: What the last literature search showed, in words, with the
             idea version it was made for; None without one (M3-08).
+        unchecked: The statements and claims that a check could not settle,
+            each with its reason (M3-10).
     """
 
     run: RunStatus | None
@@ -169,6 +176,7 @@ class ProjectStatus:
     stale: tuple[ArtifactMetadata, ...] = ()
     in_doubt: tuple[Doubt, ...] = ()
     novelty: str | None = None
+    unchecked: "tuple[Unchecked, ...]" = ()
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -206,14 +214,24 @@ def _last_execution(project: Path) -> LastExecution | None:
     return LastExecution(manifest.run_id, manifest.exit_status, manifest.stopped_by)
 
 
-def _finished(project: Path, run_id: str) -> bool:
+def _route(project: Path, run_id: str) -> object:
+    """Where the check after the analysis sent the run, or None before it."""
     if not (project / CHECKPOINT_FILE).is_file():
-        return False
+        return None
     try:
         values, _ = checkpointed_state(project, run_id)
     except NoRunToResumeError:
-        return False
-    return bool(values.get("route_to") == END_ROUTE)
+        return None
+    return values.get("route_to")
+
+
+def _finished(project: Path, run_id: str) -> bool:
+    return _route(project, run_id) == END_ROUTE
+
+
+def _passed(project: Path, run_id: str) -> bool:
+    """Whether the check after the analysis found nothing, so that the run went on or ended."""
+    return _route(project, run_id) in (LEDGER_NODE, END_ROUTE)
 
 
 def _route_backs(own: list[Event], finished: bool) -> tuple[str, ...]:
@@ -326,18 +344,8 @@ def _run(
         node_finished=node_finished,
         last_error=last_error,
         last_error_trace=None if trace is None else str(trace),
-        route_backs=_route_backs(own, state is RunState.FINISHED),
+        route_backs=_route_backs(own, _passed(project, run.event_id)),
     )
-
-
-CLAIM_STATUS_ORDER = (
-    ClaimStatus.VERIFIED,
-    ClaimStatus.PARTIALLY_SUPPORTED,
-    ClaimStatus.CONTRADICTED,
-    ClaimStatus.INSUFFICIENT_EVIDENCE,
-    ClaimStatus.UNVERIFIED,
-)
-"""The claim statuses in the order of RFC-001, for counts."""
 
 
 def project_status(project: Path) -> ProjectStatus:
@@ -351,7 +359,7 @@ def project_status(project: Path) -> ProjectStatus:
     lock = read_lock(project)
     pending = _pending(project, events)
     # Imported here: the verification package imports the workflow, which this module serves.
-    from utux.verification.support import read_ledger
+    from utux.verification.support import read_ledger, unchecked
 
     ledger = read_ledger(project)
     counts = Counter(entry.status for entry in ledger.values())
@@ -367,6 +375,7 @@ def project_status(project: Path) -> ProjectStatus:
         stale=stale_artifacts(project),
         in_doubt=files_in_doubt(project),
         novelty=_novelty(project),
+        unchecked=unchecked(project),
         last_checked_at=max(
             (e.checked_at for e in ledger.values() if e.checked_at is not None), default=None
         ),

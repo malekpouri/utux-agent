@@ -576,7 +576,7 @@ def test_data_match_has_the_three_values() -> None:
     [
         ("query_writer", 2, Queries),
         ("literature_judge", 2, Judgements),
-        ("literature_review", 1, Review),
+        ("literature_review", 2, Review),
         ("hypothesis_critic", 2, HypothesisCheck),
     ],
 )
@@ -587,6 +587,11 @@ def test_each_prompt_shows_a_valid_example(name: str, version: int, model: Any) 
     assert "Answer with a single JSON object and nothing else" in prompt.text
     example = prompt.text.split("for example:\n\n", 1)[1].split("\n\n", 1)[0]
     model.model_validate(json.loads(example))
+
+
+def test_the_review_prompt_asks_for_statements_each_cited_work_makes_alone() -> None:
+    text = " ".join(load_prompt(PROMPTS, "literature_review").text.split())
+    assert "only when each work alone says" in text
 
 
 @pytest.mark.parametrize("role", ["methodologist", "implementer"])

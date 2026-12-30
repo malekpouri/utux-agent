@@ -55,7 +55,15 @@ from utux.workspace.validation import validate_project
 CHILD = Path(__file__).resolve().parent / "workflow_child.py"
 IDEA = (_ideas(), _critique())
 ALL: tuple[Reply, ...] = (*IDEA, *CLEAR, METHOD, CODE)
-NODES = ["ideation", "literature", "methodology", "implementation", "experiment", "analysis"]
+NODES = [
+    "ideation",
+    "literature",
+    "methodology",
+    "implementation",
+    "experiment",
+    "analysis",
+    "ledger",
+]
 PASSED = ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": METRICS})
 FAILED = ScriptedRun(exit_status=1, stderr=b"synthetic failure\n")
 cli = importlib.import_module("utux.cli.app")
@@ -79,7 +87,7 @@ def _project(path: Path, *, budget_usd: float = 5) -> Path:
     _replace(
         project,
         "    standard: scripted/standard-model\n",
-        "    standard: scripted/standard-model\n    strong: scripted/strong-model\n",
+        "    standard: scripted/standard-model\n    strong: another/strong-model\n",
     )
     return project
 
@@ -173,11 +181,11 @@ def test_the_command_starts_and_stops_at_the_new_stages(
 def test_a_stage_that_is_not_built_is_refused_by_name(
     project: Path, monkeypatch: pytest.MonkeyPatch, option: str
 ) -> None:
-    code, output = _utux(monkeypatch, "run", str(project), option, "writing")
+    code, output = _utux(monkeypatch, "run", str(project), option, "review")
     assert code == 1
     assert (
-        "the stages ideation, literature, methodology, implementation and experiment; "
-        "writing is not one of them" in " ".join(output.split())
+        "the stages ideation, literature, methodology, implementation, experiment and writing; "
+        "review is not one of them" in " ".join(output.split())
     )
     assert _events(project, EventType.RUN_STARTED) == []
 
@@ -287,7 +295,11 @@ def _child(project: Path, *where: str) -> "subprocess.CompletedProcess[str]":
 
 
 def _made(project: Path) -> dict[str, str]:
-    """The current content of each file, but for the times of the searches."""
+    """The current content of each file, but for the times of the searches.
+
+    A stage 2 that runs again a second later makes a new version of the search
+    file, which `limits.json` then names; only that id may differ.
+    """
     sidecars = [
         load_artifact_metadata(p) for p in sorted((project / ".utux" / "meta").glob("*.json"))
     ]
@@ -295,7 +307,9 @@ def _made(project: Path) -> dict[str, str]:
     literature = (project / "literature.md").read_text(encoding="utf-8")
     text, times = re.subn(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "TIME", literature)
     assert times
-    return made | {"literature.md": text}
+    limits = json.loads((project / "limits.json").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"search-v00[12]", limits.pop("search_artifact"))
+    return made | {"literature.md": text, "limits.json": json.dumps(limits)}
 
 
 @pytest.fixture(scope="module")
@@ -511,8 +525,8 @@ def test_a_run_records_what_it_runs_with_and_says_when_the_tree_is_changed(
     assert record.prompts["ideator"] == "ideator@1"
     assert record.prompts["hypothesis_critic"] == "hypothesis_critic@2"
     assert record.roles["ideator"].model == "scripted/standard-model"
-    assert record.roles["idea_critic"].model == "scripted/strong-model"
-    assert record.output_limits["scripted/strong-model"] == 4096
+    assert record.roles["idea_critic"].model == "another/strong-model"
+    assert record.output_limits["another/strong-model"] == 4096
     assert started.data["record_hash"] == hash_file(path)
     assert started.data["code_commit"] == STATE.commit
     assert started.data["code_clean"] is False

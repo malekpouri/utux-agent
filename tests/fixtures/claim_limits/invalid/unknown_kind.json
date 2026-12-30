@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "scope": {
+    "execution_run_id": "r002",
+    "datasets": [
+      "dataset_x"
+    ],
+    "splits": [
+      "cv5"
+    ],
+    "models": [
+      "model_a",
+      "model_b"
+    ],
+    "records": [
+      "R0001",
+      "R0002"
+    ]
+  },
+  "supported_claim": "Whether model A is more accurate on this one synthetic table.",
+  "search_artifact": "search-v001",
+  "limits": [
+    {
+      "id": "L001",
+      "kind": "scope",
+      "text": "The results support conclusions only about the dataset dataset_x, the split cv5, the models model_a and model_b, from one execution (r002)."
+    },
+    {
+      "id": "L002",
+      "kind": "narrower",
+      "text": "The data supports only: Whether model A is more accurate on this one synthetic table."
+    },
+    {
+      "id": "L003",
+      "kind": "novelty",
+      "text": "There is no novelty score: the search is incomplete."
+    },
+    {
+      "id": "L004",
+      "kind": "search_failed",
+      "text": "The search of openalex for 'synthetic' failed (literature_unavailable)."
+    },
+    {
+      "id": "L005",
+      "kind": "close_work_not_read",
+      "text": "A synthetic work (doi:10.0000/w1) may be close by its title, and was not read."
+    },
+    {
+      "id": "L006",
+      "kind": "opinion",
+      "text": "Left open by the works read, on synthetic tables: small ones."
+    }
+  ]
+}

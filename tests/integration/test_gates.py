@@ -338,6 +338,7 @@ def test_raising_the_budget_and_approving_repeats_the_refused_call(
         ("implementation", "refused"),
         ("implementation", "ok"),
         ("experiment", "ok"),
+        ("writing", "ok"),
     ]
     changes = [
         e

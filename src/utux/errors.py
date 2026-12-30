@@ -444,7 +444,15 @@ class CitationKeyError(UtuxError):
 
 
 class ClaimExtractionError(UtuxError):
-    """The model's claims failed the checks of RFC-001 S1 twice."""
+    """The model's claims failed the checks of RFC-001 S1 twice.
+
+    Attributes:
+        problems: What was wrong with each answer, in order.
+    """
+
+    def __init__(self, message: str, problems: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.problems = problems
 
 
 class OutputLimitError(UtuxError):
@@ -477,6 +485,10 @@ class CostEstimateError(ModelCallRefusedError):
     No model was called. The estimate is the mean cost of past calls, never a
     cost (ADR-0007).
     """
+
+
+class ClaimCheckError(UtuxError):
+    """A number of the project's results contradicts its record, so a run stops (M3-10)."""
 
 
 class ClaimReviewError(UtuxError):

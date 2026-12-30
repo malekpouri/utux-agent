@@ -76,12 +76,15 @@ def _write(project: Path, sidecar: ArtifactMetadata) -> None:
     atomic_write_text(target, sidecar.to_json())
 
 
-def mark_stale(project: Path, old_artifact_id: str) -> tuple[str, ...]:
+def mark_stale(
+    project: Path, old_artifact_id: str, *, keep: frozenset[str] = frozenset()
+) -> tuple[str, ...]:
     """Mark every artifact built from a version, directly or not, as stale.
 
     Each artifact newly marked gets one `artifact_stale` event naming the
     version that changed; one already stale is left as it is. A later version
     of the changed artifact's own path is its replacement, and is not marked.
+    The ids in `keep` are not marked.
 
     Returns:
         The ids newly marked, sorted.
@@ -102,7 +105,7 @@ def mark_stale(project: Path, old_artifact_id: str) -> tuple[str, ...]:
         }
         reached |= found
         frontier = found
-    marked = tuple(sorted(a for a in reached if by_id[a].state is not ArtifactState.STALE))
+    marked = tuple(sorted(a for a in reached - keep if by_id[a].state is not ArtifactState.STALE))
     log = EventLog(project / EVENT_LOG_FILE)
     for artifact_id in marked:
         sidecar = by_id[artifact_id]
@@ -121,6 +124,30 @@ def mark_stale(project: Path, old_artifact_id: str) -> tuple[str, ...]:
             )
         )
     return marked
+
+
+def mark_replaced(project: Path, path: str) -> tuple[str, ...]:
+    """Mark as stale what was built from an earlier version of a path (M3-10).
+
+    A stage that writes a new version, such as new code after a route back,
+    leaves the results of the old one behind. A result a person re-accepted
+    stays as it is.
+
+    Returns:
+        The ids newly marked, sorted.
+    """
+    versions = sorted((s for s in sidecars(project) if s.path == path), key=lambda s: s.artifact_id)
+    accepted = frozenset(
+        str(event.data["artifact_id"])
+        for event in EventLog(project / EVENT_LOG_FILE)
+        if event.type is EventType.ARTIFACT_REACCEPTED
+    )
+    latest = max((_version(s.artifact_id) for s in versions), default=0)
+    marked: list[str] = []
+    for old in versions:
+        if _version(old.artifact_id) < latest:
+            marked += mark_stale(project, old.artifact_id, keep=accepted)
+    return tuple(sorted(marked))
 
 
 def _actual_hash(project: Path, path: str) -> str | None:
@@ -225,6 +252,8 @@ def _owner(path: str, stage: Stage) -> str:
     """The node that writes a path: the experiment stage has two."""
     if stage is Stage.EXPERIMENT:
         return "analysis" if path == "results.md" else "experiment"
+    if stage is Stage.WRITING:
+        return "ledger"
     return stage.value
 
 

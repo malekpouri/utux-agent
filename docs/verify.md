@@ -131,6 +131,11 @@ the record's line in `results.jsonl` under the record's id (none for an
 unknown record), and its `steps.numeric` holds the record id, the number
 shown, the status and the finding codes.
 
+A run's claim ledger step also checks whether such a sentence stays within
+the project's limits ([the project's claims](run.md#the-projects-claims)). `utux
+verify` does not repeat that check, and does not lift its reasons
+`outside_scope` and `scope_not_checked`.
+
 An `untraced_number` is a warning in `verification.md`, not a claim. A
 re-run keeps unchanged result claims as they were; a result claim without a
 trace, written before traces existed, is checked again.
@@ -140,6 +145,11 @@ trace, written before traces existed, is checked again.
 It states:
 
 - what was checked, when, and the support check's run;
+- the result. `incomplete` comes with how many statements and claims were
+  not checked, each by name with its reason and with what was wrong with
+  S1's answers, from whatever file or run ([what was not
+  checked](support-check.md#what-was-not-checked)). `blocked` means that a
+  number is not its record's value, which also stops `utux run`;
 - the counts per status, and the claims waiting for human review;
 - each reference: exists, removed with its reasons, not checked
   (`existence_check_incomplete`), not fetched, or metadata only, and
@@ -157,8 +167,8 @@ written to `verification.md`.
 ## Exit status
 
 `utux verify` exits with status 1 when a claim is contradicted, a number
-does not match its record, or the support check's run is `incomplete`. It
-exits with status 0 otherwise, with 2 for wrong arguments.
+does not match its record, the support check's run is `incomplete`, or a
+statement or claim of the project is still not checked. It exits with status 0 otherwise, with 2 for wrong arguments.
 
 ## utux review
 

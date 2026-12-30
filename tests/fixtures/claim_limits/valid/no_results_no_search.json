@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "scope": null,
+  "supported_claim": null,
+  "search_artifact": null,
+  "limits": [
+    {
+      "id": "L001",
+      "kind": "novelty",
+      "text": "Novelty was not tested: no literature search was made."
+    }
+  ]
+}

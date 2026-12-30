@@ -17,9 +17,13 @@ documented in `docs/numeric-traceability.md` (maintainer, 2026-12-01).
 - **Context.** A split, metric, dataset or model named in the sentence of a
   marked number must be the record's (`context_mismatch`, with the field).
   Splits and metrics are recognised from fixed lists; datasets and models
-  are the names in the project's records. A sentence that names several of
-  one kind passes when the record's is among them. A percent sign needs a
+  are the names in the project's records. A percent sign needs a
   record in percent, and a record in percent needs the sign.
+- **Attribution** (`utux.verification.attribution`, M3-10). Where a sentence
+  names two or more models, datasets or splits, a fixed pattern must tie the
+  number to the record's own. A count of folds won must name its side, and a
+  spread must be called one. Where no pattern does, or a comparison or a
+  negation is not backed, the number is not wrong, but not verified either.
 - **Consistency.** The same marker with different numbers in text, tables
   and figure or table captions is `inconsistent_number`, unless the coarser
   number is a rounding of the finer (a tie either way). Only numbers that equal their
@@ -36,14 +40,16 @@ documented in `docs/numeric-traceability.md` (maintainer, 2026-12-01).
 
 import dataclasses
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Literal
 
+from utux.schemas.claim_ledger import ClaimRelation
 from utux.schemas.result_record import ResultRecord
+from utux.verification.attribution import Marked, attribute, model_count
 
-CHECK = "numeric_check@1"
+CHECK = "numeric_check@2"
 
 Code = Literal[
     "value_mismatch",
@@ -51,10 +57,16 @@ Code = Literal[
     "context_mismatch",
     "inconsistent_number",
     "untraced_number",
+    "model_not_attributed",
+    "dataset_not_attributed",
+    "split_not_attributed",
+    "measure_not_attributed",
+    "comparison_not_checked",
+    "negated_number",
 ]
-Severity = Literal["warning", "error"]
+Severity = Literal["warning", "undecided", "error"]
 Place = Literal["text", "table", "caption"]
-Field = Literal["split", "metric", "dataset", "model", "unit"]
+Field = Literal["split", "metric", "dataset", "model", "unit", "measure"]
 
 SEVERITY: dict[str, Severity] = {
     "value_mismatch": "error",
@@ -62,6 +74,12 @@ SEVERITY: dict[str, Severity] = {
     "context_mismatch": "error",
     "inconsistent_number": "error",
     "untraced_number": "warning",
+    "model_not_attributed": "undecided",
+    "dataset_not_attributed": "undecided",
+    "split_not_attributed": "undecided",
+    "measure_not_attributed": "undecided",
+    "comparison_not_checked": "undecided",
+    "negated_number": "undecided",
 }
 
 SCOPED_SECTIONS = frozenset(
@@ -309,6 +327,11 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Every sentence of a text, as the check cuts them; a heading is one."""
+    return _sentences(text)
+
+
 def sentence_span(text: str, position: int) -> tuple[int, int]:
     """The span of the sentence, table row or caption that holds `position`.
 
@@ -358,6 +381,22 @@ def _same_at_coarser(first: str, second: str) -> bool:
 
 
 # Context -----------------------------------------------------------------------------------
+
+
+def splits_outside(text: str, splits: Iterable[str]) -> tuple[bool, str]:
+    """Whether a text names a split that is not among `splits`, and the text without split words.
+
+    A split the fixed list does not know is not compared.
+    """
+    known = [own for s in splits if (own := _record_split(s)) is not None]
+    outside = any(
+        not any(kind == own and (n is None or count is None or n == count) for own, count in known)
+        for kind, n in _splits_named(text)
+    )
+    lowered = text.lower()
+    for pattern, _ in _SPLITS:
+        lowered = re.sub(pattern, " ", lowered)
+    return outside, lowered
 
 
 def _splits_named(sentence: str) -> list[tuple[str, int | None]]:
@@ -414,6 +453,11 @@ def _metrics_in(text: str) -> list[str]:
     return found
 
 
+def known_metrics(text: str) -> tuple[str, ...]:
+    """The metrics of the fixed list that a text names, such as a record's metric."""
+    return tuple(_metrics_in(text))
+
+
 def _names_in(sentence: str, names: Iterable[str]) -> list[str]:
     normalised = f" {_norm(sentence)} "
     return [n for n in names if re.search(rf"(?<![\w]){re.escape(_norm(n))}(?![\w])", normalised)]
@@ -426,7 +470,8 @@ def _context(
     problems: list[tuple[Field, str, str]] = []
     if record.split is not None and (own := _record_split(record.split)) is not None:
         named = _splits_named(sentence)
-        if named and not any(
+        # Several splits, datasets or models are for `attribute` to tell apart.
+        if len(set(named)) == 1 and not any(
             kind == own[0] and (folds is None or own[1] is None or folds == own[1])
             for kind, folds in named
         ):
@@ -435,15 +480,9 @@ def _context(
     own_metrics = _metrics_in(record.metric)
     if named_metrics and own_metrics and not set(named_metrics) & set(own_metrics):
         problems.append(("metric", record.metric, named_metrics[0]))
-    for field, own_name, all_names in (
-        ("dataset", record.dataset, {r.dataset for r in records}),
-        ("model", record.model, {r.model for r in records if r.model is not None}),
-    ):
-        if own_name is None:
-            continue
-        named_names = _names_in(sentence, sorted(all_names))
-        if named_names and own_name not in named_names:
-            problems.append((field, own_name, named_names[0]))  # type: ignore[arg-type]
+    named_names = _names_in(sentence, sorted({r.dataset for r in records}))
+    if len(named_names) == 1 and record.dataset not in named_names:
+        problems.append(("dataset", record.dataset, named_names[0]))
     return problems
 
 
@@ -478,7 +517,14 @@ def _attached(
     return number.start(), number.end(), number.group(0), unit
 
 
-def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> NumericCheck:
+def check_numbers(
+    text: str,
+    file: str,
+    records: Sequence[ResultRecord],
+    relations: Mapping[str, ClaimRelation] | None = None,
+    *,
+    scope: Sequence[ResultRecord] | None = None,
+) -> NumericCheck:
     """Check every number of a Markdown text against the project's result records.
 
     Args:
@@ -486,6 +532,11 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
         file: Its path in the project; `results.md` and `method.md` are
             scanned whole, other files by their Methods and Results sections.
         records: The project's result records.
+        relations: The sentences that code wrote from the records, with the
+            relation each states (`utux.core.relations.stated_relations`).
+        scope: The records of the current execution; all of them if not
+            given. With two or more models among these and the records that
+            the text cites, every number must be tied to its own model.
     """
     by_id = {record.id: record for record in records}
     hidden = _hidden(text)
@@ -494,6 +545,7 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
     findings: list[NumericFinding] = []
     marked: list[MarkedNumber] = []
     taken: list[tuple[int, int]] = []
+    placed: dict[tuple[int, int], list[tuple[int, int, str, ResultRecord]]] = {}
 
     def finding(code: Code, start: int, end: int, found: str | None, **extra: str | None) -> None:
         findings.append(
@@ -561,6 +613,7 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
             )
         sentence = _within(start, sentences)
         if sentence is not None:
+            placed.setdefault(sentence, []).append((start, marker.end(), number, record))
             for field, expected, found in _context(text[slice(*sentence)], record, records):
                 finding(
                     "context_mismatch",
@@ -572,6 +625,32 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
                     field=field,
                 )
         marked.append(MarkedNumber(record_id, number, start, end, _place(text, start), matches))
+
+    of_text = [record for numbers in placed.values() for _, _, _, record in numbers]
+    several = model_count([*(records if scope is None else scope), *of_text]) > 1
+    split_of = {r.id: None if r.split is None else _record_split(r.split) for r in records}
+    for (begin, stop), numbers in placed.items():
+        problems = attribute(
+            text[begin:stop],
+            [Marked(start - begin, end - begin, record) for start, end, _, record in numbers],
+            records,
+            relations or {},
+            splits=_SPLITS,
+            folds=_WORDS,
+            split_of=split_of,
+            several_models=several,
+        )
+        for (start, _, number, record), own in zip(numbers, problems, strict=True):
+            for problem in own:
+                finding(
+                    problem.code,
+                    start,
+                    start + len(number),
+                    problem.found,
+                    expected=problem.expected,
+                    record_id=record.id,
+                    field=problem.kind,
+                )
 
     first: dict[str, MarkedNumber] = {}
     for item in marked:
@@ -590,11 +669,11 @@ def check_numbers(text: str, file: str, records: Sequence[ResultRecord]) -> Nume
 
     excluded = list(taken) + base
     cited = [s for s in sentences if _KEY.search(visible[slice(*s)])]
-    scope = _scoped(text, file)
+    sections = _scoped(text, file)
     for candidate in _NUMBER.finditer(visible):
         start, end = candidate.span()
         value = candidate.group(0)
-        if _within(start, scope) is None or _within(start, excluded) is not None:
+        if _within(start, sections) is None or _within(start, excluded) is not None:
             continue
         if _YEAR.fullmatch(value) or _within(start, cited) is not None:
             continue

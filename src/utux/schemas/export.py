@@ -30,6 +30,7 @@ from utux.schemas.approval import ApprovalRequest, ApprovalResponse
 from utux.schemas.artifact_metadata import ArtifactMetadata
 from utux.schemas.base import ContractDocument
 from utux.schemas.claim_ledger import ClaimLedgerEntry
+from utux.schemas.claim_limits import ClaimLimits
 from utux.schemas.event import Event
 from utux.schemas.literature_search import LiteratureSearch
 from utux.schemas.metrics import MetricsFile
@@ -55,6 +56,7 @@ CONTRACTS: dict[str, type[ContractDocument]] = {
     "artifact_metadata": ArtifactMetadata,
     "event": Event,
     "claim_ledger_entry": ClaimLedgerEntry,
+    "claim_limits": ClaimLimits,
     "result_record": ResultRecord,
     "run_manifest": RunManifest,
     "run_record": RunRecord,

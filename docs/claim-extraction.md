@@ -13,7 +13,10 @@ composed with the other steps in M2-14.
   `first_number`), `text`, `span` (file, start and end in the file's code
   points), `cited_sources` (the keys) and `kind` (`finding`,
   `quantitative`, `method`, `definition`, `background`).
-- **Verdicts:** a claim without a citation is `insufficient_evidence` with
+- **Verdicts:** a claim without a citation inherits the work that its
+  sentence cites, if that is exactly one, or else the one its list item
+  cites (M3-10). A sentence of a paragraph inherits nothing from the
+  sentences around it. Any other claim without a citation is `insufficient_evidence` with
   `no_source` (`Extraction.no_source`).
 
 ## Citations
@@ -27,13 +30,14 @@ does not start a citation.
 | Check | How |
 | --- | --- |
 | Every citation key exists | A key the unit cites that the bibliography lacks refuses the unit, before any model call (`CitationKeyError`). A claim that cites a key the unit does not cite fails the check |
-| Every claim maps to a span of the input | The model copies each claim's words from the unit as an `excerpt`; code finds it, after whitespace normalisation. Of several places, the first at or after the previous claim's is taken whose sentence carries all the claim's citations |
-| No citing sentence is left without a claim | Sentences are those of `passages@1` for an abstract; each that carries a citation must overlap a claim's span |
+| Every claim maps to a span of the input | The model copies each claim's words from the unit as an `excerpt`; code finds it, after whitespace normalisation. Of several places, the first at or after the previous claim's is taken whose sentence carries all the claim's citations. An excerpt that leaves out words of one sentence is placed from its first word to its last (M3-10). One with a word or a number that the sentence lacks, or in another order, fails |
+| No citing sentence is left without a claim | Sentences are those of `passages@1` for an abstract; each that carries a citation must overlap a claim's span. Citations that follow a full stop belong to the sentence before them, as in `literature.md` |
 
 **Retries.** An answer that fails a check, or is not the JSON the prompt
 asks for, is asked once more, with the problem named. The retry's
 `model_call` event has `retry_reason` `invalid_structured_output`. A second
-failure raises `ClaimExtractionError`.
+failure raises `ClaimExtractionError`, whose `problems` hold what was wrong
+with each answer.
 
 ## The prompt
 

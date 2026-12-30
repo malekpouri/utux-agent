@@ -20,17 +20,19 @@ utux run [DIR] [--from STAGE] [--to STAGE] [--supplied PATH]... [--by ID]
 Without `--from`, `utux run` resumes the last run if it is unfinished, and
 otherwise starts a new one at the stage the project's files ask for
 ([Where a run starts](run.md#where-a-run-starts)). The stages of a run are `ideation`,
-`literature`, `methodology`, `implementation` and `experiment`; the analysis
-and the check after it belong to `experiment`.
+`literature`, `methodology`, `implementation`, `experiment` and `writing`; the
+analysis and the check after it belong to `experiment`. `writing` has one step
+for now, the check of [the project's claims](run.md#the-projects-claims).
 
 - `--to STAGE` stops the run after that stage. It is not finished, and a
   later `utux run` continues it. A run already past the stage is refused.
-  `--to experiment` runs to the end.
+  `--to experiment` stops after the analysis, before the claims are checked.
 - `--from STAGE` starts a new run at that stage, whatever the state of the
   last run; an unfinished one is left as it is, and a later `utux run`
   resumes the new one. The stage works from the current versions of the
   files the earlier stages made: the idea for `literature`, `method.md` for
-  `implementation`, and `method.md` and `code/main.py` for `experiment`.
+  `implementation`, and `method.md` and `code/main.py` for `experiment`,
+  and `results.md` for `writing`.
   `--from methodology` skips stages 1 and 2: it needs none of their files,
   and uses those there are. A missing file, or a
   stale one, is refused before anything is written; a file
@@ -182,6 +184,8 @@ it can be read while a run holds it. It shows:
 - the last verification: when `utux verify` last checked a claim (the
   latest `checked_at` of the ledger), the number of claims and how many
   wait for review, or "Last verification: none";
+- whether every statement and claim was checked, and each one that was not,
+  with its reason;
 - the claims of the ledger, counted per status, and the claims waiting for
   human review, by id and text (M2-16, [utux verify](verify.md));
 - the known cost against the budget, as in `utux cost`;

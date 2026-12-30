@@ -367,7 +367,7 @@ def test_results_md_numbers_become_result_claims(results_project: Path) -> None:
         ClaimStatus.VERIFIED,
         Confidence.HIGH,
     )
-    assert right.verified_by == ("numeric_check@1",)
+    assert right.verified_by == ("numeric_check@2",)
     assert [e.model_dump(mode="json") for e in right.evidence] == [
         {"evidence_type": "result_record", "id": "R0001"}
     ]
@@ -423,7 +423,7 @@ def test_every_result_claim_has_its_trace_and_event(results_project: Path) -> No
             (results_project / entry.trace).read_text(encoding="utf-8"), entry.trace
         )
         assert (trace.claim_id, trace.check_id) == (entry.id, entry.check_id)
-        assert trace.inputs.protocol == "numeric_check@1"
+        assert trace.inputs.protocol == "numeric_check@2"
         assert trace.inputs.claim_hash == entry.claim_hash
         assert (trace.inputs.prompt_versions, trace.inputs.models, trace.calls) == ({}, {}, ())
         assert trace.audit_sample is False

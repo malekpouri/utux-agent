@@ -52,6 +52,7 @@ from utux.schemas.claim_ledger import (
     ResultRecordEvidence,
     SourceEvidence,
 )
+from utux.schemas.claim_limits import LIMITS_FILE, ClaimLimits
 from utux.schemas.event import Event, EventType, event_number, format_event_id
 from utux.schemas.json_io import parse_json
 from utux.schemas.literature_search import SEARCH_FILE, LiteratureSearch
@@ -1104,6 +1105,8 @@ def validate_project(directory: Path) -> ValidationReport:
     source_ids = validator.sources()
     if claims is not None:
         validator.references(claims, results, source_ids)
+    if (validator.project / LIMITS_FILE).is_file():
+        validator.document(ClaimLimits, LIMITS_FILE)
     if results is not None:
         validator.result_runs(results)
     validator.sidecars()

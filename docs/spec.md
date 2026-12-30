@@ -271,6 +271,8 @@ my-project/
   results.jsonl             # [init]  structured result records; empty at first
   figures/                  # [init]
   results.md                # [later]
+  conclusions.md            # [later] what follows from the result records, and the limits, written by code
+  limits.json               # [later] the scope of the results, the novelty sentence and the other limits a manuscript keeps to
   claims.jsonl              # [init]  claim ledger; empty at first
   paper/                    # [init]  LaTeX or Markdown sources, compiled PDF
   review.md                 # [later]
@@ -384,6 +386,9 @@ One line per atomic scientific claim. The writer may only use claims whose statu
 - `type` is `literature`, `result` or `derived`.
 - The fields of a ledger entry are those of RFC-001, section 6, for every claim type.
 - Each evidence entry has an `evidence_type`. A `literature` claim takes only `source` entries: the entry of RFC-001, section 6, with the source identifier (DOI, arXiv ID, PMID), the supporting passage and `checked_text`, which is `abstract` or `full_text`. A `result` claim takes only `result_record` entries, each the id of a result record. A `derived` claim takes only `claim` entries, each the id of a claim it follows from.
+- A `derived` claim may hold a `relation`: its kind (`greater`, `no_difference`, `difference`, `all`, `none`) and the result records it relates. Code computes the relation and writes the sentence; the analyst only proposes which records to relate. A derived claim without one is `unverified` until a person accepts it (M3-10).
+
+`limits.json` holds what a manuscript may not go beyond: the scope of the result records that support claims (dataset, split, models, and the one execution they come from), the narrower claim the data supports when stage 2 recorded one, the sentence allowed about novelty, the searches that failed, the works that may be close and were not read, and the gaps. Every project has a scope limit once it has results. A conclusion beyond the limits is not `verified`.
 
 ### Result records
 
@@ -516,7 +521,7 @@ Scientific reliability is the core of the design and of the evaluation, not an a
    4. Check conditions, limitations and scope: dataset, metric, population and experimental setting.
    5. Have a second model from a different family assess the claim independently. Disagreement sets the status to `insufficient_evidence` and flags the claim at the human gate.
    6. Record status, confidence and which text was checked in the claim ledger.
-3. **Numeric traceability.** A deterministic checker matches every number in the manuscript to its source by source type (section 7). For computed results it compares metric, dataset, model, split and unit as well as the value, so 0.95 accuracy cannot stand in for 0.95 AUC, and a relative change cannot stand in for an absolute one. A number in the manuscript must report its record's value, rounded: it must equal the value at the precision shown, and a mismatch blocks the manuscript. The record's tolerance is not used here; it is for comparing a rerun with the record (section 7, reproducibility). A verified result claim has confidence high; any other result claim has low. A derived claim is verified only if every parent claim is verified, and its confidence is the lowest confidence among its parents.
+3. **Numeric traceability.** A deterministic checker matches every number in the manuscript to its source by source type (section 7). For computed results it compares metric, dataset, model, split and unit as well as the value, so 0.95 accuracy cannot stand in for 0.95 AUC, and a relative change cannot stand in for an absolute one. A number in the manuscript must report its record's value, rounded: it must equal the value at the precision shown, and a mismatch blocks the manuscript. The record's tolerance is not used here; it is for comparing a rerun with the record (section 7, reproducibility), and does not alone decide how many digits a text shows: when rounding makes related numbers disagree, such as two means and their difference, each of them is shown with more decimals until they agree (maintainer, 2026-12-30). A verified result claim has confidence high; any other result claim has low. A derived claim is verified only if every parent claim is verified and code confirms its inference from the fixed list of section 7, and its confidence is the lowest confidence among its parents.
 4. **Internal consistency.** The same quantity must agree across text, tables and figures. All three are generated from the same result record, and the checker confirms it.
 
 The results are written to `verification.md` and attached to every output.

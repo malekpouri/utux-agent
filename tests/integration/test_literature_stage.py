@@ -105,7 +105,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         project,
         "    standard: scripted/standard-model\n",
         "    light: scripted/light-model\n    standard: scripted/standard-model\n"
-        "    strong: scripted/strong-model\n",
+        "    strong: another/strong-model\n",
     )
     switch_gates_off(project)
     _idea_gate_off(project)
@@ -198,6 +198,7 @@ def test_stage_2_reviews_the_idea_and_the_method_reads_the_review(project: Path)
         "implementation",
         "experiment",
         "analysis",
+        "ledger",
     ]
     search = _search(project)
     assert (search.idea_artifact, search.verdict, search.score) == (

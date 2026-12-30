@@ -40,8 +40,16 @@
       "file": "literature.md",
       "start": 0,
       "end": 60,
-      "reason": "claim_extraction_failed"
+      "reason": "claim_extraction_failed",
+      "text": "Method A reached 81.0 percent accuracy on dataset X [@doe2020].",
+      "problems": [
+        "the answer is not a JSON object",
+        "claim 1: its excerpt is not in the text unit: \"Method C\""
+      ]
     }
+  ],
+  "files": [
+    "literature.md"
   ],
   "claims": [],
   "claims_cached": [],

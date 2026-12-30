@@ -15,11 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp_fakes import new_project
 
+from utux.core.project_claims import claims_text
 from utux.errors import AssessorConfigError, BudgetExhaustedError, ModelProviderConfigError
 from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
-from utux.schemas.claim_ledger import CheckedText, ClaimLedgerEntry, ClaimStatus, Reason
+from utux.schemas.claim_ledger import CheckedText, ClaimLedgerEntry, ClaimStatus, Confidence, Reason
 from utux.schemas.common import Tier
 from utux.schemas.event import EventType
 from utux.schemas.project_config import ProjectConfig
@@ -31,9 +32,13 @@ from utux.verification.support import (
     DEFAULT_TIERS,
     ROLES,
     VerificationRun,
+    reasons_text,
     resolve_routing,
+    unchecked,
     verify_units,
+    write_ledger,
 )
+from utux.verification.verify import verify_project
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
 
@@ -396,3 +401,111 @@ def test_a_verifier_step_asks_again_at_its_own_tier_and_never_escalates(project:
         MODELS["strong"],
     ]
     assert all(c.get("escalated_from") is None for c in caller.calls)
+
+
+# Nothing that was not checked is silent (M3-10) --------------------------------------------------
+
+
+def _write(project: Path, *statements: str) -> list[TextUnit]:
+    text = "".join(f"{s}\n" for s in statements)
+    (project / "literature.md").write_text(text, encoding="utf-8")
+    return [_unit(s, text.index(s)) for s in statements]
+
+
+OTHER_TEXT = "Method B reached 74.0 percent accuracy on dataset X [@doe2020]."
+INVENTED = {"claims": [{**S1["claims"][0], "excerpt": "Method C reached 99.0 percent"}]}
+
+
+def test_a_statement_s1_cannot_read_is_named_with_its_problems(project: Path) -> None:
+    units = _write(project, UNIT_TEXT, OTHER_TEXT)
+    run = verify_units(project, units, CITATIONS, _Caller([*ALL, "not json", INVENTED]))
+    (failed,) = run.units_not_checked
+    assert failed.text == OTHER_TEXT
+    first, second = failed.problems
+    assert first == "the answer is not a JSON object"
+    assert "Method C reached 99.0 percent" in second
+    (left,) = unchecked(project)
+    assert (left.file, left.text, left.reason, left.problems) == (
+        "literature.md", OTHER_TEXT, "claim_extraction_failed", (first, second),
+    )  # fmt: skip
+    # The record is a file of the project, and nothing of the statement is in the ledger.
+    record = VerificationRun.from_json((project / run.path).read_text(encoding="utf-8"), "run")
+    assert record.units_not_checked == run.units_not_checked
+    assert [e.id for e in _ledger(project)] == ["C001"]
+
+
+def test_a_statement_is_unchecked_until_a_run_reads_it_or_it_is_gone(project: Path) -> None:
+    units = _write(project, UNIT_TEXT)
+    verify_units(project, units, CITATIONS, _Caller(["not json", "not json"]))
+    assert len(unchecked(project)) == 1
+    # A run on another file says nothing of this one.
+    other = TextUnit(file="results.md", start=0, text=UNIT_TEXT)
+    (project / "results.md").write_text(UNIT_TEXT, encoding="utf-8")
+    verify_units(project, [other], CITATIONS, _Caller(ALL))
+    assert len(unchecked(project)) == 1
+    verify_units(project, units, CITATIONS, _Caller([S1]))
+    assert unchecked(project) == ()
+    verify_units(project, units, CITATIONS, _Caller(["not json", "not json"]))
+    _write(project, OTHER_TEXT)
+    assert unchecked(project) == ()
+
+
+def test_an_earlier_verdict_goes_when_its_statement_can_no_longer_be_read(project: Path) -> None:
+    units = _write(project, UNIT_TEXT)
+    verify_units(project, units, CITATIONS, _Caller(ALL))
+    assert [e.status for e in _ledger(project)] == [ClaimStatus.VERIFIED]
+    verify_units(project, units, CITATIONS, _Caller(["not json", "not json"]))
+    assert _ledger(project) == []
+
+
+def test_a_claim_whose_step_failed_says_so_and_is_checked_again(project: Path) -> None:
+    units = _write(project, UNIT_TEXT)
+    verify_units(project, units, CITATIONS, _Caller([S1, S2, "not json", "not json"]))
+    (entry,) = _ledger(project)
+    assert (entry.status, entry.reasons) == (ClaimStatus.UNVERIFIED, (Reason.CHECK_FAILED,))
+    (left,) = unchecked(project)
+    assert (left.claim_id, left.reason) == ("C001", "s3: SemanticAgreementError")
+    # It has no verdict to keep, so the next run checks it, and is complete only then.
+    run = verify_units(project, units, CITATIONS, _Caller(ALL))
+    assert (run.result, run.claims_cached) == ("complete", ())
+    assert [e.status for e in _ledger(project)] == [ClaimStatus.VERIFIED]
+    assert unchecked(project) == ()
+
+
+def test_a_claim_of_a_failed_reference_says_so(project: Path) -> None:
+    verify_units(project, [_unit()], CITATIONS, _Caller([S1]), failed_references={SOURCE})
+    (entry,) = _ledger(project)
+    assert (entry.status, entry.reasons) == (ClaimStatus.UNVERIFIED, (Reason.REFERENCE_FAILED,))
+
+
+def test_a_claim_supported_only_in_part_says_so(project: Path) -> None:
+    partial = {"labels": [{**S3["labels"][0], "label": "partial"}]}
+    verify_units(project, [_unit()], CITATIONS, _Caller([S1, S2, partial, S4, S5]))
+    (entry,) = _ledger(project)
+    assert entry.status is ClaimStatus.PARTIALLY_SUPPORTED
+    assert entry.reasons == (Reason.PARTIAL_SUPPORT,)
+
+
+@pytest.mark.parametrize(
+    ("status", "shown"),
+    [
+        (ClaimStatus.PARTIALLY_SUPPORTED, "partial_support"),
+        (ClaimStatus.CONTRADICTED, "its source says otherwise"),
+        (ClaimStatus.UNVERIFIED, "no reason was recorded"),
+    ],
+)
+def test_an_entry_without_reasons_never_reads_as_a_contradiction_unless_it_is_one(
+    project: Path, status: ClaimStatus, shown: str
+) -> None:
+    """An entry of a run before `partial_support` existed has none, and is kept (M3-10)."""
+    verify_units(project, [_unit()], CITATIONS, _Caller(ALL))
+    (entry,) = _ledger(project)
+    old = entry.model_copy(update={"status": status, "reasons": (), "confidence": Confidence.LOW})
+    assert reasons_text(old) == shown
+    (line,) = [x for x in claims_text({old.id: old}) if x.startswith("Not verified")]
+    assert f"({status.value}: {shown})" in line
+    write_ledger(project, {old.id: old})
+    result = verify_project(project, _Caller([]), {})
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    assert result.counts[status] == 1
+    assert f"- Reasons: {shown}" in report
