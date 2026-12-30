@@ -15,6 +15,7 @@ from utux.budget.accounting import (
     CostTotals,
     ExhaustedBudget,
     exhausted_budget,
+    shown_usd,
     summarize_costs,
 )
 from utux.events.log import EventLog
@@ -269,3 +270,23 @@ def _with_costs(costs: list[float]) -> list[Event]:
         template.model_copy(update={"event_id": f"e-{index:06d}", "cost_usd": cost})
         for index, cost in enumerate(costs, start=2)
     ]
+
+
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [
+        ("0.275664", "0.2757"),
+        ("0.01671733333333333333333333333", "0.0167"),
+        ("2", "2"),
+        ("20.00", "20"),
+        ("0", "0"),
+        ("0.05000", "0.05"),
+        ("0.0001", "0.0001"),
+        # A small cost is not shown as nothing.
+        ("0.0000021", "0.0000021"),
+        ("0.00002149", "0.000021"),
+        ("0.00009999", "0.0001"),
+    ],
+)
+def test_an_amount_is_rounded_for_people(amount: str, shown: str) -> None:
+    assert shown_usd(Decimal(amount)) == shown

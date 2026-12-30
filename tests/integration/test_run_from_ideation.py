@@ -582,3 +582,5 @@ def test_a_route_back_to_ideation_is_printed_and_shown_by_status(
     for said in (ran.output, status.output):
         assert "Route back from literature to ideation (1 of at most 2)" in said
         assert "doi:10.0000/w1" in said
+    assert "Resolved: the run went on past the literature review" in status.output
+    assert "Resolved" not in ran.output
