@@ -68,6 +68,9 @@ def _relations(*proposals: dict[str, object]) -> Raw:
     return Raw("analyst_relations", json.dumps({"relations": list(proposals)}))
 
 
+NO_NUMBER = "The score of linear was [R0001]. The line is the right model."
+
+
 def _findings(text: str) -> Raw:
     return Raw("analyst", json.dumps({"done": "Two fits.", "text": text, "answer": []}))
 
@@ -186,7 +189,7 @@ def test_without_a_search_novelty_is_said_not_to_be_tested(project: Path) -> Non
 
 
 def test_a_finding_beyond_the_scope_is_not_verified(project: Path) -> None:
-    ran = _from_method(project, _findings("On every table on Earth, the fit is [R0001]."))
+    ran = _from_method(project, _findings("On every table on Earth, linear reached [R0001]."))
     _provider(ran).steps.broader = ("every table",)
     run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
     (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
@@ -235,7 +238,7 @@ def test_a_refused_relation_is_named_and_makes_no_claim(project: Path) -> None:
 
 
 def test_a_conclusion_without_a_number_waits_for_a_person(project: Path) -> None:
-    ran = _from_method(project, _findings("The fit is [R0001]. The line is the right model."))
+    ran = _from_method(project, _findings(NO_NUMBER))
     run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
     (claim,) = _of(project, ClaimType.DERIVED)
     assert claim.text == "The line is the right model."
@@ -366,7 +369,7 @@ class _NoCaller:
 
 
 def test_a_persons_review_stands_while_the_check_says_the_same(project: Path) -> None:
-    ran = _from_method(project, _findings("On every table on Earth, the fit is [R0001]."))
+    ran = _from_method(project, _findings("On every table on Earth, linear reached [R0001]."))
     _provider(ran).steps.broader = ("every table",)
     run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
     (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
@@ -386,7 +389,7 @@ def test_a_persons_review_stands_while_the_check_says_the_same(project: Path) ->
 def test_the_command_lists_each_claim_that_is_not_verified(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    findings = _findings("The fit is [R0001]. The line is the right model.")
+    findings = _findings(NO_NUMBER)
     monkeypatch.setattr(cli, "services_for_run", lambda path: _from_method(path, findings))
     result = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"}).invoke(
         app, ["run", str(project), "--from", "methodology"]
@@ -452,6 +455,18 @@ def test_a_scope_check_that_failed_makes_the_result_incomplete(project: Path) ->
     assert "Not checked: 1" in report
 
 
+def test_a_statement_split_another_way_replaces_its_earlier_claims(project: Path) -> None:
+    run_workflow(project, _services(project))
+    before = _of(project, ClaimType.LITERATURE)
+    ran = _services(project, ())
+    _provider(ran).steps.reworded = True
+    run_workflow(project, ran, from_stage=Stage.WRITING)
+    after = _of(project, ClaimType.LITERATURE)
+    assert before
+    assert [e.text for e in after] == [f"In other words: {e.text}" for e in before]
+    assert not {e.id for e in after} & {e.id for e in before}
+
+
 # What the scope step is asked
 
 
@@ -492,7 +507,7 @@ def test_a_sentence_of_only_the_scopes_names_is_inside_without_a_call(project: P
         "On all data, the score of linear was [R0001].",
         "On patients, the score of linear was [R0001].",
         "On other_line, the score of linear was [R0001].",
-        "The score of linear is always [R0001].",
+        "The score of linear was [R0001] on every occasion.",
     ],
 )
 def test_a_sentence_with_any_other_word_is_asked_about(project: Path, text: str) -> None:

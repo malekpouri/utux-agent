@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from mcp_fakes import new_project
 
+from utux.core.project_claims import claims_text
 from utux.errors import AssessorConfigError, BudgetExhaustedError, ModelProviderConfigError
 from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
@@ -31,10 +32,13 @@ from utux.verification.support import (
     DEFAULT_TIERS,
     ROLES,
     VerificationRun,
+    reasons_text,
     resolve_routing,
     unchecked,
     verify_units,
+    write_ledger,
 )
+from utux.verification.verify import verify_project
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
 
@@ -480,3 +484,28 @@ def test_a_claim_supported_only_in_part_says_so(project: Path) -> None:
     (entry,) = _ledger(project)
     assert entry.status is ClaimStatus.PARTIALLY_SUPPORTED
     assert entry.reasons == (Reason.PARTIAL_SUPPORT,)
+
+
+@pytest.mark.parametrize(
+    ("status", "shown"),
+    [
+        (ClaimStatus.PARTIALLY_SUPPORTED, "partial_support"),
+        (ClaimStatus.CONTRADICTED, "its source says otherwise"),
+        (ClaimStatus.UNVERIFIED, "no reason was recorded"),
+    ],
+)
+def test_an_entry_without_reasons_never_reads_as_a_contradiction_unless_it_is_one(
+    project: Path, status: ClaimStatus, shown: str
+) -> None:
+    """An entry of a run before `partial_support` existed has none, and is kept (M3-10)."""
+    verify_units(project, [_unit()], CITATIONS, _Caller(ALL))
+    (entry,) = _ledger(project)
+    old = entry.model_copy(update={"status": status, "reasons": (), "confidence": "low"})
+    assert reasons_text(old) == shown
+    (line,) = [x for x in claims_text({old.id: old}) if x.startswith("Not verified")]
+    assert f"({status.value}: {shown})" in line
+    write_ledger(project, {old.id: old})
+    result = verify_project(project, _Caller([]), {})
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    assert result.counts[status] == 1
+    assert f"- Reasons: {shown}" in report

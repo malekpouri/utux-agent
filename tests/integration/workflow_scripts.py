@@ -121,7 +121,7 @@ class VerifierSteps:
     `scope_outages` is how many calls of S4 fail as an unavailable model. S4
     calls a claim that holds one of the words `broader` broader than what it
     is compared with. The steps asked are kept in `asked`, and the claims S4
-    was given in `scoped`.
+    was given in `scoped`. With `reworded`, S1 words every claim another way.
     """
 
     def __init__(self) -> None:
@@ -129,6 +129,7 @@ class VerifierSteps:
         self.invalid_scope = False
         self.unreadable: tuple[str, ...] = ()
         self.scope_outages = 0
+        self.reworded = False
         self.scoped: list[str] = []
         self.asked: list[str] = []
         self._quote = ""
@@ -165,6 +166,7 @@ class VerifierSteps:
         text = unit.split(" [@", 1)[0].removeprefix("- ")
         keys = list(dict.fromkeys(re.findall(r"@([\w:-]+)", unit)))
         excerpt = "Invented words" if any(w in unit for w in self.unreadable) else text
+        text = f"In other words: {text}" if self.reworded else text
         claim = {"text": text, "excerpt": excerpt, "citations": keys, "kind": "finding"}
         return {"claims": [claim]}
 
@@ -249,7 +251,9 @@ class RoleScriptedProvider:
                 content, finish_reason = queue.pop(0)
             elif role == "analyst":
                 ids = _RECORD_ID.findall(request.messages[-1].content)
-                text = f"The synthetic line fits: [{ids[0]}]." if ids else "No records."
+                text = (
+                    f"The synthetic line fits: linear reached [{ids[0]}]." if ids else "No records."
+                )
                 content = json.dumps({"done": DONE, "text": text, "answer": []})
             elif role == "analyst_relations":
                 content = json.dumps({"relations": []})

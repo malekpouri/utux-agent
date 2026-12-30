@@ -102,6 +102,9 @@ MODEL_FORMS = [
     "The standard deviations over the outer folds were 0.02 [R0003] for {a} and 0.03 [R0004] "
     "for {b}.",
     "{a} reached 0.97 [R0001].",
+    "For {a}, the mean accuracy was 0.97 [R0001]; for {b}, the mean accuracy was 0.92 [R0002].",
+    "{a} reached 0.97 [R0001], with a standard deviation of 0.02 [R0003].",
+    "{a} had a mean accuracy of 0.97 [R0001] \u00b1 0.02 [R0003].",
 ]
 SIDE_FORMS = [
     "{a} won 4 folds [R0006] and {b} won 1 folds [R0008].",
@@ -339,9 +342,13 @@ MEASURE_FORMS = [
     ("form", "spread"), list(product(MEASURE_FORMS, ["standard deviation", "SD", "std"]))
 )
 def test_a_measure_form_passes_and_its_swap_is_never_verified(form: str, spread: str) -> None:
-    right = _codes(form.format(m="mean", s=spread))
+    # One model's records: three of the forms name none, which two models do not allow.
+    alone = [RECORDS[0], RECORDS[2]]
+    right = _findings(form.format(m="mean", s=spread), alone)
     assert right == {"R0001": [], "R0003": []}
-    assert all(_codes(form.format(m=spread, s="mean")).values())
+    assert all(_findings(form.format(m=spread, s="mean"), alone).values())
+    both = _codes(form.format(m="mean", s=spread))
+    assert any(both.values()) is not form.startswith("Logistic regression")
 
 
 @pytest.mark.parametrize(
@@ -374,9 +381,114 @@ def test_a_spread_after_a_plus_minus_sign_is_one() -> None:
     ],
 )
 def test_a_comparison_or_negation_in_other_words_is_not_verified(text: str, code: str) -> None:
-    assert _codes(text)["R0001"] == [code]
+    assert code in _codes(text)["R0001"]
 
 
 def test_matched_folds_are_no_comparison() -> None:
     text = "On matched outer folds, logistic regression reached 0.97 [R0001]."
     assert _codes(text)["R0001"] == []
+
+
+# Every number needs its own model (maintainer, 2026-12-30) -------------------------------------
+
+SHORT = [("regression", "tree"), ("the regression", "the tree"), ("Regression", "Tree")]
+"""The part of each name that fits one model only."""
+
+
+@pytest.mark.parametrize(("form", "names"), list(product(MODEL_FORMS + SIDE_FORMS, SHORT)))
+def test_a_short_name_that_fits_one_model_passes_and_its_swap_never(
+    form: str, names: tuple[str, str]
+) -> None:
+    a, b = names
+    right = _codes(form.format(a=a, b=b))
+    assert right == {r: [] for r in right}
+    swapped = _codes(form.format(a=b, b=a))
+    assert [r for r, codes in swapped.items() if not codes and r != "R0007"] == []
+
+
+@pytest.mark.parametrize("form", MODEL_FORMS + SIDE_FORMS)
+@pytest.mark.parametrize("full", NAMES[:1])
+def test_the_other_models_short_name_in_place_of_the_right_one_is_never_verified(
+    form: str, full: tuple[str, str]
+) -> None:
+    a, b = full
+    # Only one of the two names is replaced: the numbers of that one are wrong.
+    first = _codes(form.format(a="the tree", b=b))
+    assert [r for r in ("R0001", "R0003", "R0006") if r in first and not first[r]] == []
+    second = _codes(form.format(a=a, b="regression"))
+    assert [r for r in ("R0002", "R0004", "R0008") if r in second and not second[r]] == []
+
+
+@pytest.mark.parametrize("nobody", ["it", "the model", "the former", "the baseline"])
+@pytest.mark.parametrize("form", MODEL_FORMS + SIDE_FORMS)
+def test_without_a_known_name_no_number_is_verified(form: str, nobody: str) -> None:
+    neither = _codes(form.format(a=nobody, b=nobody))
+    assert [r for r, codes in neither.items() if not codes and r != "R0007"] == []
+    one = _codes(form.format(a=nobody, b="the decision tree"))
+    assert [r for r in ("R0001", "R0003", "R0006") if r in one and not one[r]] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The tree reached a mean accuracy of 0.97 [R0001].",
+        "Tree accuracy fell from 0.97 [R0001] to 0.92 [R0002].",
+        "Accuracy fell from 0.97 [R0001] to 0.92 [R0002].",
+        "Accuracy rose to 0.97 [R0001].",
+        "Regression accuracy crept from 0.92 [R0002] up to 0.97 [R0001].",
+        "The mean accuracy was 0.97 [R0001].",
+        "Logistic regression was tuned, and accuracy settled at 0.97 [R0001].",
+    ],
+)
+def test_a_number_no_pattern_ties_is_not_verified_whatever_the_words(text: str) -> None:
+    assert _codes(text)["R0001"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Accuracy was 0.92 [R0002] for the tree ensemble.",
+        "Accuracy was 0.92 [R0002] for the regression tree.",
+        "The boosted tree reached 0.92 [R0002].",
+        "Tree depth was 0.92 [R0002].",
+    ],
+)
+def test_a_short_name_inside_another_name_is_not_one(text: str) -> None:
+    assert _codes(text)["R0002"] == ["model_not_attributed"]
+
+
+def test_a_short_name_that_fits_two_models_is_none() -> None:
+    records = [*RECORDS, _record("R0021", 0.95, model="regression_tree")]
+    for name, record in (("tree", "0.92 [R0002]"), ("regression", "0.97 [R0001]")):
+        (codes,) = [
+            [f.code for f in fs]
+            for fs in _findings(f"The {name} reached {record}.", records).values()
+        ]
+        assert codes == ["model_not_attributed"]
+
+
+def test_a_table_row_gives_its_numbers_to_the_one_model_it_names() -> None:
+    table = "| Model | Accuracy |\n| --- | --- |\n| {} | 0.97 [R0001] |\n"
+    assert _codes(table.format("Logistic regression")) == {"R0001": []}
+    assert _codes(table.format("Decision tree"))["R0001"]
+    assert _codes(table.format("Tree"))["R0001"]
+    assert _codes(table.format("Ours"))["R0001"] == ["model_not_attributed"]
+
+
+def test_with_one_model_in_scope_a_sentence_need_not_name_it() -> None:
+    alone = [RECORDS[0], RECORDS[2]]
+    text = "Accuracy crept up to 0.97 [R0001]."
+    assert _findings(text, alone) == {"R0001": []}
+    # The records of a replaced execution are not in scope.
+    old = _record("R0031", 0.5, model="old_model").model_copy(update={"run_id": "r000"})
+    check = check_numbers(text, "results.md", [*alone, old], scope=alone)
+    assert check.findings == ()
+    assert check_numbers(text, "results.md", [*alone, old]).findings != ()
+
+
+def test_a_number_of_no_model_may_not_be_given_to_one() -> None:
+    records = [*RECORDS, _record("R0041", 569.0, "n_samples", None, unit="samples")]
+    fine = _findings("The table holds 569 samples [R0041].", records)
+    assert fine == {"R0041": []}
+    given = _findings("Logistic regression had 569 samples [R0041].", records)
+    assert [f.code for f in given["R0041"]] == ["model_not_attributed"]
