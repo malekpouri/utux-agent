@@ -295,7 +295,11 @@ def _child(project: Path, *where: str) -> "subprocess.CompletedProcess[str]":
 
 
 def _made(project: Path) -> dict[str, str]:
-    """The current content of each file, but for the times of the searches."""
+    """The current content of each file, but for the times of the searches.
+
+    A stage 2 that runs again a second later makes a new version of the search
+    file, which `limits.json` then names; only that id may differ.
+    """
     sidecars = [
         load_artifact_metadata(p) for p in sorted((project / ".utux" / "meta").glob("*.json"))
     ]
@@ -303,7 +307,9 @@ def _made(project: Path) -> dict[str, str]:
     literature = (project / "literature.md").read_text(encoding="utf-8")
     text, times = re.subn(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "TIME", literature)
     assert times
-    return made | {"literature.md": text}
+    limits = json.loads((project / "limits.json").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"search-v00[12]", limits.pop("search_artifact"))
+    return made | {"literature.md": text, "limits.json": json.dumps(limits)}
 
 
 @pytest.fixture(scope="module")
