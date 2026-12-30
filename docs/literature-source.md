@@ -28,7 +28,8 @@ give is null, or empty for the authors; it is never guessed.
 **`retraction`** is `retracted` (also withdrawn or removed),
 `retraction_notice`, `not_retracted` or `not_known`, the default. A source
 without a reliable signal, such as arXiv, says `not_known`. What each source's
-answer rests on is in ADR-0017.
+answer rests on is in ADR-0017. **`concerns`** names the expressions of concern and
+partial retractions the source reports, today only Crossref.
 
 **`FetchedSource`** holds `metadata`, `text`, `checked_text` (`abstract` or
 `full_text`), `source_version`, `licence` and `extraction_method`. The text,

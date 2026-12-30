@@ -31,7 +31,8 @@
       "source_id": "doi:10.0000/synthetic-1",
       "not_read_reason": null,
       "judgement": null,
-      "may_be_close": null
+      "may_be_close": null,
+      "concerns": []
     },
     {
       "identifiers": [
@@ -49,7 +50,8 @@
         "data": "not_stated",
         "data_quote": null
       },
-      "may_be_close": null
+      "may_be_close": null,
+      "concerns": []
     },
     {
       "identifiers": [
@@ -67,7 +69,8 @@
         "data": "not_stated",
         "data_quote": null
       },
-      "may_be_close": null
+      "may_be_close": null,
+      "concerns": []
     },
     {
       "identifiers": [
@@ -85,7 +88,8 @@
         "data": "not_stated",
         "data_quote": null
       },
-      "may_be_close": null
+      "may_be_close": null,
+      "concerns": []
     },
     {
       "identifiers": [
@@ -103,7 +107,8 @@
         "data": "not_stated",
         "data_quote": null
       },
-      "may_be_close": null
+      "may_be_close": null,
+      "concerns": []
     },
     {
       "identifiers": [
@@ -114,7 +119,8 @@
       "source_id": null,
       "not_read_reason": "no_abstract",
       "judgement": null,
-      "may_be_close": false
+      "may_be_close": false,
+      "concerns": []
     }
   ],
   "score": 2,

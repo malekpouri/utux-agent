@@ -41,7 +41,7 @@ from utux.errors import LiteratureNotFoundError, LiteratureSourceError
 from utux.events.log import EventLog
 from utux.interfaces.literature_source import RetractionStatus, WorkMetadata
 from utux.schemas.event import EventStatus, EventType, NewEvent
-from utux.schemas.source_record import Author
+from utux.schemas.source_record import Author, Concern
 from utux.sources.calls import SYSTEM_ACTOR
 
 TITLE_SIMILARITY = 0.9
@@ -114,7 +114,8 @@ class ExistenceResult:
     `exists` is None, with `incomplete` true and `incomplete_reason`
     `existence_check_incomplete`, when no service could answer.
     `resolved_by` names the service whose record was compared, and
-    `retraction` is what is known of the work's retraction.
+    `retraction` is what is known of the work's retraction, and `concerns`
+    what that record reports besides. Neither changes `exists`.
     """
 
     key: str
@@ -123,6 +124,7 @@ class ExistenceResult:
     resolved_by: str | None
     incomplete: bool = False
     retraction: RetractionStatus = RetractionStatus.NOT_KNOWN
+    concerns: tuple[Concern, ...] = ()
 
     @property
     def incomplete_reason(self) -> str | None:
@@ -291,7 +293,14 @@ def resolve_reference(reference: Reference, sources: Mapping[str, Resolver]) -> 
         if status is RetractionStatus.NOT_KNOWN:
             others = [n for n in RETRACTION_ROUTES.get(scheme, ()) if n != name]
             status = _retraction(reference.identifier, others, sources)
-        return ExistenceResult(result.key, result.exists, result.reasons, name, retraction=status)
+        return ExistenceResult(
+            result.key,
+            result.exists,
+            result.reasons,
+            name,
+            retraction=status,
+            concerns=work.concerns,
+        )
     if failed:
         return ExistenceResult(reference.key, None, (), None, incomplete=True)
     return ExistenceResult(reference.key, False, (ExistenceReason.NOT_FOUND,), None)

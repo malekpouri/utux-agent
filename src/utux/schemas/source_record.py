@@ -35,6 +35,13 @@ class SourceVersion(StrEnum):
     INDEX_ABSTRACT = "index_abstract"
 
 
+class Concern(StrEnum):
+    """A notice about a work that leaves it standing (ADR-0017, amended)."""
+
+    EXPRESSION_OF_CONCERN = "expression_of_concern"
+    PARTIAL_RETRACTION = "partial_retraction"
+
+
 class Author(ContractPart):
     """One author, as the resolver gives the name.
 

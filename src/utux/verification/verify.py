@@ -61,7 +61,12 @@ from utux.errors import (
     VerifyInputError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    RetractionStatus,
+    WorkMetadata,
+    concerns_text,
+)
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
     ClaimKind,
@@ -701,7 +706,10 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
             if existence.incomplete:
                 state = "kept, not checked: existence_check_incomplete; its claims are unverified"
             elif existence.exists:
-                state = f"exists ({existence.resolved_by}){_RETRACTION_SHOWN[existence.retraction]}"
+                state = (
+                    f"exists ({existence.resolved_by}){_RETRACTION_SHOWN[existence.retraction]}"
+                    f"{concerns_text(existence.concerns)}"
+                )
             else:
                 codes = " ".join(r.value for r in existence.reasons)
                 state = f"removed: {codes}; its claims are unverified"

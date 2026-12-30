@@ -11,7 +11,7 @@ from workflow_scripts import Raw
 
 from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
 from utux.schemas.claim_ledger import CheckedText
-from utux.schemas.source_record import Author, SourceVersion
+from utux.schemas.source_record import Author, Concern, SourceVersion
 from utux.sources.scripted import ScriptedLiteratureSource
 
 QUERY = Raw("query_writer", json.dumps({"queries": ["line fits"]}))
@@ -23,6 +23,7 @@ def work(
     text: bool = True,
     title: str | None = None,
     retraction: RetractionStatus = RetractionStatus.NOT_RETRACTED,
+    concerns: tuple[Concern, ...] = (),
 ) -> FetchedSource:
     abstract = (
         f"Synthetic work {number} asks if a line fits a table. "
@@ -35,6 +36,7 @@ def work(
             authors=(Author(display_name="Ann Example"),),
             year=2020,
             retraction=retraction,
+            concerns=concerns,
         ),
         text=abstract if text else None,
         checked_text=CheckedText.ABSTRACT if text else None,

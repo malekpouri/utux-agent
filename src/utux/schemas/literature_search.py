@@ -34,6 +34,7 @@ from pydantic import Field, StrictBool, model_validator
 from utux.schemas.base import ContractDocument, ContractPart, field_problem, raise_field_problems
 from utux.schemas.common import ArtifactId, Identifier, NonEmptyText, RelativePath, UtcTimestamp
 from utux.schemas.json_io import read_json
+from utux.schemas.source_record import Concern
 
 SEARCH_FILE = "sources/search/literature-search.json"
 """Where the file is in a project."""
@@ -174,6 +175,8 @@ class FoundWork(ContractPart):
         may_be_close: Whether the title of a work not read suggests a close
             match; null for a work read, without a title, or left out
             because it is retracted or a retraction notice.
+        concerns: The expressions of concern and partial retractions that
+            Crossref reports for it. They change nothing else.
     """
 
     identifiers: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
@@ -183,6 +186,7 @@ class FoundWork(ContractPart):
     not_read_reason: NotRead | None
     judgement: Judgement | None
     may_be_close: StrictBool | None
+    concerns: tuple[Concern, ...]
 
     @model_validator(mode="after")
     def _fields_follow_whether_it_was_read(self) -> Self:

@@ -37,7 +37,7 @@ from utux.interfaces.literature_source import (
     check_search,
 )
 from utux.schemas.claim_ledger import CheckedText
-from utux.schemas.source_record import Author, SourceVersion
+from utux.schemas.source_record import Author, Concern, SourceVersion
 from utux.sources.http import HttpClient, Transport, urllib_transport
 
 BASE_URL = "https://api.crossref.org/works"
@@ -144,6 +144,15 @@ def _retraction(work: Mapping[str, Any]) -> RetractionStatus:
     return RetractionStatus.RETRACTION_NOTICE if retracts else RetractionStatus.NOT_RETRACTED
 
 
+def _concerns(work: Mapping[str, Any]) -> tuple[Concern, ...]:
+    """The expressions of concern and partial retractions of a work, each once."""
+    updates = work.get("updated-by")
+    if not isinstance(updates, list):
+        return ()
+    kinds = {u.get("type") for u in updates if isinstance(u, Mapping)}
+    return tuple(c for c in Concern if c.value in kinds)
+
+
 def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMetadata:
     doi = _text(work.get("DOI"))
     authors = [_author(entry) for entry in work.get("author") or []]
@@ -156,6 +165,7 @@ def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMet
             venue=_text(work.get("container-title")),
             url=f"https://doi.org/{doi}" if doi else None,
             retraction=_retraction(work),
+            concerns=_concerns(work),
         )
     except ValidationError as error:
         raise LiteratureInvalidResponseError(
