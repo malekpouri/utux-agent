@@ -14,7 +14,7 @@ from test_verify import _work as _fetched
 
 from utux.errors import ClaimReviewError, LiteratureUnavailableError
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import FetchedSource, RetractionStatus
+from utux.interfaces.literature_source import Concern, FetchedSource, RetractionStatus
 from utux.schemas.claim_ledger import ClaimStatus, Confidence, Reason
 from utux.schemas.event import EventType
 from utux.verification.existence import (
@@ -219,6 +219,22 @@ def test_an_unknown_status_is_shown_and_changes_nothing(
     assert (_ledger(project)[0].status, calls) == (ClaimStatus.VERIFIED, 5)
     assert result.retracted == ()
     assert "`doe2020`: exists (crossref); retraction status not known" in _report(project)
+
+
+def test_a_concern_is_named_and_changes_no_status(
+    project: Path, document: tuple[Path, Path]
+) -> None:
+    paper, bib = document
+    work = _as(RetractionStatus.NOT_RETRACTED)
+    metadata = work.metadata.model_copy(
+        update={"concerns": (Concern.EXPRESSION_OF_CONCERN, Concern.PARTIAL_RETRACTION)}
+    )
+    services = _services(work.model_copy(update={"metadata": metadata}))
+    verify_project(project, _Caller(ALL), services, document=paper, bib=bib, clock=_clock)
+    (entry,) = _ledger(project)
+    assert (entry.status, entry.reasons) == (ClaimStatus.VERIFIED, ())
+    line = "`doe2020`: exists (crossref); it has an expression of concern and a partial retraction"
+    assert line in _report(project)
 
 
 def test_a_notice_is_named_and_changes_no_status(

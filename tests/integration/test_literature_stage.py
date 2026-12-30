@@ -46,7 +46,7 @@ from utux.errors import (
     SourceStoreError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import RetractionStatus
+from utux.interfaces.literature_source import Concern, RetractionStatus
 from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState
 from utux.schemas.common import Stage
@@ -503,6 +503,31 @@ def test_a_retracted_work_or_notice_is_left_out(project: Path, status: str, know
     assert "1 retracted work or retraction notice was left out" in text
     with pytest.raises(SourceStoreError):
         read_source(project, "doi:10.0000/w7")
+
+
+def test_a_work_under_a_concern_is_read_and_the_concern_is_shown(project: Path) -> None:
+    concerned = work(2, concerns=(Concern.EXPRESSION_OF_CONCERN,))
+    unread = work(7, text=False, concerns=(Concern.PARTIAL_RETRACTION,))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *CLEAR,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        # Only Crossref reports them.
+        sources=scripted_sources(
+            (*WORKS, work(7, text=False)), (WORKS[0], concerned, *WORKS[2:], unread)
+        ),
+    )
+    search = _search(project)
+    assert [w.concerns for w in search.works] == [
+        (), ("expression_of_concern",), (), (), (), (), ("partial_retraction",)
+    ]  # fmt: skip
+    assert search.score == 2
+    text = _literature(project)
+    assert "read; it has an expression of concern" in text
+    assert "not read: no_abstract; it has a partial retraction" in text
 
 
 def test_retracted_works_leave_too_few_to_judge(project: Path) -> None:

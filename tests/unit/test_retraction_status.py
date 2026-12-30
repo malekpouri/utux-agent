@@ -17,7 +17,7 @@ from utux.errors import (
     LiteratureUnavailableError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import RetractionStatus, WorkMetadata
+from utux.interfaces.literature_source import Concern, RetractionStatus, WorkMetadata
 from utux.schemas.project_config import DataPolicy
 from utux.sources.arxiv import ArxivSource
 from utux.sources.cache import ContentCache
@@ -67,11 +67,15 @@ def _update(kind: str, doi: str = "10.0000/synthetic-other") -> dict[str, str]:
 
 
 def _crossref(**fields: Any) -> RetractionStatus:
+    return _crossref_work(**fields).retraction
+
+
+def _crossref_work(**fields: Any) -> WorkMetadata:
     document = json.loads((FIXTURES / "crossref" / "work_known.json").read_text("utf-8"))
     document["message"] |= fields
     url = "https://api.crossref.org/works/10.0000/synthetic-known"
     transport = RecordedTransport({url: [HttpResponse(200, json.dumps(document).encode())]})
-    return CrossrefSource(transport, sleep=lambda s: None).resolve(KNOWN).retraction
+    return CrossrefSource(transport, sleep=lambda s: None).resolve(KNOWN)
 
 
 @pytest.mark.parametrize("kind", ["retraction", "withdrawal", "removal"])
@@ -101,6 +105,21 @@ def test_crossref_names_the_retracted_work_and_its_notice(kind: str) -> None:
 )
 def test_crossref_without_a_retraction(fields: dict[str, Any], status: RetractionStatus) -> None:
     assert _crossref(**fields) is status
+
+
+def test_crossref_names_concerns_and_partial_retractions() -> None:
+    updates = [
+        _update("partial_retraction"),
+        _update("expression_of_concern"),
+        _update("expression_of_concern"),
+        _update("correction"),
+    ]
+    work = _crossref_work(**{"updated-by": updates})
+    assert work.concerns == (Concern.EXPRESSION_OF_CONCERN, Concern.PARTIAL_RETRACTION)
+    assert work.retraction is NOT_RETRACTED
+    # The text of the concern itself is under no concern.
+    assert _crossref_work(**{"update-to": updates}).concerns == ()
+    assert _crossref_work(**{"updated-by": "synthetic"}).concerns == ()
 
 
 def test_arxiv_is_never_not_retracted() -> None:

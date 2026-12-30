@@ -82,6 +82,7 @@ def _work(
         "not_read_reason": None if read else left_out or "no_abstract",
         "judgement": judgement if read else None,
         "may_be_close": None if read or left_out else may_be_close,
+        "concerns": [],
     }
 
 
