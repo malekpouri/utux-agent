@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from utux.budget.accounting import exhausted_budget, summarize_costs
+from utux.budget.accounting import exhausted_budget, shown_usd, summarize_costs
 from utux.errors import (
     BudgetExhaustedError,
     ModelAuthenticationError,
@@ -278,8 +278,8 @@ class LoggedModelCaller:
             )
             scope = "the project" if exhausted.stage is None else f"the stage {exhausted.stage}"
             raise BudgetExhaustedError(
-                f"the budget of {scope} is exhausted: {exhausted.spent_usd} USD spent "
-                f"of {exhausted.total_usd} USD; no request was sent",
+                f"the budget of {scope} is exhausted: {shown_usd(exhausted.spent_usd)} USD spent "
+                f"of {shown_usd(exhausted.total_usd)} USD; no request was sent",
                 refused_event_id=refused.event_id,
             )
         started = self._clock()

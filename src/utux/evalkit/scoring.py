@@ -58,7 +58,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 import utux
-from utux.budget.accounting import CostTotals, summarize_costs, usd
+from utux.budget.accounting import CostTotals, shown_usd, summarize_costs, usd
 from utux.errors import (
     BaselineAnswerError,
     BudgetExhaustedError,
@@ -342,12 +342,12 @@ class Estimate:
         price = (
             "unknown price for " + ", ".join(self.unknown_models)
             if self.usd is None
-            else f"about {self.usd.normalize()} USD from the mean cost of past calls"
+            else f"about {shown_usd(self.usd)} USD from the mean cost of past calls"
         )
         upper = (
             " (unknown price)"
             if self.upper_usd is None
-            else f", about {self.upper_usd.normalize()} USD"
+            else f", about {shown_usd(self.upper_usd)} USD"
         )
         where = (
             [f"Priced from past calls in: {', '.join(self.priced_from)}"]
@@ -681,8 +681,8 @@ def _run_lines(run: RunScore) -> list[str]:
     per_claim = run.cost.per_claim_usd
     lines = [
         f"{run.configuration.value}, run {run.run}: {claims.claims} claims, "
-        f"cost {run.cost.known_usd.normalize()} USD"
-        + ("" if per_claim is None else f" ({per_claim.normalize()} per claim)")
+        f"cost {shown_usd(run.cost.known_usd)} USD"
+        + ("" if per_claim is None else f" ({shown_usd(per_claim)} per claim)")
         + (
             f", {run.cost.unknown_cost_calls} calls of unknown cost"
             if run.cost.unknown_cost_calls
@@ -1730,8 +1730,8 @@ def evaluate_release(
         )
     if estimate.usd is not None and estimate.usd > budget_usd:
         raise EvaluationRefusedError(
-            f"the evaluation estimates {estimate.usd.normalize()} USD for {estimate.calls} model "
-            f"calls, more than the budget of {budget_usd.normalize()} USD. The estimate is the "
+            f"the evaluation estimates {shown_usd(estimate.usd)} USD for {estimate.calls} model "
+            f"calls, more than the budget of {shown_usd(budget_usd)} USD. The estimate is the "
             "mean cost of past calls, not a price. Per model:\n" + "\n".join(estimate.breakdown())
         )
     for line in estimate.lines():

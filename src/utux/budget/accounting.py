@@ -19,7 +19,7 @@ sum a person would write down. A cost is never guessed:
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from utux.events.log import EventLog
@@ -43,6 +43,23 @@ def usd(amount: float) -> Decimal:
     # repr gives the shortest text that reads back as the same float, which is
     # what the JSON or YAML file holds.
     return Decimal(repr(amount))
+
+
+_SHOWN_PLACES = Decimal("0.0001")
+
+
+def shown_usd(amount: Decimal) -> str:
+    """An amount as a person reads it: four decimals, no exponent, no trailing zeros.
+
+    A smaller amount keeps two significant digits, so that a cost never shows
+    as nothing. Only text for people is rounded; files, events and `--json`
+    keep the exact value, and so does every comparison with a budget.
+    """
+    places = _SHOWN_PLACES
+    if amount and abs(amount) < _SHOWN_PLACES:
+        places = Decimal(1).scaleb(amount.adjusted() - 1)
+    rounded = amount.quantize(places, rounding=ROUND_HALF_UP)
+    return format(rounded.normalize(), "f")
 
 
 @dataclass(frozen=True)
