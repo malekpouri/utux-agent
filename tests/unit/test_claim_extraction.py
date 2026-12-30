@@ -243,3 +243,89 @@ def test_an_empty_answer_is_valid_for_a_unit_without_citations() -> None:
     unit = TextUnit(file="m.md", start=0, text="Is it? We ask.")
     result = extract_claims(unit, BIBLIOGRAPHY, _Caller([{"claims": []}]), model=MODEL)
     assert (result.claims, result.no_source) == ((), ())
+
+
+# An excerpt that leaves words out (M3-10) -------------------------------------------------------
+
+LEFT_OUT = (
+    "- In nested cross-validation, method A reached a higher accuracy than method B "
+    "(97.1 \u00b1 1.5% versus 92.5 \u00b1 3.0%; reported p < 0.001). [@doe2020, p-0a1b2c3d-000001]"
+)
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "words"),
+    [
+        # Words left out in the middle, with the ones kept in order.
+        (
+            "method A reached 97.1 \u00b1 1.5%",
+            "method A reached a higher accuracy than method B (97.1 \u00b1 1.5%",
+        ),
+        # A full stop and a capital that the text does not have there.
+        (
+            "Method A reached a higher accuracy than method B.",
+            "method A reached a higher accuracy than method B",
+        ),
+    ],
+)
+def test_an_excerpt_that_leaves_words_out_still_finds_its_place(excerpt: str, words: str) -> None:
+    whole = _claim("A beats B.", "method A reached a higher accuracy than method B", ["doe2020"])
+    answer = {"claims": [whole, _claim("Method A reached 97.1%.", excerpt, ["doe2020"])]}
+    caller = _Caller([answer])
+    claims = extract_claims(_unit(LEFT_OUT), BIBLIOGRAPHY, caller, model=MODEL).claims
+    assert len(caller.calls) == 1
+    assert LEFT_OUT[claims[1].span.start : claims[1].span.end] == words
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "method A reached 99.9%",
+        "method B reached a higher accuracy than method A",
+        "method A surely reached a higher accuracy",
+    ],
+)
+def test_an_excerpt_with_other_words_or_another_order_is_still_refused(excerpt: str) -> None:
+    answer = {"claims": [_claim("X.", excerpt, ["doe2020"])]}
+    with pytest.raises(ClaimExtractionError) as caught:
+        extract_claims(_unit(LEFT_OUT), BIBLIOGRAPHY, _Caller([answer, answer]), model=MODEL)
+    assert len(caught.value.problems) == 2
+    assert all(excerpt in problem for problem in caught.value.problems)
+
+
+def test_an_excerpt_does_not_join_two_sentences() -> None:
+    text = "Method A is fast [@doe2020]. Method B is slow [@doe2020]."
+    answer = {"claims": [_claim("X.", "Method A is slow", ["doe2020"])]}
+    with pytest.raises(ClaimExtractionError, match="not in the text unit"):
+        extract_claims(_unit(text), BIBLIOGRAPHY, _Caller([answer, answer]), model=MODEL)
+
+
+# A claim inherits the one work its sentence or statement cites (M3-10) -------------------------
+
+
+def _cited(text: str, *claims: tuple[str, list[str]]) -> list[tuple[str, ...]]:
+    answer = {"claims": [_claim(e, e, c) for e, c in claims]}
+    found = extract_claims(_unit(text), BIBLIOGRAPHY, _Caller([answer]), model=MODEL)
+    return [c.cited_sources for c in found.claims]
+
+
+def test_a_claim_inherits_the_only_work_of_its_sentence() -> None:
+    text = "On a dataset of 569 rows, method A is faster [@doe2020]."
+    given = _cited(text, ("a dataset of 569 rows", []), ("method A is faster", ["doe2020"]))
+    assert given == [("doe2020",), ("doe2020",)]
+
+
+def test_a_claim_inherits_the_only_work_of_its_statement() -> None:
+    text = "- Method A was tuned. It is faster. [@doe2020, p-1; @doe2020, p-2]"
+    assert _cited(text, ("Method A was tuned.", []), ("It is faster.", ["doe2020"])) == [
+        ("doe2020",),
+        ("doe2020",),
+    ]
+
+
+def test_a_claim_inherits_nothing_from_two_works_or_from_another_sentence_of_a_paragraph() -> None:
+    two = "Method A is faster than method B [@doe2020; @roe2021]."
+    assert _cited(two, ("Method A is faster", []))[0] == ()
+    apart = "Benchmarks are widely used. Method A is faster [@doe2020]."
+    given = _cited(apart, ("Benchmarks are widely used.", []), ("Method A is faster", ["doe2020"]))
+    assert given == [(), ("doe2020",)]

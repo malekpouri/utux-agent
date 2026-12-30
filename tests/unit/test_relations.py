@@ -14,11 +14,12 @@ from utux.core.relations import (
     relate,
     scope_text,
     shown_values,
+    stated_relations,
 )
 from utux.errors import AnswerRejectedError
 from utux.schemas.claim_ledger import RelationKind
 from utux.schemas.result_record import ResultRecord
-from utux.verification.numeric import check_numbers
+from utux.verification.numeric import NumericFinding, check_numbers
 
 LR, TREE = "logistic_regression", "decision_tree"
 BOTH = "logistic_regression_minus_decision_tree"
@@ -184,6 +185,11 @@ def test_different_measures_are_not_compared(other: str) -> None:
     assert found == Refused(("R0001", "R0002"), "the records measure different things")
 
 
+def _findings(text: str, file: str, records: list[ResultRecord]) -> tuple[NumericFinding, ...]:
+    """The numeric check as the ledger step makes it: it knows the sentences code wrote."""
+    return check_numbers(text, file, records, stated_relations(text, records)).findings
+
+
 def test_no_sentence_overclaims_and_the_numeric_check_finds_nothing_in_any() -> None:
     records = _folds()
     proposals = (("compare", 1, 3), ("difference", 1, 3, 4), ("share", 5, 6, 7), ("share", 7, 5, 6))
@@ -192,7 +198,7 @@ def test_no_sentence_overclaims_and_the_numeric_check_finds_nothing_in_any() -> 
         assert isinstance(found, Related)
         for word in ("significant", "better", "outperform"):
             assert word not in found.sentence
-        assert check_numbers(found.sentence, "conclusions.md", records).findings == ()
+        assert _findings(found.sentence, "conclusions.md", records) == ()
 
 
 # results.md
@@ -227,7 +233,7 @@ def test_results_md_says_what_was_done_and_answers_within_the_scope() -> None:
         "from one execution (r002).\n"
     )
     check_results(text, records)
-    assert check_numbers(text, "results.md", records).findings == ()
+    assert _findings(text, "results.md", records) == ()
 
 
 def test_the_scope_says_when_there_is_more_than_one_execution() -> None:

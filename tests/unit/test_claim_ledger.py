@@ -370,6 +370,11 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     stale = {"stale_evidence", "evidence_in_doubt", "retracted_source"}
     # M3-10: the project's own claims.
     own = {"outside_scope", "scope_not_checked", "parent_not_verified", "no_relation"}
+    # M3-10: why a check reached no verdict or a partial one, and a number whose
+    # sentence does not say plainly what it belongs to.
+    own |= {"partial_support", "check_failed", "reference_failed"}
+    own |= {f"{field}_not_attributed" for field in ("model", "dataset", "split", "measure")}
+    own |= {"comparison_not_checked", "negated_number"}
     expected = (
         {flag.value for flag in ScopeFlag}
         | listed
@@ -379,7 +384,7 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
         | own
     )
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 27
+    assert len(Reason) == 36
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:

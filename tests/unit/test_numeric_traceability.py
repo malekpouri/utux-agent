@@ -52,7 +52,7 @@ def _results(body: str) -> str:
 
 
 def test_the_check_has_a_version() -> None:
-    assert CHECK == "numeric_check@1"
+    assert CHECK == "numeric_check@2"
 
 
 def test_results_md_as_utux_writes_it_has_no_finding() -> None:

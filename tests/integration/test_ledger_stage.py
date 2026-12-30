@@ -398,6 +398,163 @@ def test_the_command_lists_each_claim_that_is_not_verified(
     assert f"utux review {project} CLAIM STATUS" in said
 
 
+# Nothing that was not checked is silent
+
+
+def _said(project: Path, *arguments: str) -> str:
+    result = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"}).invoke(
+        app, [arguments[0], str(project), *arguments[1:]]
+    )
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+
+
+def test_a_statement_that_could_not_be_read_is_named_everywhere_and_backs_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_workflow(project, _services(project))
+    before = _of(project, ClaimType.LITERATURE)
+    assert before
+    assert "Result: complete" in _said(project, "status")
+    lost = before[0].text
+
+    def unreadable(path: Path) -> WorkflowServices:
+        ran = _services(path, ())
+        _provider(ran).steps.unreadable = (lost,)
+        return ran
+
+    monkeypatch.setattr(cli, "services_for_run", unreadable)
+    said = _said(project, "run", "--from", "writing")
+    report = " ".join((project / "verification.md").read_text(encoding="utf-8").split())
+    for text in (said, _said(project, "status"), report):
+        assert "Result: incomplete" in text
+        assert "Not checked: 1" in text
+        assert "claim_extraction_failed" in text
+        assert lost in text
+        assert "Invented words" in text
+    # The writer takes its claims from the ledger, and nothing of the statement is there.
+    assert lost not in {e.text for e in read_ledger(project).values()}
+    # Once it can be read, it is checked, and nothing is left to say.
+    run_workflow(project, _services(project, ()), from_stage=Stage.WRITING)
+    assert lost in {e.text for e in _of(project, ClaimType.LITERATURE)}
+    assert project_status(project).unchecked == ()
+    assert "Not checked" not in (project / "verification.md").read_text(encoding="utf-8")
+
+
+def test_a_scope_check_that_failed_makes_the_result_incomplete(project: Path) -> None:
+    ran = _from_method(project)
+    _provider(ran).steps.invalid_scope = True
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (left,) = project_status(project).unchecked
+    assert left.reason == "scope_not_checked"
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    assert "Result: incomplete" in report
+    assert "Not checked: 1" in report
+
+
+# What the scope step is asked
+
+
+def test_a_failed_scope_call_is_made_once_more(project: Path) -> None:
+    ran = _from_method(project)
+    _provider(ran).steps.scope_outages = 1
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    assert {e.status for e in _of(project, ClaimType.RESULT)} == {ClaimStatus.VERIFIED}
+    assert _provider(ran).steps.asked.count("s4") == 2
+
+
+def test_two_failed_scope_calls_leave_the_claim_unchecked(project: Path) -> None:
+    ran = _from_method(project)
+    _provider(ran).steps.scope_outages = 9
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = _of(project, ClaimType.RESULT)
+    assert claim.reasons == (Reason.SCOPE_NOT_CHECKED,)
+    assert _provider(ran).steps.asked.count("s4") == 2
+
+
+def test_a_sentence_of_only_the_scopes_names_is_inside_without_a_call(project: Path) -> None:
+    inside = (
+        "On synthetic_line, the mean score on the test split was [R0001] for linear and [R0002] "
+    )
+    ran = _from_method(project, _findings(f"{inside}for constant."))
+    _provider(ran).steps.broader = ("synthetic_line",)
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    claims = _of(project, ClaimType.RESULT)
+    assert len(claims) == 2
+    assert all(e.text.startswith("On synthetic_line") for e in claims)
+    assert {e.status for e in claims} == {ClaimStatus.VERIFIED}
+    assert _provider(ran).steps.scoped == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "On all data, the score of linear was [R0001].",
+        "On patients, the score of linear was [R0001].",
+        "On other_line, the score of linear was [R0001].",
+        "The score of linear is always [R0001].",
+    ],
+)
+def test_a_sentence_with_any_other_word_is_asked_about(project: Path, text: str) -> None:
+    ran = _from_method(project, _findings(text))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = _of(project, ClaimType.RESULT)
+    assert claim.text.startswith(text.split("[")[0])
+    assert len(_provider(ran).steps.scoped) == 1
+
+
+def test_a_sentence_code_wrote_is_one_claim_and_is_not_asked_about(project: Path) -> None:
+    answer = {"done": "Two fits.", "text": "The score of linear was [R0001].", "answer": [COMPARE]}
+    ran = _from_method(project, Raw("analyst", json.dumps(answer)), _relations(COMPARE))
+    _provider(ran).steps.broader = ("was greater than",)
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (derived,) = _of(project, ClaimType.DERIVED)
+    assert derived.text in (project / "results.md").read_text(encoding="utf-8")
+    assert derived.text in (project / "conclusions.md").read_text(encoding="utf-8")
+    results = _of(project, ClaimType.RESULT)
+    # One claim for each of its two numbers, and one for the other sentence.
+    assert [e.text for e in results].count(derived.text) == 2
+    assert len(results) == 3
+    assert {e.status for e in (*results, derived)} == {ClaimStatus.VERIFIED}
+    assert _provider(ran).steps.scoped == []
+    # A second check changes nothing.
+    run_workflow(project, services(project, (_relations(COMPARE),)), from_stage=Stage.WRITING)
+    assert [e.id for e in _of(project, ClaimType.RESULT)] == [e.id for e in results]
+
+
+# A number and its model
+
+
+def test_an_inverted_result_is_contradicted_and_the_report_says_what_the_run_did(
+    project: Path,
+) -> None:
+    ran = _from_method(
+        project, _findings("The score was [R0001] for constant and [R0002] for linear.")
+    )
+    assert run_workflow(project, ran, from_stage=Stage.METHODOLOGY).finished
+    claims = _of(project, ClaimType.RESULT)
+    assert len(claims) == 2
+    assert {(e.status, e.reasons) for e in claims} == {
+        (ClaimStatus.CONTRADICTED, (Reason.CONTEXT_MISMATCH,))
+    }
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    assert "blocked" not in report
+    assert "2 numbers contradict their result records" in report
+
+
+def test_a_number_no_pattern_ties_waits_for_a_person(project: Path) -> None:
+    ran = _from_method(project, _findings("The linear and constant fits gave [R0001]."))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = _of(project, ClaimType.RESULT)
+    assert claim.text.startswith("The linear and constant fits")
+    assert (claim.status, claim.reasons) == (
+        ClaimStatus.UNVERIFIED,
+        (Reason.MODEL_NOT_ATTRIBUTED,),
+    )
+    assert claim.review_pending
+    assert _provider(ran).steps.scoped == []
+
+
 # Kill and resume (check 1 of M1)
 
 

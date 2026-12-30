@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from utux.core.workflow import WorkflowServices
+from utux.errors import ModelUnavailableError
 from utux.executors.scripted import ScriptedExecutor, ScriptedRun
 from utux.interfaces.model_provider import FinishReason, ModelRequest, ModelResponse, Usage
 from utux.verification.claims import load_claim_prompt
@@ -116,13 +117,19 @@ _SLOTS: dict[str, object] = {
 class VerifierSteps:
     """Synthetic answers of S1 to S5: each unit is one claim, and each is supported.
 
-    S4 calls a claim that holds one of the words `broader` broader than what
-    it is compared with. The steps asked are kept in `asked`.
+    S1 invents the excerpt of a unit that holds one of the words `unreadable`.
+    `scope_outages` is how many calls of S4 fail as an unavailable model. S4
+    calls a claim that holds one of the words `broader` broader than what it
+    is compared with. The steps asked are kept in `asked`, and the claims S4
+    was given in `scoped`.
     """
 
     def __init__(self) -> None:
         self.broader: tuple[str, ...] = ()
         self.invalid_scope = False
+        self.unreadable: tuple[str, ...] = ()
+        self.scope_outages = 0
+        self.scoped: list[str] = []
         self.asked: list[str] = []
         self._quote = ""
 
@@ -157,13 +164,18 @@ class VerifierSteps:
         unit = user.split("<text_unit>\n", 1)[1].split("\n</text_unit>", 1)[0]
         text = unit.split(" [@", 1)[0].removeprefix("- ")
         keys = list(dict.fromkeys(re.findall(r"@([\w:-]+)", unit)))
-        claim = {"text": text, "excerpt": text, "citations": keys, "kind": "finding"}
+        excerpt = "Invented words" if any(w in unit for w in self.unreadable) else text
+        claim = {"text": text, "excerpt": excerpt, "citations": keys, "kind": "finding"}
         return {"claims": [claim]}
 
     def _scope(self, user: str) -> object:
+        claim = user.split("<claim>\n", 1)[1].split("\n</claim>", 1)[0]
+        self.scoped.append(claim)
+        if self.scope_outages:
+            self.scope_outages -= 1
+            raise ModelUnavailableError("synthetic outage")
         if self.invalid_scope:
             return {"claim": _SLOTS, "evidence": []}
-        claim = user.split("<claim>\n", 1)[1].split("\n</claim>", 1)[0]
         pairs = re.findall(r'<passage pair="(\d+)">', user)
         if not any(word in claim for word in self.broader):
             return {"claim": _SLOTS, "evidence": [{"pair": p, **_SLOTS} for p in pairs]}
