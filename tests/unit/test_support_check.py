@@ -20,7 +20,7 @@ from utux.errors import AssessorConfigError, BudgetExhaustedError, ModelProvider
 from utux.events.log import EventLog
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
 from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
-from utux.schemas.claim_ledger import CheckedText, ClaimLedgerEntry, ClaimStatus, Reason
+from utux.schemas.claim_ledger import CheckedText, ClaimLedgerEntry, ClaimStatus, Confidence, Reason
 from utux.schemas.common import Tier
 from utux.schemas.event import EventType
 from utux.schemas.project_config import ProjectConfig
@@ -500,7 +500,7 @@ def test_an_entry_without_reasons_never_reads_as_a_contradiction_unless_it_is_on
     """An entry of a run before `partial_support` existed has none, and is kept (M3-10)."""
     verify_units(project, [_unit()], CITATIONS, _Caller(ALL))
     (entry,) = _ledger(project)
-    old = entry.model_copy(update={"status": status, "reasons": (), "confidence": "low"})
+    old = entry.model_copy(update={"status": status, "reasons": (), "confidence": Confidence.LOW})
     assert reasons_text(old) == shown
     (line,) = [x for x in claims_text({old.id: old}) if x.startswith("Not verified")]
     assert f"({status.value}: {shown})" in line

@@ -115,20 +115,26 @@ A sentence is one of these:
 
 ### Attribution
 
-M3-10; `utux.verification.attribution`. A sentence that names two models can
-hold the right numbers for the wrong ones. So where it names two or more
-models, datasets or splits, a fixed pattern must tie each number to its own.
-Tied to another, the number is a `context_mismatch`. With no pattern, or with
-two that disagree, it is undecided. It is never passed by default.
+M3-10; `utux.verification.attribution`. A sentence can hold the right numbers
+for the wrong models. So when the records in scope are of two or more models,
+a fixed pattern must tie each number to its own model, whether the sentence
+names two models, one or none. In scope are the records of the current
+execution and those the text cites. With one model in scope, a sentence need
+not name it. A dataset or a split must be tied where the sentence names two or
+more. Tied to another, the number is a `context_mismatch`. With no pattern, or
+with two that disagree, it is undecided. It is never passed by default.
 
 | What | The patterns; N is a number with its marker |
 | --- | --- |
-| Model | "N for M", "N by M", "N (M)", "M (N)", "M: N", "M reached N" and like verbs, a second "and M N" with the verb left out, "the accuracy of M was N", and two lists of equal length with "respectively" |
+| Model | "N for M", "N by M", "N (M)", "M (N)", "M: N", "M reached N" and like verbs, a second "and M N" with the verb left out, "the accuracy of M was N", "For M, the mean accuracy was N", "difference (A minus B) was N", a table row that names one model, one spread right after its number ("N ± N", "N, with a standard deviation of N"), and two lists of equal length with "respectively" |
 | Folds won | "M won N", "M was more accurate in N", "M had the higher accuracy in N", "higher accuracy for M was N", "N were won by M", "tied in N". Such a count always needs one |
 | Dataset, split | "N on D", "N in D", "On D, ... N" up to the next one named, and "respectively" |
 | Mean, spread | A record of a standard deviation needs those words, or "±", before its number; a record of anything else must not have them |
 
-"A minus B" is one name, a third beside A and B.
+"A minus B" is one name, a third beside A and B. The last word of a name, such
+as "tree" for `decision_tree`, stands for it when no other model's name has
+that word, and when the words beside it make no other name of it, as in "tree
+ensemble".
 
 **Comparisons.** A sentence with "than", "higher", "best", "won", "behind"
 and the like is undecided. It passes only when a relation that code computed
@@ -143,18 +149,16 @@ same direction. "Better" and "worse" never pass.
 again and must be the same, word for word, so one that was edited, or whose
 records changed, is read like any other.
 
-A property test runs every accepted form with the two names swapped, and none
-of its numbers may be verified (`tests/unit/test_attribution.py`).
+A property test runs every accepted form with the two names swapped, with the
+other model's short name, and with no known name. None of the numbers that are
+then wrong or unnamed may be verified (`tests/unit/test_attribution.py`).
 
 **Limits.** The check reads one sentence at a time and knows only the names in
-the records and its own lists. It does not see:
-- a sentence that names no model, or says "it" or "the former", after one
-  that does;
-- a short name that is no record's, such as "the tree". A number given to it
-  can pass, if the sentence names the right model too;
-- the header of a table's column;
-- a comparison or a negation in words that are not on the lists, such as
-  "fell to".
+the records and its own lists.
+- Right sentences are often undecided: one that names its model only in the
+  sentence before, a table with the models as column headers, or free wording.
+- A comparison in words that are not on the lists, such as "fell to", is not
+  seen. The number is still tied to its own model.
 
 ### Consistency
 
