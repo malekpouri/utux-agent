@@ -45,6 +45,7 @@ REQUEST_FIELDS = [
     "execution",
     "finding",
     "question",
+    "note",
     "requested_by",
     "requested_at",
 ]
@@ -152,8 +153,8 @@ def test_request_names_the_exact_version_to_approve() -> None:
 
 
 def test_every_request_field_is_required() -> None:
-    # `finding` and `question` came with M3-08; requests written before stay valid.
-    for field in [f for f in REQUEST_FIELDS if f not in ("finding", "question")]:
+    # `finding` and `question` came with M3-08, `note` with M3-09; older requests stay valid.
+    for field in [f for f in REQUEST_FIELDS if f not in ("finding", "question", "note")]:
         document = read_valid(REQUEST, "method_gate.json")
         del document[field]
         assert problems(ApprovalRequest, document) == [(field, "missing")]

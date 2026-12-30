@@ -547,3 +547,38 @@ def test_a_refused_run_leaves_no_record(project: Path) -> None:
     code = CliRunner().invoke(app, ["run", str(project)]).exit_code
     assert code == 1
     assert not (project / ".utux" / "run-records").exists()
+
+
+# What the person is told at the idea gate (M3-09a)
+
+
+def test_the_idea_gate_shows_the_question_beside_the_chosen_idea(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(tmp_path / "guided")
+    code, output = _utux(monkeypatch, "run", str(project))
+    assert code == 3
+    idea = (project / "idea.md").read_text(encoding="utf-8").splitlines()
+    (title,) = [line for line in idea if line.startswith("## Chosen idea: ")]
+    asked = f"Your question: {' '.join(QUESTION.split())}"
+    chosen = f"The chosen idea: {title.removeprefix('## Chosen idea: ')}"
+    _, status = _utux(monkeypatch, "status", str(project))
+    for said in (output, status):
+        assert asked in said
+        assert chosen in said
+    request = load_approval_request(project / "approvals" / "a-000001.request.json")
+    assert request.note == f"{asked}\n{chosen}"
+
+
+def test_a_route_back_to_ideation_is_printed_and_shown_by_status(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = (*IDEA, *CLOSE_SAME, *IDEA, *CLEAR, METHOD, CODE)
+    monkeypatch.setattr(cli, "services_for_run", lambda p: _services(p, replies))
+    runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"})
+    ran = runner.invoke(app, ["run", str(project)])
+    assert ran.exit_code == 0, ran.output
+    status = runner.invoke(app, ["status", str(project)])
+    for said in (ran.output, status.output):
+        assert "Route back from literature to ideation (1 of at most 2)" in said
+        assert "doi:10.0000/w1" in said

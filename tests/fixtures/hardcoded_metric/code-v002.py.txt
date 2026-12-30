@@ -1,0 +1,126 @@
+import json
+import os
+import warnings
+
+import numpy as np
+from sklearn.datasets import load_breast_cancer
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
+
+# A convergence warning in any fit stops the run (success criterion of step 1).
+warnings.simplefilter('error', ConvergenceWarning)
+
+output_dir = os.environ['UTUX_OUTPUT_DIR']
+X, y = load_breast_cancer(return_X_y=True)
+n_samples = len(y)
+
+outer = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+test_folds = [test_idx for _, test_idx in outer.split(X, y)]
+if not np.array_equal(np.sort(np.concatenate(test_folds)), np.arange(n_samples)):
+    raise RuntimeError('every sample must be in exactly one outer test fold')
+
+inner = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+
+
+def nested_cv(estimator, grid):
+    records = []
+    for fold, test_idx in enumerate(test_folds):
+        train_idx = np.setdiff1d(np.arange(n_samples), test_idx)
+        search = GridSearchCV(estimator, grid, scoring='accuracy', refit=True,
+                              cv=inner, error_score='raise')
+        search.fit(X[train_idx], y[train_idx])
+        predictions = search.predict(X[test_idx])
+        n_correct = int(np.sum(predictions == y[test_idx]))
+        records.append({
+            'fold': fold,
+            'selected': dict(search.best_params_),
+            'n_correct': n_correct,
+            'n_test': int(len(test_idx)),
+            'accuracy': n_correct / len(test_idx),
+        })
+    return records
+
+
+# Step 1: logistic regression
+logistic = Pipeline([
+    ('scaler', StandardScaler()),
+    ('model', LogisticRegression(solver='lbfgs', max_iter=10000, random_state=0)),
+])
+logistic_grid = {'model__C': [float(10.0 ** k) for k in np.arange(-4.0, 4.5, 0.5)]}
+lr_records = nested_cv(logistic, logistic_grid)
+
+# Step 2: decision tree (ccp_alpha is the outer loop of the grid order, then max_depth)
+tree_grid = [
+    {'ccp_alpha': [alpha], 'max_depth': [depth]}
+    for alpha in [0.05, 0.02, 0.01, 0.005, 0.001, 0.0]
+    for depth in [1, 2, 3, 4, 5, 6, 8, None]
+]
+tree_records = nested_cv(DecisionTreeClassifier(random_state=0), tree_grid)
+
+lr_acc = np.array([r['accuracy'] for r in lr_records])
+tree_acc = np.array([r['accuracy'] for r in tree_records])
+lr_mean = float(np.mean(lr_acc))
+lr_std = float(np.std(lr_acc, ddof=1))
+tree_mean = float(np.mean(tree_acc))
+tree_std = float(np.std(tree_acc, ddof=1))
+
+# Step 3: paired comparison
+differences = lr_acc - tree_acc
+diff_mean = float(np.mean(differences))
+diff_std = float(np.std(differences, ddof=1))
+lr_correct = np.array([r['n_correct'] for r in lr_records])
+tree_correct = np.array([r['n_correct'] for r in tree_records])
+wins = int(np.sum(lr_correct > tree_correct))
+ties = int(np.sum(lr_correct == tree_correct))
+losses = int(np.sum(lr_correct < tree_correct))
+if wins + ties + losses != len(test_folds):
+    raise RuntimeError('win, tie and loss counts do not sum to the number of folds')
+if abs(diff_mean - (lr_mean - tree_mean)) > 1e-12:
+    raise RuntimeError('mean difference does not match the difference of the means')
+verdict = 'supported' if diff_mean > 0 else 'not supported'
+
+
+def entry(metric, value, unit, model, tolerance):
+    return {'metric': metric, 'value': value, 'unit': unit, 'dataset': 'breast_cancer',
+            'model': model, 'split': 'cv5', 'tolerance': tolerance}
+
+
+lr_name = 'logistic_regression'
+tree_name = 'decision_tree'
+pair_name = 'logistic_regression_minus_decision_tree'
+entries = [
+    entry('accuracy_logistic_regression_nested_mean', lr_mean, 'score', lr_name, 0.005),
+    entry('accuracy_logistic_regression_nested_std', lr_std, 'score', lr_name, 0.005),
+    entry('accuracy_decision_tree_nested_mean', tree_mean, 'score', tree_name, 0.005),
+    entry('accuracy_decision_tree_nested_std', tree_std, 'score', tree_name, 0.005),
+    entry('accuracy_difference_lr_minus_tree_mean', diff_mean, 'score', pair_name, 0.005),
+    entry('accuracy_difference_lr_minus_tree_std', diff_std, 'score', pair_name, 0.005),
+    entry('folds_won_logistic_regression', wins, 'folds', pair_name, 0),
+    entry('folds_tied', ties, 'folds', pair_name, 0),
+    entry('folds_won_decision_tree', losses, 'folds', pair_name, 0),
+]
+
+with open(os.path.join(output_dir, 'metrics.json'), 'w') as handle:
+    json.dump({'schema_version': 1, 'entries': entries}, handle, indent=2)
+
+details = {
+    'outer_test_indices': [idx.tolist() for idx in test_folds],
+    'logistic_regression_folds': lr_records,
+    'decision_tree_folds': tree_records,
+    'paired_differences': differences.tolist(),
+    'hypothesis': verdict,
+    'note': 'Descriptive for this one outer split, these grids and this dataset; no claim of significance or stability.',
+}
+with open(os.path.join(output_dir, 'details.json'), 'w') as handle:
+    json.dump(details, handle, indent=2)
+
+for name, records in ((lr_name, lr_records), (tree_name, tree_records)):
+    for record in records:
+        print(name, record)
+for item in entries:
+    print(item['metric'], item['value'])
+print('hypothesis:', verdict)

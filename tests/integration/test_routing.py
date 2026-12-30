@@ -24,6 +24,7 @@ from workflow_scripts import (
     switch_gates_off,
 )
 
+from utux.core.status import project_status
 from utux.core.workflow import (
     DEFAULT_RETRY_CAP,
     WorkflowServices,
@@ -72,6 +73,13 @@ def _services(
     return run_services, provider
 
 
+def _reporting(value: float) -> ScriptedRun:
+    """A passing run whose one metric, r2, has this value."""
+    metrics = json.loads(METRICS)
+    metrics["entries"][0]["value"] = value
+    return ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": json.dumps(metrics).encode()})
+
+
 def _events(project: Path, kind: EventType) -> list[Event]:
     return [e for e in EventLog(project / "events.jsonl") if e.type is kind]
 
@@ -116,6 +124,7 @@ def test_a_failed_run_routes_back_to_implementation_with_the_finding(project: Pa
         "finding": "run_failed",
         "attempt": 1,
         "cap": DEFAULT_RETRY_CAP,
+        "evidence": "run r001 ended with exit status 1",
     }
     # The finding is passed to the stage as input.
     assert "run_failed" in provider.of("implementer")[1].messages[-1].content
@@ -132,6 +141,9 @@ def test_a_missing_metric_routes_back_to_methodology(project: Path) -> None:
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert (route.data["to_stage"], route.data["finding"]) == ("methodology", "metric_missing")
     assert "metric_missing" in provider.of("methodologist")[1].messages[-1].content
+    assert (
+        route.data["evidence"] == "method.md names accuracy, and run r001 reported no such metric"
+    )
     assert (project / "method.md").read_text(encoding="utf-8") == rendered(
         "Fit a line, second version", ("r2",)
     )
@@ -329,23 +341,103 @@ def test_a_metric_value_hard_coded_in_the_code_routes_back_to_implementation(
     project: Path,
 ) -> None:
     switch_gates_off(project)
-    # The scripted metrics report r2 = 0.97 with tolerance 0.005: two decimals.
-    hard_coded = "import json, os\nr2 = 0.97\nprint(json.dumps({'r2': r2}))\n"
+    # The scripted metrics report r2 = 0.97.
+    hard_coded = "import json, os\nprint(json.dumps({'metric': 'r2', 'value': 0.97}))\n"
     run_services, provider = _services(project, (METHOD, hard_coded, CODE_FIXED), [PASSED, PASSED])
     outcome = run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert (route.data["to_stage"], route.data["finding"]) == ("implementation", "hardcoded_metric")
-    assert "hardcoded_metric" in provider.of("implementer")[1].messages[-1].content
+    evidence = "r2 (R0001) is 0.97, and code/main.py line 2 gives the value 0.97"
+    assert route.data["evidence"] == evidence
+    # The implementer gets the evidence and its own code, to change as little as it can.
+    asked = provider.of("implementer")[1].messages
+    assert "hardcoded_metric" in asked[-1].content
+    assert evidence in asked[-1].content
+    assert hard_coded in asked[-1].content
+    assert "smallest change" in asked[0].content
+    assert "hardcoded_metric" not in provider.of("implementer")[0].messages[-1].content
     assert [r.run_id for r in outcome.results] == ["r002"]
 
 
-def test_a_value_within_the_rounding_counts_as_hard_coded(project: Path) -> None:
+def test_a_rounded_value_written_into_the_code_routes_back(project: Path) -> None:
     switch_gates_off(project)
-    hard_coded = "r2 = 0.9704\n"
-    run_services, _ = _services(project, (METHOD, hard_coded, CODE_FIXED), [PASSED, PASSED])
+    run_services, _ = _services(
+        project,
+        (METHOD, "r2 = 0.9737\n", CODE_FIXED),
+        [_reporting(0.9736686849868033), PASSED],
+    )
     run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert route.data["finding"] == "hardcoded_metric"
+    assert route.data["evidence"] == (
+        "r2 (R0001) is 0.9736686849868033, and code/main.py line 1 has the number 0.9737"
+    )
+
+
+def test_ordinary_constants_do_not_route_back(project: Path) -> None:
+    switch_gates_off(project)
+    code = "folds = 5\nseed = 0\nties = [n for n in () if n > 0]\n"
+    run_services, _ = _services(project, (METHOD, code), [_reporting(5)])
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    assert _events(project, EventType.ROUTE_BACK) == []
+
+
+# The person is told about a route back
+
+
+def test_a_route_back_is_shown_when_it_happens_and_in_the_next_request(project: Path) -> None:
+    shown: list[str] = []
+    run_services, _ = _services(project, (METHOD, CODE, CODE_FIXED), [FAILED])
+    run_services.route_shown = shown.append
+    with pytest.raises(RunPausedError) as method_gate:
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    _answer(project, method_gate.value.approval_id, "approve")
+    with pytest.raises(RunPausedError) as plan_gate:
+        resume_workflow(project, run_services)
+    first = load_approval_request(
+        project / "approvals" / f"{plan_gate.value.approval_id}.request.json"
+    )
+    assert (first.note, shown) == (None, [])
+    _answer(project, plan_gate.value.approval_id, "approve")
+    with pytest.raises(RunPausedError) as again:
+        resume_workflow(project, run_services)
+    (text,) = shown
+    assert "from experiment to implementation (1 of at most 2)" in text
+    assert "run r001 ended with exit status 1" in text
+    path = project / "approvals" / f"{again.value.approval_id}.request.json"
+    assert load_approval_request(path).note == text
+    assert text in str(again.value)
+    status = project_status(project)
+    assert status.run is not None
+    assert status.run.route_backs == (text,)
+    # Asking again, with nothing answered, says it again.
+    with pytest.raises(RunPausedError, match="exit status 1"):
+        resume_workflow(project, run_services)
+    # Once a request has told it, later requests do not repeat it.
+    _answer(project, again.value.approval_id, "reject")
+    replies, _ = _services(project, (CODE,), [])
+    with pytest.raises(RunPausedError) as last:
+        resume_workflow(project, replies)
+    note = load_approval_request(
+        project / "approvals" / f"{last.value.approval_id}.request.json"
+    ).note
+    assert note is not None
+    assert "exit status 1" not in note
+    assert "Synthetic feedback." in note
+
+
+def test_the_retry_limit_request_says_what_was_found(project: Path) -> None:
+    switch_gates_off(project)
+    replies = (METHOD,) + (CODE,) * (DEFAULT_RETRY_CAP + 1)
+    services, _ = _services(project, replies, [FAILED] * (DEFAULT_RETRY_CAP + 1))
+    with pytest.raises(RunPausedError) as caught:
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
+    note = load_approval_request(
+        project / "approvals" / f"{caught.value.approval_id}.request.json"
+    ).note
+    assert note is not None
+    assert "No route back from experiment to implementation" in note.splitlines()[-1]
+    assert "run r003 ended with exit status 1" in note.splitlines()[-1]
 
 
 def test_a_computed_value_is_not_a_finding(project: Path) -> None:

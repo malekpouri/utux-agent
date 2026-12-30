@@ -76,7 +76,7 @@ def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
     calls = _events(project, EventType.MODEL_CALL)
     assert [e.prompt_version for e in calls] == [
         "methodologist@5",
-        "implementer@4",
+        "implementer@5",
         "analyst@5",
     ]
 
@@ -221,6 +221,7 @@ def test_a_rejection_reruns_the_stage_with_the_feedback_as_input(project: Path) 
         "finding": "rejected_at_gate",
         "attempt": 1,
         "cap": 2,
+        "evidence": f"{first.value.approval_id} was rejected with the feedback: {FEEDBACK}",
     }
 
 

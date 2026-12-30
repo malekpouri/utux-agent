@@ -270,9 +270,11 @@ def test_supplied_code_passes_the_experiment_plan_gate(project: Path) -> None:
 
 
 def test_supplied_code_passes_the_checks_after_the_analysis(project: Path) -> None:
-    # The scripted run reports r2 0.97, which this code writes as a literal.
+    # The scripted run reports r2 0.97, which this code gives as the value.
     _write(project, "method.md", "code/main.py")
-    (project / "code" / "main.py").write_text("r2 = 0.97\n", encoding="utf-8")
+    (project / "code" / "main.py").write_text(
+        "row = {'metric': 'r2', 'value': 0.97}\n", encoding="utf-8"
+    )
     run_workflow(project, services(project, (CODE,), runs=2), supplied_by="jane")
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert route.data["finding"] == "hardcoded_metric"
@@ -540,7 +542,7 @@ def test_an_edit_not_yet_recorded_is_kept_too(project: Path) -> None:
 
 def test_two_files_kept_in_one_run_do_not_replace_each_other(project: Path) -> None:
     _write(project, "inputs/question.md")
-    literal = "r2 = 0.97\n"  # routed back once, so the stage writes twice
+    literal = "row = {'value': 0.97}\n"  # routed back once, so the stage writes twice
     edits = iter(("synthetic = 'first'\n", "synthetic = 'second'\n"))
 
     def edit(node: str) -> None:
