@@ -59,6 +59,15 @@ First stage: methodology (entry stage: literature).
 Not run: literature: novelty is not tested.
 ```
 
+When the run goes back to an earlier stage, a line says so, with the evidence:
+
+```text
+Route back from experiment to implementation (1 of at most 2): the code did not run to its end. Evidence: run r001 ended with exit status 1
+```
+
+At the idea gate, `utux run` and `utux status` show your question beside the
+title of the chosen idea, so that you see when the idea asks something else.
+
 Before a run that starts at `ideation` or `literature`, it also says what these
 stages send and may cost, and how to skip them. Nothing is sent before this:
 

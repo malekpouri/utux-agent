@@ -413,7 +413,7 @@ stage events and makes no commit.
 | Finding | When | Routed back to |
 | --- | --- | --- |
 | `run_failed` | the execution run's exit status is not zero, or a limit stopped it | `implementation` |
-| `hardcoded_metric` | the value of a result record, rounded to the decimals its tolerance implies, appears as a numeric literal in `code/main.py` | `implementation` |
+| `hardcoded_metric` | a metric's value is written into `code/main.py` as a number ([below](#a-metric-written-into-the-code)) | `implementation` |
 | `metric_missing` | a metric that `method.md` names has no result record of the run | `methodology` |
 
 Before that, a generated idea with a close match on the same data goes back
@@ -422,15 +422,36 @@ from the literature review to `ideation` with the finding
 Every loop below has its own retry cap, and every call counts against the
 budget.
 
-The check for a hard-coded metric parses the code, never runs it, and
-compares every int and float literal with each recorded value, both rounded
-to the decimals that the record's tolerance implies (a tolerance of 0.005
-gives two). It is a heuristic that catches only the plain case of a value
-written into the code; a value assembled from parts, or read from a file
-the code wrote, passes it. The reviewer (M3) and the negative control of
-the benchmark (M4) are the stronger checks. A literal such as `1` can match
-a metric whose value is 1.0; the run is then sent back, and the cap still
-applies.
+The person is told of every route back: `utux run` prints it when it happens,
+with the two stages, the finding in words, the evidence, the attempt and the
+cap. `utux status` lists the route backs of the run, and the next approval
+request repeats them in its `note`. The evidence is also in the `route_back`
+event. The stage that runs again gets the finding and the evidence, and the
+implementer also the code of the previous attempt, with the instruction to make
+the smallest change that corrects it.
+
+### A metric written into the code
+
+The check parses the code and never runs it. A number in the code is a finding
+when one of these holds for a result record:
+
+- it is given as a metric's value, as `"value": 0.97`, `value=0.97` or
+  `row["value"] = 0.97`, and is the recorded value, whatever its digits;
+- it has at least three significant digits, and the recorded value rounded to
+  the number's own precision is that number: 0.9737 for 0.97366868. The zeros
+  that end a whole number, as in 100 or 10.0, do not count as digits.
+
+So seeds, fold numbers, small counts, grid values and confidence levels such as
+0.95 are no finding. The evidence names the record, the number and its line.
+
+Known limits:
+
+- A short value that reaches the metric another way is missed: `acc = 0.97`
+  and then `"value": acc`, or `entry("r2", 0.97)`. So is a value built from
+  parts or read from a file. The reviewer (M3-13) and the negative control of
+  the benchmark (M4) are the stronger checks.
+- An ordinary number of three digits or more can still equal a metric, for
+  example a check that the table has 569 rows beside a metric that counts them.
 
 `method.md` names each metric on a line of exactly this form:
 
