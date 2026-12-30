@@ -460,3 +460,56 @@ def test_a_computed_value_is_not_a_finding(project: Path) -> None:
     run_services, _ = _services(project, (METHOD, computed), [PASSED])
     run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     assert _events(project, EventType.ROUTE_BACK) == []
+
+
+# A route back that is over
+
+
+def _route_lines(project: Path) -> tuple[str, ...]:
+    run = project_status(project).run
+    assert run is not None
+    return run.route_backs
+
+
+def test_status_marks_a_route_back_as_resolved_by_the_run_that_passed(project: Path) -> None:
+    switch_gates_off(project)
+    run_services, _ = _services(project, (METHOD, CODE, CODE_FIXED), [FAILED, PASSED])
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    (line,) = _route_lines(project)
+    assert line.startswith("Route back from experiment to implementation (1 of at most 2)")
+    assert line.endswith("Resolved: run r002 passed the check")
+
+
+def test_every_route_back_before_the_passing_run_is_resolved(project: Path) -> None:
+    switch_gates_off(project)
+    run_services, _ = _services(project, (METHOD, CODE, CODE_FIXED, CODE), [FAILED, FAILED, PASSED])
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    lines = _route_lines(project)
+    assert len(lines) == 2
+    assert all(line.endswith("Resolved: run r003 passed the check") for line in lines)
+
+
+def test_a_route_back_is_not_resolved_before_the_check_passes(project: Path) -> None:
+    switch_gates_off(project)
+    replies = (METHOD,) + (CODE,) * (DEFAULT_RETRY_CAP + 1)
+    run_services, _ = _services(project, replies, [FAILED] * (DEFAULT_RETRY_CAP + 1))
+    with pytest.raises(RunPausedError):
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    lines = _route_lines(project)
+    assert len(lines) == DEFAULT_RETRY_CAP + 1
+    assert not any("Resolved" in line for line in lines)
+
+
+def test_a_rejection_is_resolved_by_the_approval_of_the_next_version(project: Path) -> None:
+    run_services, _ = _services(project, (METHOD, METHOD_NAMING_R2, CODE), [])
+    with pytest.raises(RunPausedError) as first:
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    _answer(project, first.value.approval_id, "reject")
+    with pytest.raises(RunPausedError) as second:
+        resume_workflow(project, run_services)
+    assert "Resolved" not in _route_lines(project)[0]
+    _answer(project, second.value.approval_id, "approve")
+    with pytest.raises(RunPausedError):
+        resume_workflow(project, run_services)
+    (line,) = _route_lines(project)
+    assert line.endswith(f"Resolved: {second.value.approval_id} was approved")

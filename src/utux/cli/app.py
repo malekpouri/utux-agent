@@ -12,7 +12,14 @@ from typing import Annotated
 import typer
 
 from utux import __version__
-from utux.budget.accounting import CostReport, CostTotals, project_cost_report, remaining, usd
+from utux.budget.accounting import (
+    CostReport,
+    CostTotals,
+    project_cost_report,
+    remaining,
+    shown_usd,
+    usd,
+)
 from utux.cli.cache import cache_app
 from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
@@ -234,7 +241,7 @@ def model_ping(
     cost = (
         "cost unknown: the provider reported none"
         if ping.response.cost_usd is None
-        else f"cost {_decimal(ping.response.cost_usd)} USD"
+        else f"cost {shown_usd(usd(ping.response.cost_usd))} USD"
     )
     typer.echo(
         f"{ping.response.model} answered through {ping.provider}: "
@@ -244,11 +251,6 @@ def model_ping(
 
 def _count(number: int, word: str) -> str:
     return f"{number} {word}" if number == 1 else f"{number} {word}s"
-
-
-def _decimal(value: float) -> str:
-    """Write a cost without an exponent, as precise as the float was given."""
-    return format(Decimal(repr(value)), "f")
 
 
 @app.command("cost")
@@ -281,10 +283,10 @@ def _cost_lines(report: CostReport) -> list[str]:
     left = (
         "exhausted"
         if total.known_cost_usd >= limit
-        else f"{_money(remaining(total, limit))} USD left"
+        else f"{shown_usd(remaining(total, limit))} USD left"
     )
     lines = [
-        f"Known cost: {_money(total.known_cost_usd)} USD of a budget of {_money(limit)} USD "
+        f"Known cost: {shown_usd(total.known_cost_usd)} USD of a budget of {shown_usd(limit)} USD "
         f"({left})",
         f"Calls: {total.calls} made, {total.refused_calls} refused",
     ]
@@ -318,9 +320,9 @@ def _cost_lines(report: CostReport) -> list[str]:
 
 
 def _totals(totals: CostTotals, limit: Decimal | None) -> str:
-    parts = [f"{_money(totals.known_cost_usd)} USD"]
+    parts = [f"{shown_usd(totals.known_cost_usd)} USD"]
     if limit is not None:
-        parts[0] += f" of a budget of {_money(limit)} USD"
+        parts[0] += f" of a budget of {shown_usd(limit)} USD"
         if totals.known_cost_usd >= limit:
             parts.append("exhausted")
     parts.append(_count(totals.calls, "call"))
@@ -333,11 +335,6 @@ def _totals(totals: CostTotals, limit: Decimal | None) -> str:
     if totals.refused_calls:
         parts.append(f"{totals.refused_calls} refused")
     return ", ".join(parts)
-
-
-def _money(amount: Decimal) -> str:
-    """Write an amount without an exponent or trailing zeros."""
-    return format(amount.normalize(), "f")
 
 
 schema_app = typer.Typer(help="Work with the schemas of the file contracts.")
@@ -598,7 +595,7 @@ def _price(usd: Decimal | None, upper_usd: Decimal | None, unknown: tuple[str, .
     if usd is None or upper_usd is None:
         return "unknown price for " + ", ".join(unknown)
     return (
-        f"about {_money(usd)} USD, at most {_money(upper_usd)} USD, "
+        f"about {shown_usd(usd)} USD, at most {shown_usd(upper_usd)} USD, "
         "from the mean cost of past calls"
     )
 
@@ -941,13 +938,13 @@ def verify(
         price = (
             "unknown price for " + ", ".join(estimate.unknown_models)
             if estimate.usd is None
-            else f"about {estimate.usd.normalize()} USD from the mean cost of past calls"
+            else f"about {shown_usd(estimate.usd)} USD from the mean cost of past calls"
         )
         typer.echo(f"Estimated model calls: {estimate.calls} ({price}). This is an estimate.")
         upper = (
             " (unknown price)"
             if estimate.upper_usd is None
-            else f", about {estimate.upper_usd.normalize()} USD"
+            else f", about {shown_usd(estimate.upper_usd)} USD"
         )
         typer.echo(
             f"Upper bound, assuming one re-ask per step: {estimate.upper_calls} model calls"

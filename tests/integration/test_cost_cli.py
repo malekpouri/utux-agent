@@ -49,7 +49,7 @@ def test_cost_prints_totals_per_stage_and_per_actor(tmp_path: Path) -> None:
     result = runner.invoke(app, ["cost", str(_project(tmp_path))])
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
-    assert "Known cost: 0.2156021 USD of a budget of 0.25 USD (0.0343979 USD left)" in lines
+    assert "Known cost: 0.2156 USD of a budget of 0.25 USD (0.0344 USD left)" in lines
     assert "Calls: 13 made, 1 refused" in lines
     assert "Local, not billed: 2 calls" in lines
     assert "Failed, not billed: 3 calls (assumed: the provider rejected them)" in lines
@@ -112,7 +112,7 @@ def test_cost_defaults_to_the_current_directory(
     monkeypatch.chdir(_project(tmp_path))
     result = runner.invoke(app, ["cost"])
     assert result.exit_code == 0, result.output
-    assert "0.2156021 USD" in result.output
+    assert "0.2156 USD" in result.output
 
 
 def test_cost_of_a_directory_without_a_project_fails(tmp_path: Path) -> None:

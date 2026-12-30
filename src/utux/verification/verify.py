@@ -50,7 +50,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
-from utux.budget.accounting import project_cost_report, remaining, usd
+from utux.budget.accounting import project_cost_report, remaining, shown_usd, usd
 from utux.core.status import CLAIM_STATUS_ORDER
 from utux.errors import (
     CostEstimateError,
@@ -378,9 +378,9 @@ def _check_estimate(log: EventLog, estimate: CostEstimate, config: ProjectConfig
     elif estimate.usd is not None and estimate.usd > estimate.remaining_usd:
         reason = "estimate_exceeds_budget"
         message = (
-            f"utux verify did not start: it estimates {estimate.usd.normalize()} USD for "
-            f"{estimate.calls} model calls, more than the {estimate.remaining_usd} USD left of "
-            "the budget. The estimate is the mean cost of past calls, not a price"
+            f"utux verify did not start: it estimates {shown_usd(estimate.usd)} USD for "
+            f"{estimate.calls} model calls, more than the {shown_usd(estimate.remaining_usd)} USD "
+            "left of the budget. The estimate is the mean cost of past calls, not a price"
         )
     log.append(
         NewEvent(

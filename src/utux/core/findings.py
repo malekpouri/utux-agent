@@ -21,6 +21,9 @@ FINDINGS = (
     NO_FINDING,
 )
 
+AFTER_ANALYSIS = frozenset({RUN_FAILED, HARDCODED_METRIC, METRIC_MISSING})
+"""The findings of the check after the analysis, about an execution."""
+
 FINDING_TEXT = {
     RUN_FAILED: "the code did not run to its end",
     HARDCODED_METRIC: "a metric's value seems to be written into the code, not computed by it",

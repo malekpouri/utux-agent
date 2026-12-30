@@ -425,7 +425,9 @@ budget.
 The person is told of every route back: `utux run` prints it when it happens,
 with the two stages, the finding in words, the evidence, the attempt and the
 cap. `utux status` lists the route backs of the run, and the next approval
-request repeats them in its `note`. The evidence is also in the `route_back`
+request repeats them in its `note`. Once the stage ran again and the check
+passed, `utux status` ends the line with, for example, "Resolved: run r002
+passed the check"; for a rejection it names the approval that followed. The evidence is also in the `route_back`
 event. The stage that runs again gets the finding and the evidence, and the
 implementer also the code of the previous attempt, with the instruction to make
 the smallest change that corrects it.

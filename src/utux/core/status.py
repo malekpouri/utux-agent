@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from utux.budget.accounting import CostReport, project_cost_report
-from utux.core.findings import route_text
+from utux.core.findings import AFTER_ANALYSIS, REJECTED_AT_GATE, route_text
 from utux.core.literature import novelty_text
 from utux.core.workflow import (
     APPROVALS_DIRECTORY,
@@ -91,7 +91,8 @@ class RunStatus:
             event, or None.
         last_error_trace: The trace that error event names: the raw text
             of the answer that was not valid, kept in `.utux/traces/`.
-        route_backs: The run's route backs in words, in order.
+        route_backs: The run's route backs in words, in order; one that is
+            over ends with what resolved it.
     """
 
     run_id: str
@@ -215,6 +216,55 @@ def _finished(project: Path, run_id: str) -> bool:
     return bool(values.get("route_to") == END_ROUTE)
 
 
+def _route_backs(own: list[Event], finished: bool) -> tuple[str, ...]:
+    """The route backs of a run in words, each with what resolved it, if anything did."""
+    lines = []
+    for position, event in enumerate(own):
+        if event.type is not EventType.ROUTE_BACK:
+            continue
+        refused = event.status is EventStatus.REFUSED
+        text = route_text(event.data, refused=refused)
+        resolved = None if refused else _resolution(event, own[position + 1 :], finished)
+        lines.append(text if resolved is None else f"{text}. Resolved: {resolved}")
+    return tuple(lines)
+
+
+def _resolution(route: Event, later: list[Event], finished: bool) -> str | None:
+    """What ended a route back, from the events after it, or None while nothing did."""
+    finding = route.data.get("finding")
+    if finding in AFTER_ANALYSIS:
+        # The run ends only when the check after the analysis finds nothing,
+        # and what it checked is the last execution.
+        runs = [
+            str(e.data["execution_run_id"])
+            for e in later
+            if e.type is EventType.CODE_EXECUTION and e.status is EventStatus.OK
+        ]
+        return f"run {runs[-1]} passed the check" if finished and runs else None
+    if finding == REJECTED_AT_GATE:
+        # The gate of the stage that ran again asked about its new version.
+        asked = {
+            str(e.data["approval_id"])
+            for e in later
+            if e.type is EventType.APPROVAL_REQUESTED
+            and e.data.get("gate") is not None
+            and e.stage is not None
+            and e.stage.value == route.data.get("to_stage")
+        }
+        for e in later:
+            if (
+                e.type is EventType.APPROVAL_ANSWERED
+                and str(e.data["approval_id"]) in asked
+                and e.data["decision"] != Decision.REJECT.value
+            ):
+                return f"{e.data['approval_id']} was approved"
+    if route.data.get("to_stage") == Stage.IDEATION.value and any(
+        e.type is EventType.STAGE_START and e.stage is Stage.METHODOLOGY for e in later
+    ):
+        return "the run went on past the literature review"
+    return None
+
+
 def _run(
     project: Path, events: list[Event], pending: tuple[PendingApproval, ...], lock: LockState
 ) -> RunStatus | None:
@@ -276,11 +326,7 @@ def _run(
         node_finished=node_finished,
         last_error=last_error,
         last_error_trace=None if trace is None else str(trace),
-        route_backs=tuple(
-            route_text(e.data, refused=e.status is EventStatus.REFUSED)
-            for e in own
-            if e.type is EventType.ROUTE_BACK
-        ),
+        route_backs=_route_backs(own, state is RunState.FINISHED),
     )
 
 
