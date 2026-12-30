@@ -46,6 +46,13 @@ one whose version has no sidecar, because a stage stopped halfway, is
 verdict is not reused, and once the version is valid again the claim is
 checked anew.
 
+**Retracted works (ADR-0016).** A claim that cites a retracted work goes through
+S1 to S6 like any other, so that its evidence is kept. Its status is then
+`unverified` with `retracted_source` beside S6's reasons, and it waits for a
+person. The trace holds S6's own verdict and, under `steps.retraction`, the
+one recorded. A person's decision is kept by later runs for as long as the claim's
+inputs and the retraction stay the same.
+
 **Nothing partial.** A unit's traces are written to
 `.utux/staging/verify/`, then moved into `verification/` only when the
 whole unit is done. The ledger is then rewritten at once, atomically, and
