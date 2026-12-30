@@ -21,6 +21,10 @@ expected to bill it; utux has not confirmed this with any provider. The other
 failures can come after the provider has started work, for example a
 timeout, so their cost stays unknown when the provider is external.
 
+Text for people shows amounts to four decimals, and a smaller cost to two
+significant digits. Files, events and `--json` keep the exact values, and the
+budget is compared with the exact total.
+
 Amounts are summed as exact decimals of the logged values, so 0.1 and 0.2
 make 0.3.
 
@@ -86,7 +90,7 @@ ping`, and are labelled so; `utux verify` is not a run and its calls have no
 stage (maintainer, 2026-12-28). The per-actor lines split them by step:
 
 ```text
-Known cost: 0.2156021 USD of a budget of 0.25 USD (0.0343979 USD left)
+Known cost: 0.2156 USD of a budget of 0.25 USD (0.0344 USD left)
 Calls: 13 made, 1 refused
 Local, not billed: 2 calls
 Failed, not billed: 3 calls (assumed: the provider rejected them)
