@@ -19,13 +19,16 @@ Before anything is written, the claims a manuscript may use enter
 **The scope.** Code writes `limits.json` from the result records and the
 literature search. Records of another execution back no claim here. A sentence
 of `results.md` that names a population or a condition beyond the scope is
-`outside_scope`. S4 fills the slots and relates them; code decides. With a
-narrower claim of the hypothesis check, derived claims are compared with it
-too. A check that fails leaves the claim `unverified`.
+`outside_scope`. A sentence that code wrote from the records is inside, and so
+is one whose every word is a name of the scope or on a fixed list of words
+that restrict nothing. About any other, S4 fills the slots and relates them,
+and code decides. With a narrower claim of the hypothesis check, every
+sentence is compared with that too. A call that fails is made once more; a
+check that fails leaves the claim `unverified`.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -61,8 +64,9 @@ from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
 from utux.schemas.project_config import ProjectConfig
 from utux.schemas.result_record import ResultRecord
 from utux.schemas.roles import VERIFIER_TIERS
+from utux.verification.attribution import norm
 from utux.verification.claims import ModelCaller, citation_keys, output_limit
-from utux.verification.numeric import sentence_spans
+from utux.verification.numeric import METRICS, sentence_spans, splits_outside
 from utux.verification.record import (
     ACTOR,
     RecordingCaller,
@@ -71,15 +75,15 @@ from utux.verification.record import (
     claim_hash,
     write_trace,
 )
-from utux.verification.scope import RESTRICTION_SLOTS, SCOPE_PROMPT, Relation, assess_scope
+from utux.verification.scope import RESTRICTION_SLOTS, SCOPE_PROMPT, Relation, Scope, assess_scope
 from utux.verification.semantic import PairLabel
 from utux.verification.support import read_ledger, write_ledger
+from utux.verification.verify import CONCLUSIONS_FILE as CONCLUSIONS_FILE
 from utux.verification.verify import ScopeFinding, next_check, next_number
 from utux.workspace.staleness import current_versions, sidecars
 
 RESULTS_TEXT = "results.md"
 LITERATURE_TEXT = "literature.md"
-CONCLUSIONS_FILE = "conclusions.md"
 CHECK = "relation_check@1"
 FOLLOWS_HEADING = "What follows from the results"
 GAPS_HEADING = "## Gaps in the works read"
@@ -213,6 +217,46 @@ def render_conclusions(
 
 # The scope of a claim
 
+_PLAIN_WORDS = frozenset(
+    {
+        "a", "an", "the", "of", "on", "in", "at", "for", "from", "with", "by", "over",
+        "under", "and", "but", "while", "whereas", "against", "to", "between", "both",
+        "each", "per", "that", "this", "these", "those", "it", "its", "respectively", "was",
+        "were", "is", "are", "be", "been", "had", "has", "have", "reached", "achieved",
+        "scored", "obtained", "attained", "yielded", "gave", "showed", "measured",
+        "recorded", "won", "tied", "tie", "ties", "mean", "means", "average", "averages",
+        "median", "standard", "deviation", "deviations", "error", "errors", "std", "sd",
+        "spread", "difference", "differences", "minus", "score", "scores", "value",
+        "values", "metric", "metrics", "result", "results", "comparison", "compared",
+        "more", "higher", "greater", "larger", "less", "lower", "smaller", "than",
+        "accurate", "count", "counts", "number", "fold", "folds", "outer", "inner",
+        "nested", "cross", "validated", "validation", "split", "splits", "dataset",
+        "datasets", "data", "model", "models", "classifier", "classifiers",
+    }
+)  # fmt: skip
+"""Words that name no population and no condition, in a sentence about a result."""
+
+
+def _names_only_the_scope(claim: str, scope: ResultScope) -> bool:
+    """Whether every word of a claim is a name of the scope or restricts nothing.
+
+    Any other word, `all` and `always` among them, leaves the question to S4.
+    """
+    outside, text = splits_outside(_MARKER.sub(" ", claim), scope.splits)
+    if outside:
+        return False
+    text = norm(text)
+    parts = {p for m in scope.models for p in norm(m).split(" minus ")}
+    spellings = {norm(s) for all_ in METRICS.values() for s in all_}
+    names = {norm(n) for n in (*scope.datasets, *scope.splits, *scope.models)} | parts | spellings
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", text)
+    return set(re.findall(r"[^\W\d_]+", text)) <= _PLAIN_WORDS
+
+
+def _claim(sentence: str) -> str:
+    return " ".join(sentence.split()).removeprefix("- ")
+
 
 @dataclass
 class ScopeChecker:
@@ -226,6 +270,8 @@ class ScopeChecker:
     config: ProjectConfig
     caller: ModelCaller
     limits: ClaimLimits
+    written: Collection[str] = ()
+    """The sentences that code wrote from the records."""
     _known: dict[tuple[str, tuple[str, ...]], ScopeFinding] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -250,7 +296,12 @@ class ScopeChecker:
         own = self.of_record(sentence, record_id)
         if own.reasons:
             return own
-        return self._ask(sentence, [x.text for x in self._stated()])
+        scope = self.limits.scope
+        claim = _claim(sentence)
+        inside = claim in self.written or (
+            scope is not None and _names_only_the_scope(claim, scope)
+        )
+        return self.of_derived(sentence) if inside else self._ask(sentence, self._stated())
 
     def of_record(self, sentence: str, record_id: str) -> ScopeFinding:
         """Whether the record is one of those that the results are about."""
@@ -259,17 +310,17 @@ class ScopeChecker:
         return ScopeFinding() if inside else ScopeFinding((Reason.OUTSIDE_SCOPE,))
 
     def of_derived(self, sentence: str) -> ScopeFinding:
-        """The check of a relation: code wrote its scope, so only the narrower claim is left."""
-        return self._ask(sentence, [x.text for x in self._stated() if x.kind is LimitKind.NARROWER])
+        """The check of a sentence within the scope: only the narrower claim is left."""
+        return self._ask(sentence, self._stated(LimitKind.NARROWER))
 
-    def _stated(self) -> list[Limit]:
-        kinds = (LimitKind.SCOPE, LimitKind.NARROWER)
-        return [x for x in self.limits.limits if x.kind in kinds]
+    def _stated(self, *kinds: LimitKind) -> list[str]:
+        wanted = kinds or (LimitKind.SCOPE, LimitKind.NARROWER)
+        return [x.text for x in self.limits.limits if x.kind in wanted]
 
     def _ask(self, sentence: str, against: Sequence[str]) -> ScopeFinding:
         if not against:
             return ScopeFinding()
-        claim = _MARKER.sub("", sentence).removeprefix("- ").strip()
+        claim = _MARKER.sub("", _claim(sentence)).strip()
         key = (claim, tuple(against))
         if key not in self._known:
             self._known[key] = self._assess(claim, against)
@@ -298,8 +349,9 @@ class ScopeChecker:
             for (source, passage), text in passages.items()
         ]
         relations: list[JsonValue] = []
-        try:
-            scope = assess_scope(
+
+        def assess() -> Scope:
+            return assess_scope(
                 claim,
                 passages,
                 pairs,
@@ -307,6 +359,13 @@ class ScopeChecker:
                 model=model,
                 max_output_tokens=output_limit(model, own.output_limits),
             )
+
+        try:
+            try:
+                scope = assess()
+            except ModelProviderError:
+                # A model that did not answer is asked once more.
+                scope = assess()
         except (ScopeAssessmentError, OutputLimitError, ModelProviderError):
             reasons: tuple[Reason, ...] = (Reason.SCOPE_NOT_CHECKED,)
         else:
@@ -542,6 +601,6 @@ def claims_text(ledger: Mapping[str, ClaimLedgerEntry]) -> list[str]:
     for entry in ledger.values():
         if entry.status is ClaimStatus.VERIFIED or entry.human is not None:
             continue
-        reasons = ", ".join(r.value for r in entry.reasons) or "no reason recorded"
+        reasons = ", ".join(r.value for r in entry.reasons) or "its source says otherwise"
         lines.append(f"Not verified: {entry.id} ({entry.status.value}: {reasons}): {entry.text}")
     return lines

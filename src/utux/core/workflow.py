@@ -127,7 +127,7 @@ from utux.core.project_claims import (
     execution_of_results,
     render_conclusions,
 )
-from utux.core.relations import Refused, Related, relate, shown_values
+from utux.core.relations import Refused, Related, relate, shown_values, stated_relations
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -238,6 +238,8 @@ from utux.verification.support import (
     VerificationRun,
     read_ledger,
     resolve_routing,
+    unchecked,
+    unchecked_lines,
     verify_units,
 )
 from utux.verification.verify import (
@@ -2091,10 +2093,9 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
     limits = build_limits(project, records)
     caller = _ClaimCaller(context)
     enabled = context.config.verification.enabled
-    checker = ScopeChecker(project, context.config, caller, limits)
     every = read_records(project) if (project / RESULTS_FILE).is_file() else []
     results = (project / RESULTS_TEXT).read_text(encoding="utf-8")
-    numeric = check_numbers(results, RESULTS_TEXT, every)
+    numeric = check_numbers(results, RESULTS_TEXT, every, stated_relations(results, every))
     wrong = [f for f in numeric.findings if f.code == "value_mismatch"]
 
     def report(
@@ -2114,36 +2115,31 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
             scans=(),
             disabled=not enabled,
             command="utux run",
+            unchecked=unchecked(project),
         )
         text = render_report(project, result, checked_at=checked_at)
         atomic_write_text(project / REPORT_FILE, text)
 
-    if enabled:
-        check_result_claims(
-            project,
-            RESULTS_TEXT,
-            results,
-            numeric,
-            every,
-            log,
-            checked_at,
-            None if wrong else checker.of_result,
+    if enabled and wrong:
+        check_result_claims(project, RESULTS_TEXT, results, numeric, every, log, checked_at)
+        report()
+        first = wrong[0]
+        raise ClaimCheckError(
+            f"{RESULTS_TEXT} says {first.found} for {first.record_id}, and its record has "
+            f"{first.expected}. Nothing is written from it: correct {RESULTS_TEXT} and "
+            "continue the run, or run the experiment stage again"
         )
-        if wrong:
-            report()
-            first = wrong[0]
-            raise ClaimCheckError(
-                f"{RESULTS_TEXT} says {first.found} for {first.record_id}, and its record has "
-                f"{first.expected}. Nothing is written from it: correct {RESULTS_TEXT} and "
-                "continue the run, or run the experiment stage again"
-            )
     related, refused = _relations(context, records)
     conclusions = render_conclusions(related, refused, limits)
     run: VerificationRun | None = None
     bibliography: Bibliography | None = None
     checks: tuple[NumericCheck, ...] = (numeric,)
     if enabled:
-        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every)
+        # A comparison in results.md may rest on a relation of either file.
+        relations = stated_relations(conclusions, every) | stated_relations(results, every)
+        checker = ScopeChecker(project, context.config, caller, limits, relations.keys())
+        numeric = check_numbers(results, RESULTS_TEXT, every, relations)
+        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every, relations)
         checks = (numeric, drawn)
         own = check_result_claims(
             project,
@@ -2154,6 +2150,10 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
             log,
             checked_at,
             checker.of_record,
+        )
+        # After the conclusions: a sentence that stands in both is one claim.
+        check_result_claims(
+            project, RESULTS_TEXT, results, numeric, every, log, checked_at, checker.of_result
         )
         check_derived_claims(
             project,
@@ -2168,7 +2168,8 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
         run, bibliography = _check_statements(context, caller)
     report(run, bibliography, checks)
     if context.services.claims_shown is not None:
-        context.services.claims_shown(claims_text(read_ledger(project)) if enabled else [])
+        shown = [*unchecked_lines(unchecked(project)), *claims_text(read_ledger(project))]
+        context.services.claims_shown(shown if enabled else [])
     atomic_write_text(staging.path(LIMITS_FILE), limits.to_json())
     atomic_write_text(staging.path(CONCLUSIONS_FILE), conclusions)
     built_from = tuple(i for path in inputs for i in _current_id(project, path))
@@ -2216,7 +2217,8 @@ def _check_statements(
     if isinstance(caller.refused, BudgetExhaustedError):
         # The claims checked so far are in the ledger, and are not checked again.
         raise caller.refused
-    if not run.units_not_checked and run.stopped_by is None:
+    if run.stopped_by is None:
+        # Also what an earlier run found in a statement that this one could not read.
         drop_gone(project, run.claims)
     return run, bibliography
 

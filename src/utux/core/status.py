@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utux.budget.accounting import CostReport, project_cost_report
 from utux.core.findings import AFTER_ANALYSIS, REJECTED_AT_GATE, route_text
@@ -41,6 +42,9 @@ from utux.schemas.run_manifest import load_run_manifest
 from utux.workspace.layout import EVENT_LOG_FILE
 from utux.workspace.staleness import Doubt, files_in_doubt, stale_artifacts
 from utux.workspace.writer import LockState, read_lock
+
+if TYPE_CHECKING:
+    from utux.verification.support import Unchecked
 
 _RUN_DIRECTORY = re.compile(r"^r([0-9]+)$")
 
@@ -157,6 +161,8 @@ class ProjectStatus:
         in_doubt: The files an interrupted stage may have written (M3-06).
         novelty: What the last literature search showed, in words, with the
             idea version it was made for; None without one (M3-08).
+        unchecked: The statements and claims that a check could not settle,
+            each with its reason (M3-10).
     """
 
     run: RunStatus | None
@@ -170,6 +176,7 @@ class ProjectStatus:
     stale: tuple[ArtifactMetadata, ...] = ()
     in_doubt: tuple[Doubt, ...] = ()
     novelty: str | None = None
+    unchecked: "tuple[Unchecked, ...]" = ()
 
 
 def _pending(project: Path, events: list[Event]) -> tuple[PendingApproval, ...]:
@@ -352,7 +359,7 @@ def project_status(project: Path) -> ProjectStatus:
     lock = read_lock(project)
     pending = _pending(project, events)
     # Imported here: the verification package imports the workflow, which this module serves.
-    from utux.verification.support import read_ledger
+    from utux.verification.support import read_ledger, unchecked
 
     ledger = read_ledger(project)
     counts = Counter(entry.status for entry in ledger.values())
@@ -368,6 +375,7 @@ def project_status(project: Path) -> ProjectStatus:
         stale=stale_artifacts(project),
         in_doubt=files_in_doubt(project),
         novelty=_novelty(project),
+        unchecked=unchecked(project),
         last_checked_at=max(
             (e.checked_at for e in ledger.values() if e.checked_at is not None), default=None
         ),

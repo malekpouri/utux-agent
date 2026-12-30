@@ -444,7 +444,15 @@ class CitationKeyError(UtuxError):
 
 
 class ClaimExtractionError(UtuxError):
-    """The model's claims failed the checks of RFC-001 S1 twice."""
+    """The model's claims failed the checks of RFC-001 S1 twice.
+
+    Attributes:
+        problems: What was wrong with each answer, in order.
+    """
+
+    def __init__(self, message: str, problems: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.problems = problems
 
 
 class OutputLimitError(UtuxError):

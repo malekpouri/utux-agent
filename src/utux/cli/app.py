@@ -741,6 +741,8 @@ def _lock_line(lock: LockState) -> str:
 
 
 def _status_lines(status: ProjectStatus) -> list[str]:
+    from utux.verification.support import unchecked_lines
+
     run = status.run
     if run is None:
         lines = ["No workflow run yet."]
@@ -802,6 +804,8 @@ def _status_lines(status: ProjectStatus) -> list[str]:
     lines += _stale_lines(status.stale)
     lines += [f"Warning: {doubt}." for doubt in status.in_doubt]
     lines.append(_last_verification_line(status))
+    if status.last_checked_at is not None or status.unchecked:
+        lines += unchecked_lines(status.unchecked)
     lines += _claim_lines(status.claims, status.waiting)
     lines.append(_cost_lines(status.cost)[0])
     lines.append(_lock_line(status.lock))
@@ -963,22 +967,18 @@ def verify(
             f"Upper bound, assuming one re-ask per step: {estimate.upper_calls} model calls"
             f"{upper}. The budget check uses the estimate."
         )
-    if result.run is not None:
-        for line in result.run.summary_lines():
-            typer.echo(line)
-    else:
-        typer.echo("Result: complete" if not result.blocked else "Result: blocked")
+    for line in result.result_lines():
+        typer.echo(line)
     shown = [f"{n} {status.value}" for status, n in result.counts.items() if n]
     typer.echo(f"Claims: {', '.join(shown) or 'none'}")
     typer.echo(f"Waiting for human review: {len(result.waiting)}")
     if result.retracted:
         typer.echo(f"Retracted works cited: {', '.join(r.key for r in result.retracted)}")
-    if result.blocked:
-        typer.echo("A number does not match its result record: the text is blocked.")
+    for line in result.number_lines():
+        typer.echo(line)
     typer.echo(f"Wrote {directory / verifying.REPORT_FILE}.")
     contradicted = result.counts.get(ClaimStatus.CONTRADICTED, 0)
-    incomplete = result.run is not None and result.run.result == "incomplete"
-    if contradicted or incomplete or result.blocked:
+    if contradicted or result.incomplete or result.blocked:
         raise typer.Exit(code=1)
 
 

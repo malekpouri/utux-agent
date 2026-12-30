@@ -79,6 +79,7 @@ from utux.schemas.claim_ledger import (
     ClaimKind,
     ClaimLedgerEntry,
     ClaimStatus,
+    ClaimType,
     Confidence,
     Reason,
     ScopeFlagEntry,
@@ -210,12 +211,18 @@ def resolve_routing(config: ProjectConfig) -> Routing:
 
 
 class UnitFailure(ContractPart):
-    """A text unit that was not checked, and why."""
+    """A text unit that was not checked, and why.
+
+    `text` is the statement and `problems` what was wrong with each answer
+    of S1 (M3-10); both may be left out.
+    """
 
     file: NonEmptyText
     start: int
     end: int
     reason: NonEmptyText
+    text: NonEmptyText | None = None
+    problems: tuple[NonEmptyText, ...] = ()
 
 
 class ClaimFailure(ContractPart):
@@ -238,6 +245,8 @@ class VerificationRun(ContractDocument):
     independence: dict[str, JsonValue]
     units_checked: int = Field(ge=0)
     units_not_checked: tuple[UnitFailure, ...]
+    files: tuple[NonEmptyText, ...] = ()
+    """The files whose text the run was given (M3-10)."""
     claims: tuple[ClaimId, ...]
     claims_cached: tuple[ClaimId, ...]
     claims_not_checked: tuple[ClaimFailure, ...]
@@ -387,7 +396,9 @@ def _check_claim(
         step = str(steps.get("_step", "s2"))
         failure = ClaimFailure(claim_id=claim.claim_id, step=step, error_type=type(error).__name__)
         steps["failure"] = {"step": step, "error_type": type(error).__name__}
-        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
+        verdict = ClaimVerdict(
+            ClaimStatus.UNVERIFIED, Confidence.LOW, False, (Reason.CHECK_FAILED,)
+        )
         evidence = []
     steps.pop("_step", None)
     audit = in_audit_sample(inputs.claim_hash, check_id, state.config.verification.audit_share)
@@ -428,7 +439,8 @@ def _run_steps(
     if failed_cited:
         # Spec section 8: the claims of a reference that is not resolved are
         # unverified. No model is asked (maintainer, 2026-12-15).
-        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, unusable)
+        reasons = unusable or (Reason.REFERENCE_FAILED,)
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, reasons)
         steps["s6"] = _json({"failed_references": failed_cited, "claim": verdict})
         return verdict, []
     if set(unusable) - {Reason.RETRACTED_SOURCE}:
@@ -709,6 +721,9 @@ def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> Claim
     for entry in state.ledger.values():
         if entry.claim_hash != current.claim_hash or entry.trace is None:
             continue
+        if Reason.CHECK_FAILED in entry.reasons:
+            # There is no verdict to keep: the check did not end (M3-10).
+            return None
         then, now = _UNUSABLE & set(entry.reasons), set(_unusable(state, claim))
         if then != now or now - {Reason.RETRACTED_SOURCE}:
             # The verdict says what the source rested on then, not now. A
@@ -814,8 +829,13 @@ def verify_units(
                     start=unit.start,
                     end=unit.start + len(unit.text),
                     reason=reason,
+                    text=unit.text.strip(),
+                    problems=(
+                        error.problems if isinstance(error, ClaimExtractionError) else (str(error),)
+                    ),
                 )
             )
+            _forget(state, unit)
             log.append(
                 NewEvent(
                     actor=SYSTEM_ACTOR,
@@ -841,6 +861,7 @@ def verify_units(
                         start=rest.start,
                         end=rest.start + len(rest.text),
                         reason=stopped_by,
+                        text=rest.text.strip(),
                     )
                 )
             break
@@ -879,6 +900,7 @@ def verify_units(
         independence=_json(routing.independence),  # type: ignore[arg-type]
         units_checked=units_checked,
         units_not_checked=tuple(failures),
+        files=tuple(dict.fromkeys(u.file for u in units)),
         claims=tuple(claims),
         claims_cached=tuple(cached),
         claims_not_checked=tuple(not_checked),
@@ -888,6 +910,105 @@ def verify_units(
     runs.mkdir(parents=True, exist_ok=True)
     atomic_write_text(project / run.path, run.to_json())
     return run
+
+
+def _forget(state: _State, unit: TextUnit) -> None:
+    """Drop the verdicts on a statement that can no longer be read.
+
+    An earlier check of it says nothing now, so nothing is written from it.
+    """
+    end = unit.start + len(unit.text)
+    gone = [
+        e.id
+        for e in state.ledger.values()
+        if e.type is ClaimType.LITERATURE
+        and e.span.file == unit.file
+        and e.span.start < end
+        and e.span.end > unit.start
+    ]
+    for claim_id in gone:
+        del state.ledger[claim_id]
+    if gone:
+        write_ledger(state.project, state.ledger)
+
+
+@dataclasses.dataclass(frozen=True)
+class Unchecked:
+    """A statement or claim that a check could not settle, and why (M3-10).
+
+    `claim_id` is None for a statement of which S1 made no claim: nothing of
+    it is in the ledger, so nothing can be written from it. `problems` holds
+    what was wrong with S1's answers.
+    """
+
+    claim_id: str | None
+    file: str
+    text: str
+    reason: str
+    problems: tuple[str, ...] = ()
+
+    def line(self) -> str:
+        """The statement in one line, with its reason."""
+        name = "" if self.claim_id is None else f"{self.claim_id}, "
+        problems = "".join(f"; {p}" for p in self.problems)
+        text = " ".join(self.text.split())
+        return f"{name}{self.file} ({self.reason}{problems}): {text}"
+
+
+def _failed_step(project: Path, entry: ClaimLedgerEntry) -> str:
+    """Which step of a claim's check failed, and its error, from the claim's trace."""
+    path = None if entry.trace is None else project / entry.trace
+    if path is not None and path.is_file():
+        trace = VerificationTrace.from_json(path.read_text(encoding="utf-8"), str(entry.trace))
+        failure = trace.steps.get("failure")
+        if isinstance(failure, dict):
+            return f"{failure['step']}: {failure['error_type']}"
+    return Reason.CHECK_FAILED.value
+
+
+def unchecked(project: Path) -> tuple[Unchecked, ...]:
+    """Every statement and claim of the project that was not checked, with its reason.
+
+    The latest run that was given a file says which of its statements could
+    not be read, while the file still holds them. The claims whose check
+    failed in a later step are in the ledger.
+    """
+    found: list[Unchecked] = []
+    seen: set[str] = set()
+    for path in sorted((project / RUN_DIRECTORY).glob("vr-*.json"), reverse=True):
+        run = VerificationRun.from_json(path.read_text(encoding="utf-8"), path.name)
+        for file in run.files or dict.fromkeys(u.file for u in run.units_not_checked):
+            if file in seen:
+                continue
+            seen.add(file)
+            source = project / file
+            text = source.read_text(encoding="utf-8") if source.is_file() else ""
+            for unit in run.units_not_checked:
+                said = unit.text or text[unit.start : unit.end].strip()
+                if unit.file == file and said and said in text:
+                    found.append(Unchecked(None, file, said, unit.reason, unit.problems))
+    for entry in read_ledger(project).values():
+        if entry.human is not None:
+            continue
+        if Reason.CHECK_FAILED in entry.reasons:
+            reason = _failed_step(project, entry)
+        elif Reason.SCOPE_NOT_CHECKED in entry.reasons:
+            reason = Reason.SCOPE_NOT_CHECKED.value
+        else:
+            continue
+        found.append(Unchecked(entry.id, entry.span.file, entry.text, reason))
+    return tuple(found)
+
+
+def unchecked_lines(left: Sequence[Unchecked]) -> list[str]:
+    """What a person reads first: whether everything was checked, and what was not."""
+    if not left:
+        return ["Result: complete. Every statement and claim was checked."]
+    return [
+        "Result: incomplete. What was not checked backs nothing.",
+        f"Not checked: {len(left)}",
+        *(f"  {item.line()}" for item in left),
+    ]
 
 
 def _verify_unit(

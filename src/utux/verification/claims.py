@@ -8,6 +8,8 @@ RFC-001 S1 asks:
   excerpt is found in the unit, after whitespace normalisation. Of several
   places, the first at or after the previous claim's is taken whose
   sentence carries all the claim's citations, else the first at or after it.
+  An excerpt that leaves out words of one sentence is placed from its first
+  word to its last (M3-10); one with other words, or in another order, fails.
 - **Every citation key exists.** A key the unit cites that the bibliography
   lacks refuses the unit before any call (`CitationKeyError`); a claim that
   cites a key the unit does not cite fails the check.
@@ -15,8 +17,10 @@ RFC-001 S1 asks:
   the shared splitter (`passages@1`, as for an abstract).
 
 An answer that fails a check is asked once more, with the problem named;
-a second failure raises `ClaimExtractionError`. A claim without a citation
-gets `insufficient_evidence` with `no_source` (RFC-001 S1, "Failure").
+a second failure raises `ClaimExtractionError`, with both problems. A claim
+without a citation inherits the work of its sentence, or of its list item,
+when that cites exactly one (M3-10); else it gets `insufficient_evidence`
+with `no_source` (RFC-001 S1, "Failure").
 
 Citations are Pandoc citations: `[@key]`, `[@key1; @key2, p. 3]`, and
 `@key` in the text. An address such as `x@example.org` is not a citation.
@@ -218,6 +222,47 @@ def excerpt_places(text: str, excerpt: str) -> list[tuple[int, int]]:
     ]
 
 
+_WORDS = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+|[%<>=\u00b1\u2212]")
+_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def _gapped_places(
+    text: str, excerpt: str, sentences: list[tuple[int, int, set[str]]]
+) -> list[tuple[int, int]]:
+    """The places of an excerpt that leaves out words of one sentence.
+
+    Its words must all be in the sentence, in their order. So nothing that
+    the text does not say, and no other order, finds a place.
+    """
+    wanted = [m.group().lower() for m in _WORDS.finditer(excerpt)]
+    places = []
+    for begin, end, _ in sentences:
+        # A citation marker holds no words of the statement.
+        body = _CITATION_GROUP.sub(lambda m: " " * len(m.group()), text[begin:end])
+        spans: list[tuple[int, int]] = []
+        for m in _WORDS.finditer(body):
+            if len(spans) < len(wanted) and m.group().lower() == wanted[len(spans)]:
+                spans.append(m.span())
+        if wanted and len(spans) == len(wanted):
+            places.append((begin + spans[0][0], begin + spans[-1][1]))
+    return places
+
+
+def _inherited(
+    unit: TextUnit, span: tuple[int, int], sentences: list[tuple[int, int, set[str]]]
+) -> tuple[str, ...]:
+    """The work a claim without a citation rests on, when only one is possible.
+
+    It is the one work that its sentence cites, or else that its list item
+    does: a list item is one statement. A sentence of a paragraph takes
+    nothing from the sentences around it.
+    """
+    own = set().union(*(k for b, e, k in sentences if b < span[1] and e > span[0]))
+    if not own and _LIST_ITEM.match(unit.text):
+        own = set().union(*(k for _, _, k in sentences))
+    return tuple(own) if len(own) == 1 else ()
+
+
 def _place(
     places: list[tuple[int, int]],
     previous: int,
@@ -260,9 +305,14 @@ def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extr
     claims: list[ExtractedClaim] = []
     previous = 0
     for number, claim in enumerate(answer.claims, start=first):
-        places = excerpt_places(unit.text, claim.excerpt)
+        places = excerpt_places(unit.text, claim.excerpt) or _gapped_places(
+            unit.text, claim.excerpt, sentences
+        )
         if not places:
-            raise _Problem(f"claim {number - first + 1}: its excerpt is not in the text unit")
+            raise _Problem(
+                f"claim {number - first + 1}: its excerpt is not in the text unit: "
+                f'"{" ".join(claim.excerpt.split())}"'
+            )
         unknown = sorted(set(claim.citations) - cited)
         if unknown:
             raise _Problem(
@@ -276,7 +326,8 @@ def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extr
                 claim_id=f"C{number:03d}",
                 text=" ".join(claim.text.split()),
                 span=Span(file=unit.file, start=unit.start + span[0], end=unit.start + span[1]),
-                cited_sources=tuple(dict.fromkeys(claim.citations)),
+                cited_sources=tuple(dict.fromkeys(claim.citations))
+                or _inherited(unit, span, sentences),
                 kind=claim.kind,
             )
         )
@@ -347,6 +398,7 @@ def extract_claims(
         f"Citation keys in the text unit: {', '.join(keys) if keys else 'none'}"
     )
     problem = ""
+    problems: list[str] = []
     cut_off: OutputLimitError | None = None
     for attempt in range(2):
         user = (
@@ -376,14 +428,18 @@ def extract_claims(
             text = complete_text(response)
         except OutputLimitError as error:
             problem, cut_off = str(error), error
+            problems.append(problem)
             continue
         cut_off = None
         try:
             return _check(unit, set(keys), _parse(text), first_number)
         except _Problem as error:
             problem = str(error)
+            problems.append(problem)
     if cut_off is not None:
         raise cut_off
     raise ClaimExtractionError(
-        f"{unit.file}: the claims of the text unit failed the checks of RFC-001 S1 twice: {problem}"
+        f"{unit.file}: the claims of the text unit failed the checks of RFC-001 S1 twice: "
+        f"{problem}",
+        tuple(problems),
     )

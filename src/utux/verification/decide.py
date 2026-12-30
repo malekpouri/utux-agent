@@ -13,7 +13,8 @@ and the first rule that matches ends it:
    human, with the flag in `reasons`.
 4. **The agreement matrix** of S3's and S5's labels (`MATRIX`). Where the
    two disagree and the source is left `insufficient_evidence`, the reason
-   is `assessor_disagreement`.
+   is `assessor_disagreement`; where they give `partially_supported`, it is
+   `partial_support`.
 5. **Major and minor flags.** A major flag downgrades `verified` to
    `partially_supported`; a minor flag changes no status. Every flag is
    recorded in `reasons`, and flags never upgrade a status.
@@ -164,6 +165,8 @@ def decide_source(source: SourceInput) -> SourceVerdict:
     reasons = list(flags)
     if primary is not secondary and status is _IE:
         reasons.append(Reason.ASSESSOR_DISAGREEMENT)
+    if status is _PS:
+        reasons.append(Reason.PARTIAL_SUPPORT)
     if Severity.MAJOR in severities and status is _V:
         status = _PS
     return SourceVerdict(sid, status, needs_human, _ordered(reasons))
@@ -215,6 +218,7 @@ def combine(
     not_supporting: tuple[str, ...] = ()
     if any(v.source_id in set(failed_references) for v in verdicts):
         status = ClaimStatus.UNVERIFIED
+        reasons.append(Reason.REFERENCE_FAILED)
     elif statuses & _SUPPORT and _CO in statuses:
         status, needs_human = _IE, True
         reasons.append(Reason.CONFLICT_ACROSS_SOURCES)
