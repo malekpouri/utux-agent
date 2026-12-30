@@ -83,6 +83,9 @@ the service says of a retraction (ADR-0016, amended;
 | `not_retracted` | nothing | no effect |
 | `not_known` | "retraction status not known" | no effect |
 
+An expression of concern or a partial retraction that Crossref reports is named
+beside the reference, with no effect on its claims.
+
 For a retracted work, rule 2 also compares the service's title without a
 leading mark such as "RETRACTED: ".
 
