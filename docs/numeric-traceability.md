@@ -1,11 +1,12 @@
 # Numeric traceability and internal consistency
 
-M2-15. `utux.verification.numeric.check_numbers(text, file, records)` checks
+M2-15. `utux.verification.numeric.check_numbers(text, file, records, relations)` checks
 the numbers of a Markdown text, such as `results.md` or a manuscript,
 against the project's result records. It returns findings and writes
 nothing; `utux verify` (M2-16) records them, as it does the findings of S1
 to S6. Every rule is deterministic. The check's version is
-`numeric_check@1`.
+`numeric_check@2` (M3-10: [attribution](#attribution)). `relations` holds the sentences
+that code wrote from the records.
 
 ## Where a number comes from, in v1
 
@@ -26,11 +27,17 @@ parameters is proposed for v2 in ADR-0022.
 | `unknown_record` | error | A marker names no record of the project |
 | `context_mismatch` | error | A split, metric, dataset, model or unit named with the number is not the record's; `field` says which |
 | `inconsistent_number` | error | The same marker carries numbers that disagree |
+| `model_not_attributed`, `dataset_not_attributed`, `split_not_attributed`, `measure_not_attributed` | undecided | No pattern ties the number to its record's own, or two disagree |
+| `comparison_not_checked` | undecided | The sentence compares, and no relation that code computed says the same |
+| `negated_number` | undecided | The sentence holds a negation |
 | `untraced_number` | warning | A number in Methods or Results with neither a marker nor a citation |
 
 Each finding has the file, the span of the number, its place (`text`,
 `table` or `caption`), the number found and, where there is one, the
 record's id and the expected value or field.
+
+An `error` makes the claim `contradicted`. An `undecided` number is not wrong,
+but it is `unverified` and waits for a person.
 
 ## The rules
 
@@ -94,9 +101,8 @@ The sentence of a marked number is read for these words:
   in `%` needs the sign. Seconds, milliseconds, minutes and hours are
   compared when written right after the number.
 
-A sentence that names something of one kind passes when the record's is
-among the names. This is how "logistic regression reached 0.95 [R0001] and
-the decision tree 0.92 [R0002]" covers both records. "On the test split"
+A sentence that names one thing of a kind must name the record's. One that
+names several is read as [Attribution](#attribution) says. "On the test split"
 for a `cv5` record is a `context_mismatch` on `split`: this was finding 5 of
 M1-16.
 
@@ -106,6 +112,49 @@ A sentence is one of these:
 - a caption line (`Figure 1:`, `Table 2.`);
 - a list item;
 - a heading.
+
+### Attribution
+
+M3-10; `utux.verification.attribution`. A sentence that names two models can
+hold the right numbers for the wrong ones. So where it names two or more
+models, datasets or splits, a fixed pattern must tie each number to its own.
+Tied to another, the number is a `context_mismatch`. With no pattern, or with
+two that disagree, it is undecided. It is never passed by default.
+
+| What | The patterns; N is a number with its marker |
+| --- | --- |
+| Model | "N for M", "N by M", "N (M)", "M (N)", "M: N", "M reached N" and like verbs, a second "and M N" with the verb left out, "the accuracy of M was N", and two lists of equal length with "respectively" |
+| Folds won | "M won N", "M was more accurate in N", "M had the higher accuracy in N", "higher accuracy for M was N", "N were won by M", "tied in N". Such a count always needs one |
+| Dataset, split | "N on D", "N in D", "On D, ... N" up to the next one named, and "respectively" |
+| Mean, spread | A record of a standard deviation needs those words, or "±", before its number; a record of anything else must not have them |
+
+"A minus B" is one name, a third beside A and B.
+
+**Comparisons.** A sentence with "than", "higher", "best", "won", "behind"
+and the like is undecided. It passes only when a relation that code computed
+from the records says the same: the same two models, the same metric and the
+same direction. "Better" and "worse" never pass.
+
+**Negation.** A sentence with "not", "never", "failed to", "no more than",
+"hardly", "it is false that" and the like is undecided.
+
+**Sentences that code wrote** from the records
+(`utux.core.relations.stated_relations`) pass as a whole. Each is computed
+again and must be the same, word for word, so one that was edited, or whose
+records changed, is read like any other.
+
+A property test runs every accepted form with the two names swapped, and none
+of its numbers may be verified (`tests/unit/test_attribution.py`).
+
+**Limits.** The check reads one sentence at a time and knows only the names in
+the records and its own lists. It does not see:
+- a sentence that names no model, or says "it" or "the former", after one
+  that does;
+- a short name that is no record's, such as "the tree". A number given to it
+  can pass, if the sentence names the right model too;
+- the header of a table's column;
+- a comparison or a negation in words that are not on the lists, such as
+  "fell to".
 
 ### Consistency
 

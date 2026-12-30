@@ -67,13 +67,22 @@ verified:
 - **A text unit** S1 cannot read twice (`claim_extraction_failed`, or
   `output_limit_reached` when the second answer was cut off), or one
   citing a key the bibliography lacks (`unknown_citation_key`). It is
-  listed in the run's record, with an `error` event.
-- **A claim** whose step failed. It stays `unverified`.
+  listed in the run's record, with an `error` event, the statement, and what
+  was wrong with each of S1's answers. Nothing of it is in the ledger, and an
+  earlier verdict on it is removed, so nothing can be written from it.
+- **A claim** whose step failed. It stays `unverified`, with the reason
+  `check_failed`, and the next run checks it again.
 - **A budget stop** (`budget_exhausted`) or another refused call. It ends
   the run, and the rest of the units are listed as not checked.
 
 The summary (`VerificationRun.summary_lines`) states first how many text
 units and claims were not checked.
+
+**Nothing of this is silent** (maintainer, 2026-12-30). `unchecked(project)`
+lists every statement and claim that is still not checked, the scope checks
+that failed (`scope_not_checked`) included. `utux run`, `utux status`, `utux
+verify` and `verification.md` name each with its reason. A statement stays on
+the list until a run reads it or it leaves its file.
 
 ## The run's record
 

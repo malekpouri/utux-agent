@@ -515,10 +515,16 @@ The node `ledger` runs after the check has passed (stage `writing`,
 2. **The limits.** `limits.json` holds the scope of the records that support
    claims, and the other limits of the project (specification, section 7).
 3. **Numbers.** Each marked number of `results.md` and `conclusions.md` is a
-   result claim, checked by [numeric traceability](numeric-traceability.md).
+   result claim, checked by [numeric traceability](numeric-traceability.md),
+   which also says whether the sentence gives each number to its own model,
+   dataset, split and measure. A number it cannot place is `unverified` and
+   waits for a person. The same sentence in both files is one claim.
 4. **Scope.** Each sentence of `results.md` with a verified number is compared
-   with the scope, and with the narrower claim when there is one, by step S4
-   of the support check. One that is broader in its population or conditions,
+   with the scope, and with the narrower claim when there is one. Code decides
+   that a sentence it wrote itself is inside the scope, and so is one whose
+   every word is a name of the scope or on a fixed list of words that restrict
+   nothing. About any other, step S4 of the support check is asked, once more
+   if the model does not answer. A sentence that is broader in its population or conditions,
    or about another population, is `unverified` with `outside_scope`. A
    comparison that fails gives `scope_not_checked`. A derived claim is
    compared when there is a narrower claim; its own sentence already names
@@ -540,7 +546,15 @@ Poor results do not stop the run. The command lists each claim that is not
 verified, and it waits for a person (`utux review`). One thing stops it: a
 number that differs from its record (`value_mismatch`). The run then ends with
 status 1 after writing `verification.md`; correct the text and run `utux run`
-again. A claim whose text, evidence and sources have not changed is not
+again. Any other contradiction makes its own claim `contradicted`, and the
+rest can be used.
+
+A statement or claim that could not be checked is never silent: `utux run`,
+`utux status` and `verification.md` say `Result: incomplete`, how many there
+are, and each by name with its reason ([what was not
+checked](support-check.md#what-was-not-checked)). Nothing is written from one.
+
+A claim whose text, evidence and sources have not changed is not
 checked again, and a person's review of it stays.
 
 When the models of S3 and S5 share a family, a run that would check

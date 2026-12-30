@@ -184,6 +184,8 @@ it can be read while a run holds it. It shows:
 - the last verification: when `utux verify` last checked a claim (the
   latest `checked_at` of the ledger), the number of claims and how many
   wait for review, or "Last verification: none";
+- whether every statement and claim was checked, and each one that was not,
+  with its reason;
 - the claims of the ledger, counted per status, and the claims waiting for
   human review, by id and text (M2-16, [utux verify](verify.md));
 - the known cost against the budget, as in `utux cost`;
