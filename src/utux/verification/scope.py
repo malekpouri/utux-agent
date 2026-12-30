@@ -25,8 +25,10 @@ S4 runs only on pairs that S3 labelled `entails` or `partial`.
   - `magnitude_mismatch`: a claim number matches no evidence number of its
     unit after rounding to the claim's shown precision, or matches only one
     of another kind: relative against absolute change, or points.
-  - `overgeneralisation`: the model relates the claim's population or
-    conditions to the passage's as `claim_broader`.
+  - `overgeneralisation`: the claim's population or conditions are
+    `claim_broader` than the passage's, by the rule above or by the model's
+    relation. A description of a study that states no finding may leave a
+    detail out (M3-20, `_describes_a_study`).
   - `metric_mismatch`: the model relates the claim's outcome to the
     passage's as `different`.
   - `certainty_escalation`: hedged evidence, stated as established.
@@ -207,6 +209,77 @@ def _entry(flag: ScopeFlag, claim: str, evidence: str) -> ScopeFlagEntry:
 RESTRICTION_SLOTS = ("population", "conditions")
 
 
+_UNIT = (
+    r"(?:samples?|instances?|cases?|patients?|records?|observations?|features?|variables?"
+    r"|attributes?|folds?|classifiers?|models?|classes)"
+)
+"""What a count that describes a study counts."""
+_COUNT = re.compile(rf"(?:the )?number of (?:[\w-]+ ){{0,3}}{_UNIT}")
+_COUNT_UNIT = re.compile(rf"(?:[\w-]+ ){{0,3}}{_UNIT}")
+_DESIGN = re.compile(
+    r"\b(?:includ(?:es|ed)|compris(?:es|ed)|contain(?:s|ed)|consist(?:s|ed)|describ(?:es|ed)"
+    r"|evaluated|compared|conducted|trained|tested|tuned|split|enrolled|recruited|collected"
+    r"|performed|repeated|use[sd](?! (?:to|for|in|as|by)\b))\b",
+    re.IGNORECASE,
+)
+"""The verbs of a sentence that says how a study was done."""
+_RESULT = re.compile(
+    # Decimals and percentages: a study is described with whole numbers.
+    r"\d\.\d|\d ?%|\b(?:percent|per cent"
+    # Comparisons, and claims about all or none.
+    r"|than|better|best|worse|worst|more|most|less|least|fewer|fewest|greater|greatest|larger"
+    r"|largest|smaller|smallest|higher|highest|lower|lowest|faster|slower|stronger|weaker|high|low"
+    r"|good|poor|strong|weak|equal\w*|equivalent|similar\w*|comparable|same|differ\w*|superior\w*"
+    r"|inferior\w*|all|every|any|each|always|never|no|not|none|neither|nor|without|only"
+    # What a study finds.
+    r"|find\w*|found|show\w*|demonstrat\w*|suggest\w*|reveal\w*|indicat\w*|conclu\w*|confirm\w*"
+    r"|achiev\w*|reach\w*|obtain\w*|yield\w*|attain\w*|gave|gives?|result\w*|perform(?:s|ance)"
+    r"|outperform\w*|improv\w*|increas\w*|decreas\w*|reduc\w*|rais\w*|fell|falls?|rose|rises?"
+    r"|chang\w*|affect\w*|effect\w*|efficac\w*|benefi\w*|caus\w*|leads?|led|predict\w*|associat\w*"
+    r"|correlat\w*|depend\w*|significan\w*|generali\w*|works?|worked|help\w*|fail\w*|succe\w*"
+    r"|suitab\w*|useful|sufficient|enough|robust\w*|reliab\w*|safe\w*|harm\w*|toxic\w*|risk\w*"
+    r"|treats?|prevent\w*|protect\w*|cures?|cured|because|therefore|thus"
+    # How well: measures, and counts of right, wrong or affected cases.
+    r"|accura\w*|precis\w*|recall|sensitivity|specificity|auc|auroc|score[sd]?|error\w*|loss"
+    r"|correct\w*|incorrect\w*|wrong\w*|misclassif\w*|miss|missed|false|true|positives?|negatives?"
+    r"|detect\w*|diagnosed|died|dead|deaths?|surviv\w*|recover\w*|respon\w*|relaps\w*|infect\w*)\b",
+    re.IGNORECASE,
+)
+"""Words of a finding. One of them in the claim keeps the flag."""
+
+
+def _describes_a_study(claim: Slots, text: str) -> bool:
+    """Whether a claim only says how a study was done, and states no finding.
+
+    Its slots must state none: no comparator, direction or causal wording,
+    and no outcome or number, other than a count of samples, features, folds
+    and the like. The model can leave a finding out of its slots, so the
+    claim's own words must agree: a verb of `_DESIGN`, and no word of
+    `_RESULT`. What fails a condition is read as a finding.
+    """
+    if claim.comparator or claim.causal or claim.direction is not Direction.NONE:
+        return False
+    outcomes = [_phrase(o) for o in claim.outcome]
+    units = [_phrase(n.unit) for n in claim.magnitude if n.unit]
+    if claim.magnitude and not outcomes:
+        return False
+    if not all(_COUNT.fullmatch(o) for o in outcomes):
+        return False
+    if not all(_COUNT_UNIT.fullmatch(u) for u in units):
+        return False
+    if any(n.value < 0 or not n.value.is_integer() or _decimals(n) for n in claim.magnitude):
+        return False
+    words = " ; ".join([text, *outcomes, *units])
+    return _DESIGN.search(text) is not None and _RESULT.search(words) is None
+
+
+def _leaves_out(claim: Slots, evidence: Slots, slot: str) -> bool:
+    """Whether a claim names nothing in a slot but some of what the passage names."""
+    return {_phrase(p) for p in getattr(claim, slot)} < {
+        _phrase(p) for p in getattr(evidence, slot)
+    }
+
+
 def _rule_relation(claim: Slots, evidence: Slots, slot: str) -> Relation | None:
     """The relation code fixes for a slot, or None.
 
@@ -235,7 +308,11 @@ def differing_slots(claim: Slots, evidence: Slots) -> tuple[str, ...]:
 
 
 def compare_slots(
-    claim: Slots, evidence: Slots, relations: Mapping[str, str] | None = None
+    claim: Slots,
+    evidence: Slots,
+    relations: Mapping[str, str] | None = None,
+    *,
+    claim_text: str = "",
 ) -> tuple[ScopeFlagEntry, ...]:
     """The scope flags of a claim against one passage, by fixed rules, in flag order.
 
@@ -244,6 +321,10 @@ def compare_slots(
     evidence has and the claim lacks is `claim_broader` by rule, whatever
     the model says. A relation for a slot that does not need one, or for a
     slot that takes none, is ignored.
+
+    A claim that only describes a study, and states no finding, may leave a
+    restriction out without `overgeneralisation` (RFC-001 S4, M3-20). Without
+    `claim_text`, no claim is read as one.
 
     Raises:
         ValueError: A slot differs and has no relation, or a relation is unknown.
@@ -281,9 +362,9 @@ def compare_slots(
                     _shown(evidence.magnitude),
                 )
                 break
-    broader = [
-        slot for slot in ("population", "conditions") if related.get(slot) is Relation.CLAIM_BROADER
-    ]
+    broader = [slot for slot in RESTRICTION_SLOTS if related.get(slot) is Relation.CLAIM_BROADER]
+    if broader and _describes_a_study(claim, claim_text):
+        broader = [slot for slot in broader if not _leaves_out(claim, evidence, slot)]
     if broader:
         found[ScopeFlag.OVERGENERALISATION] = _entry(
             ScopeFlag.OVERGENERALISATION,
@@ -539,7 +620,7 @@ def assess_scope(
                     claim_slots=claim_slots,
                     evidence_slots=slots,
                     relations=relations,
-                    flags=compare_slots(claim_slots, slots, relations),
+                    flags=compare_slots(claim_slots, slots, relations, claim_text=claim),
                     ignored_relations=ignored,
                 )
                 for pair, (slots, relations, ignored) in zip(chosen, evidence, strict=True)
