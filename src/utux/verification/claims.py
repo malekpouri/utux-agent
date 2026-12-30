@@ -49,6 +49,7 @@ INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 # A Pandoc citation key after `@`, not preceded by a letter, digit or `@`.
+_CITATION_GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")
 _KEY = re.compile(r"(?<![\w@])@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*[\w])")
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
 
@@ -236,12 +237,26 @@ def _place(
     return later[0]
 
 
+def _cited_sentences(text: str) -> list[tuple[int, int, set[str]]]:
+    """Each sentence of a unit, with the citation keys in it.
+
+    Citations that follow a full stop belong to the sentence before them:
+    alone they state nothing, and no claim could be made of them.
+    """
+    markers = citation_keys(text)
+    sentences: list[tuple[int, int, set[str]]] = []
+    for begin, end in (p.offsets for p in split_passages(text, CheckedText.ABSTRACT)):
+        keys = {key for key, at, _ in markers if begin <= at < end}
+        if keys and sentences and not re.search(r"\w", _CITATION_GROUP.sub("", text[begin:end])):
+            start, _, before = sentences.pop()
+            sentences.append((start, end, before | keys))
+        else:
+            sentences.append((begin, end, keys))
+    return sentences
+
+
 def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extraction:
-    markers = citation_keys(unit.text)
-    sentences = [
-        (b, e, {key for key, m, _ in markers if b <= m < e})
-        for b, e in (p.offsets for p in split_passages(unit.text, CheckedText.ABSTRACT))
-    ]
+    sentences = _cited_sentences(unit.text)
     claims: list[ExtractedClaim] = []
     previous = 0
     for number, claim in enumerate(answer.claims, start=first):
