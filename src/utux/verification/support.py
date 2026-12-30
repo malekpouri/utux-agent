@@ -51,7 +51,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol
@@ -128,7 +128,7 @@ from utux.verification.record import (
 from utux.verification.scope import SCOPE_PROMPT, assess_scope
 from utux.verification.semantic import AGREEMENT_PROMPT, assess_agreement
 from utux.workspace.atomic import atomic_write_text
-from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE
+from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE, REVIEWS_FILE
 from utux.workspace.staleness import unusable_versions
 
 ROLES = ("verifier_s1", "verifier_s2", "verifier_s3", "verifier_s4", "verifier_s5")
@@ -697,13 +697,89 @@ def reasons_text(entry: ClaimLedgerEntry) -> str:
     return "" if entry.status is ClaimStatus.VERIFIED else "no reason was recorded"
 
 
-def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
-    """Rewrite the claim ledger at once, atomically."""
-    text = "".join(
-        json.dumps(entry.model_dump(mode="json"), ensure_ascii=False) + "\n"
-        for entry in ledger.values()
+def _lines(entries: Iterable[ClaimLedgerEntry]) -> str:
+    return "".join(
+        json.dumps(entry.model_dump(mode="json"), ensure_ascii=False) + "\n" for entry in entries
     )
-    atomic_write_text(project / CLAIM_LEDGER_FILE, text)
+
+
+def _kept_reviews(project: Path) -> list[ClaimLedgerEntry]:
+    path = project / REVIEWS_FILE
+    if not path.exists():
+        return []
+    return [
+        ClaimLedgerEntry.from_json(line, REVIEWS_FILE)
+        for line in path.read_text(encoding="utf-8").split("\n")
+        if line.strip()
+    ]
+
+
+def _same_review(entry: ClaimLedgerEntry, other: ClaimLedgerEntry | None) -> bool:
+    """Whether two entries hold one review; the place of the claim may have moved."""
+    return other is not None and (entry.id, entry.check_id, entry.claim_hash, entry.human) == (
+        other.id,
+        other.check_id,
+        other.claim_hash,
+        other.human,
+    )
+
+
+def past_reviews(project: Path) -> tuple[ClaimLedgerEntry, ...]:
+    """The reviewed claims, as the person judged them, that the ledger no longer holds.
+
+    None of them backs anything: they are kept so that no review is lost.
+    """
+    ledger = read_ledger(project)
+    return tuple(e for e in _kept_reviews(project) if not _same_review(e, ledger.get(e.id)))
+
+
+def next_claim_number(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> int:
+    """The number of the next claim; that of a claim whose review is kept is not used again."""
+    return _numbers([*ledger, *(e.id for e in _kept_reviews(project))], r"^C(\d+)$") + 1
+
+
+def review_lines(
+    ledger: Mapping[str, ClaimLedgerEntry], past: Sequence[ClaimLedgerEntry]
+) -> list[str]:
+    """Each review that no longer stands, and why, in one line."""
+    hashes = {e.claim_hash for e in ledger.values()}
+    lines = []
+    for entry in past:
+        assert entry.human is not None
+        now = ledger.get(entry.id)
+        if entry.claim_hash not in hashes:
+            why = "no longer in the text"
+        elif now is not None and now.human is not None and now.check_id == entry.check_id:
+            why = "replaced by a later review"
+        else:
+            why = "checked again, as what its verdict rests on changed"
+        note = "" if entry.human.note is None else f' Note: "{" ".join(entry.human.note.split())}"'
+        lines.append(
+            f"{entry.id} ({why}): {entry.human.reviewer} decided "
+            f"{entry.human.decision.value} on {entry.human.reviewed_at}: {entry.text}{note}"
+        )
+    return lines
+
+
+def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
+    """Rewrite the claim ledger at once, atomically.
+
+    A person's review is never deleted (maintainer, 2026-12-30). One that
+    the new ledger drops or replaces is first written to `REVIEWS_FILE`, so
+    a crash between the two files loses nothing.
+    """
+    kept = _kept_reviews(project)
+    lost = [
+        e
+        for e in read_ledger(project).values()
+        if e.human is not None
+        and not _same_review(e, ledger.get(e.id))
+        and not any(_same_review(e, k) for k in kept)
+    ]
+    if lost:
+        (project / REVIEWS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(project / REVIEWS_FILE, _lines([*kept, *lost]))
+    atomic_write_text(project / CLAIM_LEDGER_FILE, _lines(ledger.values()))
 
 
 def _unusable(state: _State, claim: ExtractedClaim) -> tuple[Reason, ...]:
@@ -733,7 +809,15 @@ _UNUSABLE = {Reason.STALE_EVIDENCE, Reason.EVIDENCE_IN_DOUBT, Reason.RETRACTED_S
 
 
 def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> ClaimLedgerEntry | None:
-    for entry in state.ledger.values():
+    """An earlier verdict on the same claim, if all it rests on is unchanged.
+
+    A claim that is not in the ledger may have had a review that is kept: with
+    its wording back, and its sources and checks unchanged, the review stands.
+    """
+    entries = list(state.ledger.values())
+    if all(e.claim_hash != current.claim_hash for e in entries):
+        entries = _kept_reviews(state.project)[::-1]
+    for entry in entries:
         if entry.claim_hash != current.claim_hash or entry.trace is None:
             continue
         if Reason.CHECK_FAILED in entry.reasons:
@@ -780,6 +864,7 @@ def verify_units(
     *,
     failed_references: Collection[str] = (),
     retracted_sources: Collection[str] = (),
+    whole: bool = False,
     clock: Callable[[], datetime] = _now,
 ) -> VerificationRun:
     """Check every text unit's claims against their cited sources, and record the run.
@@ -788,6 +873,10 @@ def verify_units(
     source id it resolved to; `failed_references` are the source ids of
     references that failed the citation existence check (ADR-0016), and
     `retracted_sources` those of retracted works.
+
+    The claims of a statement that is read again replace its earlier ones
+    (M3-10). With `whole`, the units are every cited statement of their
+    files, so the claims of a statement no longer there go too.
 
     Raises:
         ModelProviderConfigError: A role's tier has no model.
@@ -816,11 +905,12 @@ def verify_units(
         caller=_WithRun(caller, run_id),
         clock=clock,
         ledger=ledger,
-        next_claim=_numbers(list(ledger), r"^C(\d+)$") + 1,
+        next_claim=next_claim_number(project, ledger),
         next_check=_numbers(checks, r"^k-(\d+)$") + 1,
     )
     log = EventLog(project / EVENT_LOG_FILE)
     units_checked = 0
+    read: list[TextUnit] = []
     failures: list[UnitFailure] = []
     claims: list[str] = []
     cached: list[str] = []
@@ -850,7 +940,7 @@ def verify_units(
                     ),
                 )
             )
-            _forget(state, unit)
+            read.append(unit)
             log.append(
                 NewEvent(
                     actor=SYSTEM_ACTOR,
@@ -902,6 +992,8 @@ def verify_units(
         claims += unit_claims
         cached += unit_cached
         not_checked += unit_failures
+        read.append(unit)
+    _replace_earlier(state, read, claims, whole=whole and stopped_by is None)
     incomplete = bool(failures or not_checked or stopped_by)
     run = VerificationRun(
         schema_version=VerificationRun.SCHEMA_VERSION,
@@ -927,24 +1019,63 @@ def verify_units(
     return run
 
 
-def _forget(state: _State, unit: TextUnit) -> None:
-    """Drop the verdicts on a statement that can no longer be read.
+def _statement(project: Path, entry: ClaimLedgerEntry) -> str | None:
+    """The statement a claim was made of, from its trace; None in a trace from before M3-10."""
+    path = None if entry.trace is None else project / entry.trace
+    if path is None or not path.is_file():
+        return None
+    trace = VerificationTrace.from_json(path.read_text(encoding="utf-8"), str(entry.trace))
+    statement = trace.steps.get("statement")
+    return statement if isinstance(statement, str) else None
 
-    An earlier check of it says nothing now, so nothing is written from it.
+
+def _replace_earlier(
+    state: _State, read: Sequence[TextUnit], claims: Collection[str], *, whole: bool
+) -> None:
+    """Drop the claims that earlier runs made of the statements this run read.
+
+    An earlier check of them says nothing now, so nothing is written from
+    it. `claims` are those of this run. Done at the end, when every claim
+    still made is known: in an edited file, an old span can lie on another
+    statement, so the statement is taken from the trace.
     """
-    end = unit.start + len(unit.text)
-    gone = [
-        e.id
-        for e in state.ledger.values()
-        if e.type is ClaimType.LITERATURE
-        and e.span.file == unit.file
-        and e.span.start < end
-        and e.span.end > unit.start
-    ]
-    for claim_id in gone:
-        del state.ledger[claim_id]
-    if gone:
+    files = {u.file for u in read}
+
+    def earlier(entry: ClaimLedgerEntry) -> bool:
+        if entry.type is not ClaimType.LITERATURE or entry.id in claims:
+            return False
+        if entry.span.file not in files:
+            return False
+        if whole:
+            return True
+        statement = _statement(state.project, entry)
+        return any(
+            u.file == entry.span.file
+            and (
+                u.text.strip() == statement
+                if statement is not None
+                else entry.span.start < u.start + len(u.text) and entry.span.end > u.start
+            )
+            for u in read
+        )
+
+    kept = {i: e for i, e in state.ledger.items() if not earlier(e)}
+    if len(kept) < len(state.ledger):
+        state.ledger.clear()
+        state.ledger.update(kept)
         write_ledger(state.project, state.ledger)
+
+
+def drop_statements(project: Path, files: Collection[str]) -> None:
+    """Remove the literature claims of files that hold no cited statement any more."""
+    ledger = read_ledger(project)
+    kept = {
+        i: e
+        for i, e in ledger.items()
+        if e.type is not ClaimType.LITERATURE or e.span.file not in files
+    }
+    if len(kept) < len(ledger):
+        write_ledger(project, kept)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1050,6 +1181,8 @@ def _verify_unit(
         current = _inputs_of(state, claim)
         stored_entry = _cached(state, claim, current)
         if stored_entry is not None:
+            # Already there, unless a review that was kept stands again.
+            state.ledger.setdefault(stored_entry.id, stored_entry)
             claims.append(stored_entry.id)
             cached.append(stored_entry.id)
             continue
@@ -1058,6 +1191,7 @@ def _verify_unit(
             # A re-check keeps the claim's id.
             claim = claim.model_copy(update={"claim_id": same.id})
         entry, trace, failure = _check_claim(state, claim, s1.calls)
+        trace = trace.model_copy(update={"steps": {**trace.steps, "statement": unit.text.strip()}})
         relative = trace_path(trace.claim_id, trace.check_id)
         path = staging / relative
         path.parent.mkdir(parents=True, exist_ok=True)

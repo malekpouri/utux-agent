@@ -123,7 +123,6 @@ from utux.core.project_claims import (
     build_limits,
     check_derived_claims,
     claims_text,
-    drop_gone,
     execution_of_results,
     render_conclusions,
 )
@@ -236,6 +235,8 @@ from utux.verification.existence import (
 from utux.verification.numeric import NumericCheck, check_numbers
 from utux.verification.support import (
     VerificationRun,
+    drop_statements,
+    past_reviews,
     read_ledger,
     resolve_routing,
     unchecked,
@@ -2170,7 +2171,10 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
         run, bibliography = _check_statements(context, caller)
     report(run, bibliography, checks)
     if context.services.claims_shown is not None:
-        shown = [*unchecked_lines(unchecked(project)), *claims_text(read_ledger(project))]
+        shown = [
+            *unchecked_lines(unchecked(project)),
+            *claims_text(read_ledger(project), past_reviews(project)),
+        ]
         context.services.claims_shown(shown if enabled else [])
     atomic_write_text(staging.path(LIMITS_FILE), limits.to_json())
     atomic_write_text(staging.path(CONCLUSIONS_FILE), conclusions)
@@ -2198,7 +2202,7 @@ def _check_statements(
         ).units
     ]
     if not units:
-        drop_gone(project, ())
+        drop_statements(project, (LITERATURE_FILE, RESULTS_TEXT))
         return None, None
     _show_check_estimate(context, units)
     references = project / REFERENCES_FILE
@@ -2215,13 +2219,11 @@ def _check_statements(
         caller,
         failed_references=bibliography.failed,
         retracted_sources=bibliography.retracted_sources,
+        whole=True,
     )
     if isinstance(caller.refused, BudgetExhaustedError):
         # The claims checked so far are in the ledger, and are not checked again.
         raise caller.refused
-    if run.stopped_by is None:
-        # Also what an earlier run found in a statement that this one could not read.
-        drop_gone(project, run.claims)
     return run, bibliography
 
 
