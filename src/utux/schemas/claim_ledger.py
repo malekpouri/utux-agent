@@ -175,6 +175,20 @@ class Reason(StrEnum):
     SCOPE_NOT_CHECKED = "scope_not_checked"
     PARENT_NOT_VERIFIED = "parent_not_verified"
     NO_RELATION = "no_relation"
+    # Why a verdict is partial or missing (M3-10): an assessor found only part
+    # of the claim in the source; a step of the check failed; a cited
+    # reference failed the existence check or could not be fetched.
+    PARTIAL_SUPPORT = "partial_support"
+    CHECK_FAILED = "check_failed"
+    REFERENCE_FAILED = "reference_failed"
+    # A number whose sentence does not say plainly what it belongs to, or that
+    # stands in a comparison or a negation nothing backs (M3-10).
+    MODEL_NOT_ATTRIBUTED = "model_not_attributed"
+    DATASET_NOT_ATTRIBUTED = "dataset_not_attributed"
+    SPLIT_NOT_ATTRIBUTED = "split_not_attributed"
+    MEASURE_NOT_ATTRIBUTED = "measure_not_attributed"
+    COMPARISON_NOT_CHECKED = "comparison_not_checked"
+    NEGATED_NUMBER = "negated_number"
 
 
 class CheckedText(StrEnum):

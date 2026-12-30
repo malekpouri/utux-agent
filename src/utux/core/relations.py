@@ -35,9 +35,9 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from utux.schemas.claim_ledger import RelationKind
+from utux.schemas.claim_ledger import ClaimRelation, RelationKind
 from utux.schemas.result_record import ResultRecord
-from utux.verification.numeric import known_metrics
+from utux.verification.numeric import known_metrics, sentence_spans
 
 DIMENSIONLESS_UNITS = frozenset({"score", "ratio", "fraction", "dimensionless", "1", "count"})
 """Units that are not shown after a value."""
@@ -366,3 +366,41 @@ def _share(
         ids,
         f"{place}{start} counted belong to the {names.metric(part)}: {value(part)}, with {others}.",
     )
+
+
+# Sentences that code wrote
+
+_RECORD_MARKER = re.compile(r"\[(R[0-9]{3,})\]")
+
+
+def stated_relations(text: str, records: Sequence[ResultRecord]) -> dict[str, ClaimRelation]:
+    """The sentences of a text that code would write from the records, with their relations.
+
+    Each candidate is computed again from the records that its markers name,
+    and only the very same sentence counts. So a sentence that a person or a
+    model changed, or whose records changed since, is not one of them.
+    """
+    by_id = {r.id: r for r in records}
+    found: dict[str, ClaimRelation] = {}
+    for start, end in sentence_spans(text):
+        sentence = " ".join(text[start:end].split()).removeprefix("- ")
+        ids = tuple(dict.fromkeys(_RECORD_MARKER.findall(sentence)))
+        if not 2 <= len(ids) <= 12 or not set(ids) <= by_id.keys():
+            continue
+        # The names and the shown values are those of the execution's own records.
+        own = [r for r in records if r.run_id == by_id[ids[0]].run_id]
+        shown = shown_values(own)
+        proposals = [("share", ids)]
+        if len(ids) == 2:
+            proposals.append(("compare", ids))
+        if len(ids) == 3:
+            # The template names the difference first.
+            proposals.append(("difference", (ids[1], ids[2], ids[0])))
+        for kind, chosen in proposals:
+            if not set(chosen) <= shown.keys():
+                continue
+            proposal = RelationProposal.model_validate({"relation": kind, "records": chosen})
+            related = relate(proposal, own, shown)
+            if isinstance(related, Related) and related.sentence == sentence:
+                found[sentence] = ClaimRelation(kind=related.kind, records=related.records)
+    return found

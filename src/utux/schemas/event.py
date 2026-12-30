@@ -387,6 +387,9 @@ _CLAIM_REASONS = frozenset(
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
         "unknown_record", "stale_evidence", "evidence_in_doubt", "retracted_source",
         "outside_scope", "scope_not_checked", "parent_not_verified", "no_relation",
+        "partial_support", "check_failed", "reference_failed", "model_not_attributed",
+        "dataset_not_attributed", "split_not_attributed", "measure_not_attributed",
+        "comparison_not_checked", "negated_number",
     }
 )  # fmt: skip
 
