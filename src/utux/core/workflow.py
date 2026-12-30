@@ -654,9 +654,11 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
         )
         if evidence is not None:
             asked += f"\n\nThe evidence: {evidence}."
-        if node == "implementation":
-            code = (context.project / "code" / "main.py").read_text(encoding="utf-8")
-            asked += f"\n\nThe code of the previous attempt:\n\n{code}"
+        code = context.project / "code" / "main.py"
+        # A person may have removed it since; the method is enough to write it again.
+        if node == "implementation" and code.is_file():
+            previous = code.read_text(encoding="utf-8")
+            asked += f"\n\nThe code of the previous attempt:\n\n{previous}"
         return asked
     return inputs
 

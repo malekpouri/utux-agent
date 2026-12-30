@@ -359,6 +359,20 @@ def test_a_metric_value_hard_coded_in_the_code_routes_back_to_implementation(
     assert [r.run_id for r in outcome.results] == ["r002"]
 
 
+def test_a_route_back_goes_on_when_the_code_was_removed(project: Path) -> None:
+    switch_gates_off(project)
+    run_services, provider = _services(project, (METHOD, CODE, CODE_FIXED), [FAILED, PASSED])
+
+    def remove(node: str) -> None:
+        if node == "implementation":
+            (project / "code" / "main.py").unlink(missing_ok=True)
+
+    run_services.before_stage = remove
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
+    assert "previous attempt" in provider.of("implementer")[1].messages[-1].content
+    assert (project / "code" / "main.py").read_text(encoding="utf-8") == CODE_FIXED
+
+
 def test_a_rounded_value_written_into_the_code_routes_back(project: Path) -> None:
     switch_gates_off(project)
     run_services, _ = _services(

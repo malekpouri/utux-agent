@@ -179,7 +179,7 @@ def test_supplied_records_it_as_built_from_the_older_version(project: Path) -> N
 def test_resuming_after_a_route_back_does_not_take_it_for_an_edit(project: Path) -> None:
     # The first pass finished the implementation, so its output is one the
     # resumed run compares; the second pass, after the route back, half-moved it.
-    literal = "r2 = 0.97\n"
+    literal = "row = {'value': 0.97}\n"
     _die_before(
         project,
         "code-v002",
@@ -197,7 +197,7 @@ def test_resuming_after_a_route_back_does_not_take_it_for_an_edit(project: Path)
 
 
 def test_a_real_edit_after_a_route_back_is_still_an_edit(project: Path) -> None:
-    literal = "r2 = 0.97\n"
+    literal = "row = {'value': 0.97}\n"
 
     def stop(node: str) -> None:
         if node == "implementation" and _versions(project, "code"):

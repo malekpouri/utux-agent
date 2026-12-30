@@ -60,7 +60,7 @@ def _record(
         ("ideator", 1),
         ("idea_critic", 1),
         ("methodologist", 5),
-        ("implementer", 4),
+        ("implementer", 5),
         ("analyst", 5),
     ],
 )
