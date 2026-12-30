@@ -325,7 +325,7 @@ def test_the_same_model_run_is_recorded(
 def test_the_run_record(project: Path, release: tuple[Path, Path], tmp_path: Path) -> None:
     result = _evaluate(project, release, tmp_path / "out", _provider())
     record = json.loads((result.directory / "evaluation.json").read_text(encoding="utf-8"))
-    assert record["protocol"] == "support_check@1"
+    assert record["protocol"] == "support_check@2"
     assert record["release"] == {
         "file": "synthetic-release.jsonl",
         "content_hash": hash_file(release[0]),

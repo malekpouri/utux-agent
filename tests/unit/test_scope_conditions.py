@@ -371,6 +371,26 @@ def test_the_relations_are_kept_with_the_pair() -> None:
     assert dict(result.pairs[0].relations) == {"population": "claim_broader"}
 
 
+@pytest.mark.parametrize(
+    ("claim", "flagged"),
+    [("The study was conducted on dataset x.", False), ("Method a works on dataset x.", True)],
+)
+def test_the_claims_own_words_decide_whether_it_only_describes_a_study(
+    claim: str, flagged: bool
+) -> None:
+    # M3-20: both have the same slots, with no finding in them.
+    slots = {"comparator": None, "outcome": [], "direction": "none"}
+    evidence = _template(**slots, population=["dataset x", "120 samples"])
+    answer = {
+        "claim": _template(**slots),
+        "evidence": [{"pair": "1", **evidence, "relations": {"population": "claim_broader"}}],
+    }
+    result = assess_scope(
+        claim, TEXTS, [_pair(AgreementLabel.ENTAILS)], _Caller([answer]), model=MODEL
+    )
+    assert bool(result.pairs[0].flags) is flagged
+
+
 # After the second live test (maintainer, PR #74) --------------------------------------------
 
 
