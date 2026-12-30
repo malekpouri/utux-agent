@@ -122,6 +122,13 @@ expressions of concern and partial retractions do not, as in OpenAlex.
 | PubMed | BioMCP's `is_retracted`; null is not known | `docs/mcp.md` |
 | arXiv | none: a withdrawal is a new version, and the API has no field for it | [API manual](https://info.arxiv.org/help/api/user-manual.html), [withdrawal](https://info.arxiv.org/help/withdraw.html) |
 
+**Concerns** (2026-12-29, at the maintainer's decision). `WorkMetadata.concerns`
+names the expressions of concern and partial retractions a source reports.
+They are shown and change no status. utux reads them from Crossref's
+`updated-by` only. Crossref says that its data on expressions of concern is
+[less comprehensive](https://www.crossref.org/documentation/retrieve-metadata/retraction-watch/)
+than on retractions, so an empty list does not mean that there are none.
+
 Known limits: Crossref does not promise that its retractions are complete, and
 a work that was retracted and later reinstated can still be named as
 retracted by it.
