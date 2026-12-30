@@ -70,6 +70,8 @@ def test_an_edit_before_a_run_starts_makes_the_later_artifacts_stale(project: Pa
     stale = _events(project, EventType.ARTIFACT_STALE)
     assert [(e.data["artifact_id"], e.data["changed"]) for e in stale] == [
         ("code-v001", "method-v001"),
+        ("conclusions-v001", "method-v001"),
+        ("limits-v001", "method-v001"),
         ("metrics-v001", "method-v001"),
         ("results-v001", "method-v001"),
     ]

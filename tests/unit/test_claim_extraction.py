@@ -167,6 +167,28 @@ def test_a_repeated_excerpt_is_taken_after_the_previous_claim() -> None:
     assert (first.span.start, second.span.start) == (0, text.index("Model X", 1))
 
 
+def _unit(text: str) -> TextUnit:
+    return TextUnit(file="literature.md", start=0, text=text)
+
+
+def test_a_citation_after_the_full_stop_belongs_to_the_sentence_before_it() -> None:
+    """The statements of literature.md have this form (M3-10)."""
+    text = "- Method A is faster. [@doe2020, p-0a1b2c3d-000001; @roe2021]"
+    answer = {
+        "claims": [_claim("Method A is faster.", "Method A is faster.", ["doe2020", "roe2021"])]
+    }
+    (claim,) = extract_claims(_unit(text), BIBLIOGRAPHY, _Caller([answer]), model=MODEL).claims
+    assert claim.cited_sources == ("doe2020", "roe2021")
+    assert text[claim.span.start : claim.span.end] == "Method A is faster."
+
+
+def test_a_sentence_whose_citation_follows_it_still_needs_a_claim() -> None:
+    text = "Method A is faster. [@doe2020] Method B is slower. [@roe2021]"
+    answer = {"claims": [_claim("Method A is faster.", "Method A is faster.", ["doe2020"])]}
+    with pytest.raises(ClaimExtractionError, match="carries a citation but gives no claim"):
+        extract_claims(_unit(text), BIBLIOGRAPHY, _Caller([answer, answer]), model=MODEL)
+
+
 # Answers that fail a check are asked once more ------------------------------------------------
 
 

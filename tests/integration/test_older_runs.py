@@ -27,7 +27,7 @@ from utux.schemas.event import Event, EventType
 from utux.workspace.validation import validate_project
 
 OLD_RUNS = Path(__file__).resolve().parents[1] / "fixtures" / "old_runs"
-STAGES_3_TO_5 = ["methodology", "implementation", "experiment", "analysis"]
+STAGES_3_TO_5 = ["methodology", "implementation", "experiment", "analysis", "ledger"]
 cli = importlib.import_module("utux.cli.app")
 
 

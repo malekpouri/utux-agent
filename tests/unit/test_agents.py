@@ -61,7 +61,7 @@ def _record(
         ("idea_critic", 1),
         ("methodologist", 5),
         ("implementer", 5),
-        ("analyst", 5),
+        ("analyst", 6),
     ],
 )
 def test_each_role_has_a_versioned_prompt_in_the_pack(role: str, version: int) -> None:
@@ -184,11 +184,15 @@ def test_a_number_without_a_result_id_is_rejected(text: str) -> None:
         check_analysis_text(text, {"R0001"})
 
 
+def _analysis(text: str) -> AnalysisOutput:
+    return AnalysisOutput(done="A synthetic line was fitted.", text=text, answer=())
+
+
 def test_results_are_rendered_with_each_records_value_and_unit() -> None:
-    output = AnalysisOutput.model_validate({"text": "The line fits well: [R0001]."})
+    output = _analysis("The line fits well: [R0001].")
     rendered = render_results(output, [_record("R0001", 0.97)])
     # Finding 9 of M1-16: a dimensionless unit such as score is not shown.
-    assert rendered == "# Results\n\nThe line fits well: 0.97 [R0001].\n"
+    assert "\n\n## Findings\n\nThe line fits well: 0.97 [R0001].\n\n" in rendered
     check_results(rendered, [_record("R0001", 0.97)])
 
 
@@ -290,10 +294,11 @@ def test_a_number_word_as_the_unit_of_a_reference_is_allowed() -> None:
     check_results("# Results\n\nThe fit is 0.97 percent [R0001].\n", [record])
 
 
-def test_the_analyst_prompt_says_configuration_numbers_belong_in_method_md() -> None:
-    text = load_prompt(PROMPTS, "analyst").text
-    assert "method.md" in text
-    assert "folds" in text
+def test_the_analyst_prompt_asks_what_was_done_and_draws_no_conclusion() -> None:
+    text = " ".join(load_prompt(PROMPTS, "analyst").text.split())
+    assert "how many outer folds there were" in text
+    assert "standard deviation is taken over" in text
+    assert "Do not call a difference significant" in text
 
 
 # Findings of M1-16: small number words
@@ -378,7 +383,8 @@ def test_the_implementer_prompt_names_none_tolerance_split_and_random_state() ->
         (0.956140350877193, "score", 0.005, "0.96 [R0001]"),
         (95.6140350877193, "percent", 0.01, "95.61 percent [R0001]"),
         (12.3456, "seconds", 0.5, "12 seconds [R0001]"),
-        (0.956140350877193, "score", 0.0, "0.956140350877193 [R0001]"),
+        # A tolerance of zero is for a rerun; it does not ask for every digit (M3-10).
+        (0.956140350877193, "score", 0.0, "0.9561 [R0001]"),
         (-0.04512, "score", 0.0005, "-0.045 [R0001]"),
     ],
 )
@@ -386,9 +392,9 @@ def test_a_value_is_shown_to_the_decimals_its_tolerance_implies(
     value: float, unit: str, tolerance: float, shown: str
 ) -> None:
     record = _record("R0001", value, unit=unit, tolerance=tolerance)
-    output = AnalysisOutput.model_validate({"text": "The fit: [R0001]."})
+    output = _analysis("The fit: [R0001].")
     rendered = render_results(output, [record])
-    assert rendered == f"# Results\n\nThe fit: {shown}.\n"
+    assert f"\n\n## Findings\n\nThe fit: {shown}.\n\n" in rendered
     check_results(rendered, [record])
     # The record keeps the full value.
     assert record.value == value

@@ -33,8 +33,10 @@ from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
 
 STANDARD = "scripted/standard-model"
-STRONG = "scripted/strong-model"
-BARE = Raw("analyst", json.dumps({"text": "The line fits with r2 0.97."}))
+STRONG = "another/strong-model"
+BARE = Raw(
+    "analyst", json.dumps({"done": "A fit.", "text": "The line fits with r2 0.97.", "answer": []})
+)
 FAILED = ScriptedRun(exit_status=1, stderr=b"synthetic failure\n")
 PASSED = ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": METRICS})
 

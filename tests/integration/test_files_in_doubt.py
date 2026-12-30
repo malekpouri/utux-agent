@@ -316,6 +316,8 @@ def test_verify_gives_no_verdict_on_evidence_that_rests_on_it(project: Path) -> 
 def test_verify_refuses_a_text_in_doubt(project: Path) -> None:
     run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     old = (project / "results.md").read_text(encoding="utf-8")
+    claims = (project / "claims.jsonl").read_text(encoding="utf-8")
+    report = (project / "verification.md").read_text(encoding="utf-8")
     shutil.rmtree(project / ".utux" / "cache")
     _die_before(
         project,
@@ -325,8 +327,8 @@ def test_verify_refuses_a_text_in_doubt(project: Path) -> None:
     assert (project / "results.md").read_text(encoding="utf-8") != old
     with pytest.raises(VerifyInputError, match=r"results\.md is in doubt"):
         _verify(project)
-    assert (project / "claims.jsonl").read_text(encoding="utf-8") == ""
-    assert not (project / "verification.md").exists()
+    assert (project / "claims.jsonl").read_text(encoding="utf-8") == claims
+    assert (project / "verification.md").read_text(encoding="utf-8") == report
     assert _versions(project, "results") == ["results-v001"]
 
 

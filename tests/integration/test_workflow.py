@@ -101,6 +101,16 @@ def _crash_before(stage: str) -> object:
     return hook
 
 
+ALL_VERSIONS = [
+    "code-v001",
+    "conclusions-v001",
+    "limits-v001",
+    "method-v001",
+    "metrics-v001",
+    "results-v001",
+]
+
+
 # A whole run
 
 
@@ -114,6 +124,7 @@ def test_a_run_goes_through_the_four_nodes(project: Path) -> None:
         "implementation",
         "experiment",
         "analysis",
+        "ledger",
     )
     assert (project / "method.md").read_text(encoding="utf-8") == METHOD_MD
     assert (project / "code" / "main.py").read_text(encoding="utf-8") == CODE
@@ -149,6 +160,7 @@ def test_each_stage_writes_sidecars_and_ends_with_an_event(project: Path) -> Non
         ("implementation", "implementation"),
         ("experiment", "experiment"),
         ("analysis", "experiment"),
+        ("ledger", "writing"),
     ):
         expected += [(EventType.STAGE_START, node, stage), (EventType.STAGE_END, node, stage)]
     assert stage_events == expected
@@ -178,13 +190,13 @@ def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -
         "first_stage": "methodology",
     }
     calls = [e for e in _events(project) if e.type is EventType.MODEL_CALL]
-    assert [e.run_id for e in calls] == [outcome.run_id] * 3
+    assert [e.run_id for e in calls] == [outcome.run_id] * 4
 
 
 def test_each_stage_is_committed(project: Path) -> None:
     outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     subjects = _git(project, "log", "--format=%s").splitlines()
-    assert subjects[:4] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[2:])]
+    assert subjects[:5] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[2:])]
     assert _git(project, "status", "--porcelain") == ""
 
 
@@ -440,7 +452,7 @@ def test_a_node_stopped_after_writing_its_outputs_leaves_nothing_in_place(
     assert not (project / "method.md").exists()
     assert _versions(project) == []
     resume_workflow(project, services(project))
-    assert _versions(project) == ["code-v001", "method-v001", "metrics-v001", "results-v001"]
+    assert _versions(project) == ALL_VERSIONS
     assert not (project / ".utux" / "staging").exists()
     assert validate_project(project).problems == ()
 
@@ -456,7 +468,7 @@ def test_an_experiment_stopped_halfway_leaves_no_extra_run(project: Path) -> Non
     outcome = resume_workflow(project, services(project, replies=()))
     assert sorted(p.name for p in (project / "runs").iterdir() if p.is_dir()) == ["r001"]
     assert [r.id for r in outcome.results] == ["R0001"]
-    assert _versions(project) == ["code-v001", "method-v001", "metrics-v001", "results-v001"]
+    assert _versions(project) == ALL_VERSIONS
 
 
 def test_a_node_stopped_after_moving_its_outputs_makes_no_new_version(project: Path) -> None:
@@ -469,7 +481,7 @@ def test_a_node_stopped_after_moving_its_outputs_makes_no_new_version(project: P
     assert _versions(project) == ["method-v001"]
     # The node runs again and gets the same reply; the version is the same one.
     resume_workflow(project, services(project))
-    assert _versions(project) == ["code-v001", "method-v001", "metrics-v001", "results-v001"]
+    assert _versions(project) == ALL_VERSIONS
 
 
 def test_the_staging_area_is_not_in_git(project: Path) -> None:

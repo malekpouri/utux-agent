@@ -55,9 +55,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     limits = "  output_limits: {}\n"
     assert text.count(limits) == 1
     text = text.replace(
-        tiers, f"    light: scripted/light-model\n{tiers}    strong: scripted/strong-model\n"
+        tiers, f"    light: scripted/light-model\n{tiers}    strong: another/strong-model\n"
     )
-    text = text.replace(limits, "  output_limits:\n    scripted/strong-model: 9000\n")
+    text = text.replace(limits, "  output_limits:\n    another/strong-model: 9000\n")
     file.write_text(text, encoding="utf-8")
     return project
 
@@ -80,7 +80,7 @@ def test_every_role_asks_for_at_most_its_models_limit(project: Path) -> None:
     limits = {
         "scripted/light-model": 4096,
         "scripted/standard-model": 4096,
-        "scripted/strong-model": 9000,
+        "another/strong-model": 9000,
     }
     requests = _provider(run_services).requests
     assert [r.max_output_tokens for r in requests] == [limits[r.model] for r in requests]
@@ -128,7 +128,7 @@ def test_a_second_cut_off_answer_fails_the_stage_and_names_the_setting(project: 
     message = str(caught.value)
     assert "cut off by the output limit" in message
     assert "9000" in message
-    assert "models.output_limits.scripted/strong-model" in message
+    assert "models.output_limits.another/strong-model" in message
     (error,) = [e for e in EventLog(project / "events.jsonl") if e.type is EventType.ERROR]
     assert error.status_reason == "output_limit_reached"
     assert not (project / "method.md").exists()

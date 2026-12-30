@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from workflow_scripts import (
     CODE,
+    DONE,
     METHOD,
     METHOD_MD,
     QUESTION,
@@ -77,7 +78,8 @@ def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
     assert [e.prompt_version for e in calls] == [
         "methodologist@5",
         "implementer@5",
-        "analyst@5",
+        "analyst@6",
+        "scope-slots@3",
     ]
 
 
@@ -96,12 +98,12 @@ def test_each_role_uses_its_configured_tier(project: Path) -> None:
     _edit_config(
         project,
         "  tiers:\n    standard: scripted/standard-model\n",
-        "  tiers:\n    standard: scripted/standard-model\n    strong: scripted/strong-model\n",
+        "  tiers:\n    standard: scripted/standard-model\n    strong: another/strong-model\n",
     )
     _edit_config(project, "  roles: {}\n", "  roles:\n    methodologist: strong\n")
     run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     models = [e.model for e in _events(project, EventType.MODEL_CALL)]
-    assert models == ["scripted/strong-model", "scripted/standard-model", "scripted/standard-model"]
+    assert models == ["another/strong-model"] + ["scripted/standard-model"] * 3
     assert all(e.escalated_from is None for e in _events(project, EventType.MODEL_CALL))
 
 
@@ -305,7 +307,10 @@ def test_a_stage_that_fails_names_the_trace_of_its_last_answer(project: Path) ->
 
 def test_the_retry_of_an_analysis_names_the_refused_word_and_sentence(project: Path) -> None:
     switch_gates_off(project)
-    bad = Raw("analyst", json.dumps({"text": "The fit is three times better: [R0001]."}))
+    bad = Raw(
+        "analyst",
+        json.dumps({"done": DONE, "text": "The fit is three times better: [R0001].", "answer": []}),
+    )
     run_services = services(project, (METHOD, CODE, bad))
     run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     _, retry = _provider(run_services).of("analyst")

@@ -15,6 +15,11 @@ from pathlib import Path
 from utux.core.workflow import WorkflowServices
 from utux.executors.scripted import ScriptedExecutor, ScriptedRun
 from utux.interfaces.model_provider import FinishReason, ModelRequest, ModelResponse, Usage
+from utux.verification.claims import load_claim_prompt
+from utux.verification.evidence import load_evidence_prompt
+from utux.verification.independent import load_independent_prompt
+from utux.verification.scope import load_scope_prompt
+from utux.verification.semantic import load_agreement_prompt
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROMPTS = REPO_ROOT / "packs" / "generic" / "prompts"
@@ -92,6 +97,87 @@ _ROLE = re.compile(r"^# Role: (\w+)")
 _RECORD_ID = re.compile(r"\bR\d{4,}\b")
 
 
+DONE = "A synthetic line was fitted to the training part and scored on the test part."
+
+_SLOTS: dict[str, object] = {
+    "population": [],
+    "method": None,
+    "comparator": None,
+    "outcome": [],
+    "direction": "none",
+    "magnitude": [],
+    "conditions": [],
+    "certainty": "established",
+    "study_type": "experimental",
+    "causal": False,
+}
+
+
+class VerifierSteps:
+    """Synthetic answers of S1 to S5: each unit is one claim, and each is supported.
+
+    S4 calls a claim that holds one of the words `broader` broader than what
+    it is compared with. The steps asked are kept in `asked`.
+    """
+
+    def __init__(self) -> None:
+        self.broader: tuple[str, ...] = ()
+        self.invalid_scope = False
+        self.asked: list[str] = []
+        self._quote = ""
+
+    def answer(self, system: str, user: str) -> object:
+        """The answer of the step whose prompt `system` is."""
+        prompts = {
+            "s1": load_claim_prompt().text,
+            "s2": load_evidence_prompt().text,
+            "s3": load_agreement_prompt().text,
+            "s4": load_scope_prompt().text,
+            "s5": load_independent_prompt().text,
+        }
+        step = next(name for name, text in prompts.items() if text == system)
+        self.asked.append(step)
+        if step == "s1":
+            return self._claims(user)
+        if step == "s3":
+            label = {"label": "entails", "sentence": self._quote, "rationale": "Synthetic."}
+            pairs = dict.fromkeys(re.findall(r'pair number="(\d+)"', user))
+            return {"labels": [{"pair": pair, **label} for pair in pairs]}
+        if step == "s4":
+            return self._scope(user)
+        found = re.search(r'<source id="([^"]+)">\n\[([^\]]+)\] ([^\n]+)', user)
+        assert found is not None
+        source, passage, self._quote = found.groups()
+        picked = {"source_id": source, "passage_id": passage, "quote": self._quote}
+        if step == "s2":
+            return {"candidates": [picked]}
+        return {"sources": [{**picked, "label": "entails"}]}
+
+    def _claims(self, user: str) -> object:
+        unit = user.split("<text_unit>\n", 1)[1].split("\n</text_unit>", 1)[0]
+        text = unit.split(" [@", 1)[0].removeprefix("- ")
+        keys = list(dict.fromkeys(re.findall(r"@([\w:-]+)", unit)))
+        claim = {"text": text, "excerpt": text, "citations": keys, "kind": "finding"}
+        return {"claims": [claim]}
+
+    def _scope(self, user: str) -> object:
+        if self.invalid_scope:
+            return {"claim": _SLOTS, "evidence": []}
+        claim = user.split("<claim>\n", 1)[1].split("\n</claim>", 1)[0]
+        pairs = re.findall(r'<passage pair="(\d+)">', user)
+        if not any(word in claim for word in self.broader):
+            return {"claim": _SLOTS, "evidence": [{"pair": p, **_SLOTS} for p in pairs]}
+        one = {
+            **_SLOTS,
+            "population": ["one table"],
+            "relations": {"population": "claim_broader"},
+        }
+        return {
+            "claim": {**_SLOTS, "population": ["everything"]},
+            "evidence": [{"pair": p, **one} for p in pairs],
+        }
+
+
 class RoleScriptedProvider:
     """A scripted `ModelProvider` that answers each role from its own replies.
 
@@ -115,6 +201,7 @@ class RoleScriptedProvider:
                 "methodologist",
                 "implementer",
                 "analyst",
+                "analyst_relations",
             )
         }
         for reply in replies:
@@ -124,6 +211,7 @@ class RoleScriptedProvider:
                 self._queues["methodologist"].append((json.dumps(reply), FinishReason.STOP))
             else:
                 self._queues["implementer"].append((json.dumps({"code": reply}), FinishReason.STOP))
+        self.steps = VerifierSteps()
         self._cost = cost_usd
         self._lock = threading.Lock()
         self.requests: list[ModelRequest] = []
@@ -138,7 +226,8 @@ class RoleScriptedProvider:
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         found = _ROLE.match(request.messages[0].content)
-        assert found is not None, "a request without a role line"
+        if found is None:
+            return self._verified(request)
         role = found.group(1)
         finish_reason = FinishReason.STOP
         with self._lock:
@@ -149,7 +238,9 @@ class RoleScriptedProvider:
             elif role == "analyst":
                 ids = _RECORD_ID.findall(request.messages[-1].content)
                 text = f"The synthetic line fits: [{ids[0]}]." if ids else "No records."
-                content = json.dumps({"text": text})
+                content = json.dumps({"done": DONE, "text": text, "answer": []})
+            elif role == "analyst_relations":
+                content = json.dumps({"relations": []})
             else:
                 raise AssertionError(f"no scripted reply left for the {role}")
         return ModelResponse(
@@ -160,9 +251,22 @@ class RoleScriptedProvider:
             cost_usd=self._cost,
         )
 
+    def _verified(self, request: ModelRequest) -> ModelResponse:
+        """Answer a step of the support check: every claim is supported, within its scope."""
+        with self._lock:
+            self.requests.append(request)
+            content = self.steps.answer(request.messages[0].content, request.messages[-1].content)
+        return ModelResponse(
+            model=request.model,
+            content=json.dumps(content),
+            finish_reason=FinishReason.STOP,
+            usage=Usage(tokens_in=1, tokens_out=1),
+            cost_usd=self._cost,
+        )
+
     def of(self, role: str) -> list[ModelRequest]:
         """The requests made for one role, in order."""
-        return [r for r in self.requests if r.messages[0].content.startswith(f"# Role: {role}")]
+        return [r for r in self.requests if r.messages[0].content.startswith(f"# Role: {role}\n")]
 
 
 def configure_models(project: Path) -> None:

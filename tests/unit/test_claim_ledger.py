@@ -87,6 +87,7 @@ INVALID = [
         "evidence_type_mismatch",
     ),
     ("derived_from_itself.json", "evidence.1.id", "self_reference"),
+    ("result_with_a_relation.json", "relation", "relation_requires_derived"),
     ("unknown_evidence_type.json", "evidence.0.evidence_type", "enum"),
     ("evidence_without_type.json", "evidence.0.evidence_type", "missing"),
     ("evidence_without_extraction_quality.json", "evidence.0.extraction_quality", "missing"),
@@ -236,7 +237,8 @@ def test_specification_example_validates() -> None:
 
 
 def test_entry_has_exactly_the_fields_of_rfc_001() -> None:
-    assert sorted(ClaimLedgerEntry.model_fields) == sorted(LEDGER_FIELDS)
+    # `relation` joined them with M3-10, and may be left out.
+    assert sorted(ClaimLedgerEntry.model_fields) == sorted([*LEDGER_FIELDS, "relation"])
 
 
 def test_every_field_is_required() -> None:
@@ -366,11 +368,18 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     # M3-06: evidence that rests on a file in doubt.
     # M3-08: a retracted work (ADR-0016, amended).
     stale = {"stale_evidence", "evidence_in_doubt", "retracted_source"}
+    # M3-10: the project's own claims.
+    own = {"outside_scope", "scope_not_checked", "parent_not_verified", "no_relation"}
     expected = (
-        {flag.value for flag in ScopeFlag} | listed | {"degraded_source_text"} | numeric | stale
+        {flag.value for flag in ScopeFlag}
+        | listed
+        | {"degraded_source_text"}
+        | numeric
+        | stale
+        | own
     )
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 23
+    assert len(Reason) == 27
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:

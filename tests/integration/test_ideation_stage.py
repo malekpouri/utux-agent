@@ -88,7 +88,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         text.replace(
             "    standard: scripted/standard-model\n",
             "    light: scripted/light-model\n    standard: scripted/standard-model\n"
-            "    strong: scripted/strong-model\n",
+            "    strong: another/strong-model\n",
         ),
         encoding="utf-8",
     )
@@ -155,6 +155,7 @@ def test_stage_1_writes_the_idea_and_the_method_is_built_from_it(project: Path) 
         "implementation",
         "experiment",
         "analysis",
+        "ledger",
     ]
     assert validate_project(project).problems == ()
 
@@ -203,7 +204,7 @@ def test_no_feasible_idea_is_asked_again_one_tier_up_with_the_reasons(project: P
     _idea_gate_off(project)
     run_services = _run(project, _ideas(), _critique(infeasible=ALL), _ideas("Second"), _critique())
     first, second = _provider(run_services).of("ideator")
-    assert (first.model, second.model) == ("scripted/standard-model", "scripted/strong-model")
+    assert (first.model, second.model) == ("scripted/standard-model", "another/strong-model")
     assert "Synthetic feasibility of I1." in second.messages[-1].content
     calls = [e for e in _events(project, EventType.MODEL_CALL) if e.actor == "agent:ideator"]
     assert [(e.escalated_from, e.retry_reason) for e in calls] == [
@@ -212,7 +213,7 @@ def test_no_feasible_idea_is_asked_again_one_tier_up_with_the_reasons(project: P
     ]
     assert "## Chosen idea: Second B (I2)" in _idea(project)
     # One tier up is the critic's own model, and idea.md says so.
-    shared = "The ideator and the idea critic used the same model, scripted/strong-model"
+    shared = "The ideator and the idea critic used the same model, another/strong-model"
     assert shared in _idea(project)
 
 
@@ -228,7 +229,7 @@ def test_a_shared_model_is_named_from_the_cache_too(project: Path) -> None:
     _idea_gate_off(project)
     config = project / "utux.yaml"
     text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace("scripted/strong-model", "scripted/standard-model"), "utf-8")
+    config.write_text(text.replace("another/strong-model", "scripted/standard-model"), "utf-8")
     _run(project, _ideas(), _critique(), to=Stage.IDEATION)
     first = _idea(project)
     assert "used the same model, scripted/standard-model" in first

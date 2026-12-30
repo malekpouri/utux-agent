@@ -1,0 +1,435 @@
+"""M3-10: the project's claim ledger, the first step of the writing stage.
+
+The models are scripted, the literature is a synthetic catalog, and nothing is
+executed or reaches the network. The kill and resume test kills a real child
+process with SIGKILL.
+"""
+
+import importlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from literature_scripts import scripted_sources
+from test_run_from_ideation import ALL, _project, _services, git_identity  # noqa: F401
+from typer.testing import CliRunner
+from workflow_scripts import CODE, METHOD, Raw, RoleScriptedProvider, services, switch_gates_off
+
+from utux.cli import app
+from utux.core.approvals import answer_approval
+from utux.core.status import project_status
+from utux.core.workflow import WorkflowServices, resume_workflow, run_workflow
+from utux.errors import AssessorConfigError, ClaimCheckError, RunPausedError, RunRefusedError
+from utux.events.log import EventLog
+from utux.executors.scripted import ScriptedRun
+from utux.schemas.approval import Decision
+from utux.schemas.artifact_metadata import ArtifactState, load_artifact_metadata
+from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus, ClaimType, Reason
+from utux.schemas.claim_limits import LimitKind, load_claim_limits
+from utux.schemas.common import Stage
+from utux.schemas.event import Event, EventType
+from utux.verification.review import review_claim
+from utux.verification.support import read_ledger
+from utux.verification.verify import verify_project
+from utux.workspace.validation import validate_project
+
+CHILD = Path(__file__).resolve().parent / "workflow_child.py"
+cli = importlib.import_module("utux.cli.app")
+
+
+def _entry(model: str, value: float, dataset: str = "synthetic_line") -> dict[str, object]:
+    return {
+        "metric": "r2",
+        "value": value,
+        "unit": "score",
+        "dataset": dataset,
+        "model": model,
+        "split": "test",
+        "tolerance": 0.005,
+    }
+
+
+def _run(*entries: dict[str, object]) -> ScriptedRun:
+    text = json.dumps({"schema_version": 1, "entries": list(entries)})
+    return ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": text.encode()})
+
+
+TWO = _run(_entry("linear", 0.97), _entry("constant", 0.12))
+COMPARE = {"relation": "compare", "records": ["R0001", "R0002"]}
+
+
+def _relations(*proposals: dict[str, object]) -> Raw:
+    return Raw("analyst_relations", json.dumps({"relations": list(proposals)}))
+
+
+def _findings(text: str) -> Raw:
+    return Raw("analyst", json.dumps({"done": "Two fits.", "text": text, "answer": []}))
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    project = _project(tmp_path / "p")
+    switch_gates_off(project)
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("    idea: null\n", "    idea: false\n"), encoding="utf-8")
+    return project
+
+
+def _from_method(
+    project: Path, *replies: Raw, runs: Sequence[ScriptedRun] = (TWO,)
+) -> WorkflowServices:
+    return services(project, (METHOD, CODE, *replies), executions=runs)
+
+
+def _provider(found: WorkflowServices) -> RoleScriptedProvider:
+    assert isinstance(found.provider, RoleScriptedProvider)
+    return found.provider
+
+
+def _of(project: Path, kind: ClaimType) -> list[ClaimLedgerEntry]:
+    return [e for e in read_ledger(project).values() if e.type is kind]
+
+
+def _events(project: Path, kind: EventType) -> list[Event]:
+    return [e for e in EventLog(project / "events.jsonl") if e.type is kind]
+
+
+# The three types of claim
+
+
+def test_the_claims_are_entered_and_checked_before_any_writing(project: Path) -> None:
+    ran = _services(project, (*ALL, _relations(COMPARE)), runs=(TWO,))
+    outcome = run_workflow(project, ran)
+    assert outcome.finished
+    literature = _of(project, ClaimType.LITERATURE)
+    assert literature
+    assert {e.status for e in literature} == {ClaimStatus.VERIFIED}
+    assert {e.span.file for e in literature} == {"literature.md"}
+    results = _of(project, ClaimType.RESULT)
+    assert {e.span.file for e in results} == {"results.md", "conclusions.md"}
+    assert {e.status for e in results} == {ClaimStatus.VERIFIED}
+    (derived,) = _of(project, ClaimType.DERIVED)
+    assert derived.status is ClaimStatus.VERIFIED
+    assert derived.relation is not None
+    assert (derived.relation.kind.value, derived.relation.records) == (
+        "greater",
+        ("R0001", "R0002"),
+    )
+    parents = {str(e.id) for e in derived.evidence}  # type: ignore[union-attr]
+    assert parents == {e.id for e in results if e.span.file == "conclusions.md"}
+    conclusions = (project / "conclusions.md").read_text(encoding="utf-8")
+    assert conclusions[derived.span.start : derived.span.end] == derived.text
+    assert validate_project(project).problems == ()
+
+
+def test_a_statement_is_checked_against_the_whole_text_of_its_work(project: Path) -> None:
+    ran = _services(project)
+    run_workflow(project, ran)
+    steps = _provider(ran).steps.asked
+    assert {"s1", "s2", "s3", "s5"} <= set(steps)
+    asked = [
+        r.messages[-1].content
+        for r in _provider(ran).requests
+        if '<source id="' in r.messages[-1].content
+    ]
+    # S2 is shown every passage of the abstract, not only the one the reviewer cited.
+    assert all("least squares method" in a and "one synthetic table" in a for a in asked)
+
+
+def test_the_calls_belong_to_the_run_and_its_writing_stage(project: Path) -> None:
+    outcome = run_workflow(project, _services(project))
+    calls = [e for e in _events(project, EventType.MODEL_CALL) if "verifier" in e.actor]
+    assert calls
+    assert {(e.run_id, e.stage) for e in calls} == {(outcome.run_id, Stage.WRITING)}
+
+
+def test_a_run_whose_statements_could_not_be_checked_is_refused_at_its_start(project: Path) -> None:
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("another/strong", "scripted/strong"), encoding="utf-8")
+    ran = _services(project)
+    with pytest.raises(AssessorConfigError, match="scripted"):
+        run_workflow(project, ran)
+    assert _provider(ran).requests == []
+
+
+# The limits
+
+
+def test_the_limits_come_from_the_records_and_the_search(project: Path) -> None:
+    run_workflow(project, _services(project, runs=(TWO,)))
+    limits = load_claim_limits(project / "limits.json")
+    assert limits.scope is not None
+    assert limits.scope.execution_run_id == "r001"
+    assert limits.scope.datasets == ("synthetic_line",)
+    assert limits.scope.models == ("linear", "constant")
+    assert limits.search_artifact == "search-v001"
+    (novelty,) = [x for x in limits.limits if x.kind is LimitKind.NOVELTY]
+    literature = (project / "literature.md").read_text(encoding="utf-8")
+    assert novelty.text in " ".join(literature.split())
+    gaps = [x.text for x in limits.limits if x.kind is LimitKind.GAP]
+    assert len(gaps) == literature.split("## Gaps")[1].split("\n## ")[0].count("\n| ") - 2
+
+
+def test_without_a_search_novelty_is_said_not_to_be_tested(project: Path) -> None:
+    run_workflow(project, _from_method(project), from_stage=Stage.METHODOLOGY)
+    limits = load_claim_limits(project / "limits.json")
+    assert [x.kind.value for x in limits.limits] == ["scope", "novelty"]
+    assert "was not tested" in limits.limits[1].text
+
+
+def test_a_finding_beyond_the_scope_is_not_verified(project: Path) -> None:
+    ran = _from_method(project, _findings("On every table on Earth, the fit is [R0001]."))
+    _provider(ran).steps.broader = ("every table",)
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
+    assert (claim.status, claim.reasons) == (ClaimStatus.UNVERIFIED, (Reason.OUTSIDE_SCOPE,))
+    assert claim.review_pending
+    # utux verify looks at numbers only, and does not lift what this step found.
+    verify_project(project, _NoCaller(), {})
+    assert read_ledger(project)[claim.id] == claim
+
+
+def test_a_scope_check_that_fails_verifies_nothing(project: Path) -> None:
+    ran = _from_method(project)
+    _provider(ran).steps.invalid_scope = True
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
+    assert (claim.status, claim.reasons) == (ClaimStatus.UNVERIFIED, (Reason.SCOPE_NOT_CHECKED,))
+
+
+def test_the_narrower_claim_holds_for_derived_claims_too(project: Path) -> None:
+    from test_literature_stage import HYPOTHESIS, _critic
+
+    (project / "inputs" / "hypothesis.md").write_text(HYPOTHESIS, encoding="utf-8")
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("mode: guided", "mode: auto"), encoding="utf-8")
+    critic = _critic(data="narrower", supported_claim="Whether one line fits this one table.")
+    ran = _services(project, (critic, *ALL[2:], _relations(COMPARE)), runs=(TWO,))
+    _provider(ran).steps.broader = ("was greater than",)
+    run_workflow(project, ran, from_stage=Stage.LITERATURE)
+    limits = load_claim_limits(project / "limits.json")
+    assert limits.supported_claim == "Whether one line fits this one table."
+    (derived,) = _of(project, ClaimType.DERIVED)
+    assert (derived.status, derived.reasons) == (ClaimStatus.UNVERIFIED, (Reason.OUTSIDE_SCOPE,))
+
+
+# Derived claims
+
+
+def test_a_refused_relation_is_named_and_makes_no_claim(project: Path) -> None:
+    two = _run(_entry("linear", 0.97), _entry("constant", 0.12, dataset="other_table"))
+    ran = _from_method(project, _relations(COMPARE), runs=(two,))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    assert _of(project, ClaimType.DERIVED) == []
+    conclusions = (project / "conclusions.md").read_text(encoding="utf-8")
+    assert "- `R0001 R0002`: the records differ in their dataset." in conclusions
+
+
+def test_a_conclusion_without_a_number_waits_for_a_person(project: Path) -> None:
+    ran = _from_method(project, _findings("The fit is [R0001]. The line is the right model."))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = _of(project, ClaimType.DERIVED)
+    assert claim.text == "The line is the right model."
+    assert (claim.status, claim.reasons) == (ClaimStatus.UNVERIFIED, (Reason.NO_RELATION,))
+    assert claim in project_status(project).waiting
+
+
+def test_one_record_asks_for_no_relation(project: Path) -> None:
+    ran = _from_method(project, runs=(_run(_entry("linear", 0.97)),))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    assert _provider(ran).of("analyst_relations") == []
+
+
+# Results that were replaced
+
+
+def test_the_results_of_replaced_code_are_stale_and_back_no_claim(project: Path) -> None:
+    fixed = "print('synthetic experiment, fixed')\n"
+    failed = ScriptedRun(
+        exit_status=1, stderr=b"synthetic\n", files={"metrics.json": TWO.files["metrics.json"]}
+    )
+    ran = services(project, (METHOD, CODE, fixed), executions=(failed, TWO))
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    meta = project / ".utux" / "meta"
+    states = {n: load_artifact_metadata(meta / f"metrics-{n}.json").state for n in ("v001", "v002")}
+    assert states == {"v001": ArtifactState.STALE, "v002": ArtifactState.VALID}
+    limits = load_claim_limits(project / "limits.json")
+    assert limits.scope is not None
+    assert (limits.scope.execution_run_id, limits.scope.records) == ("r002", ("R0003", "R0004"))
+    # A sentence that cites the replaced run's record is not verified.
+    results = project / "results.md"
+    text = results.read_text(encoding="utf-8")
+    results.write_text(text.replace("[R0003]", "[R0001]"), encoding="utf-8")
+    run_workflow(project, services(project, ()), from_stage=Stage.WRITING)
+    (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
+    assert (claim.status, claim.reasons) == (ClaimStatus.UNVERIFIED, (Reason.STALE_EVIDENCE,))
+
+
+# From the writing stage, and what stops a run
+
+
+def test_a_finished_project_enters_at_the_writing_stage(project: Path) -> None:
+    run_workflow(
+        project, _from_method(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.EXPERIMENT
+    )
+    assert read_ledger(project) == {}
+    ran = services(project, (_relations(COMPARE),))
+    outcome = run_workflow(project, ran, from_stage=Stage.WRITING)
+    assert outcome.finished
+    assert [r.id for r in outcome.results] == ["R0001", "R0002"]
+    (derived,) = _of(project, ClaimType.DERIVED)
+    assert derived.status is ClaimStatus.VERIFIED
+    status = project_status(project)
+    assert status.run is not None
+    assert (status.run.state.value, status.run.node) == ("finished", "ledger")
+
+
+def test_to_experiment_stops_before_the_ledger_and_the_next_run_goes_on(project: Path) -> None:
+    outcome = run_workflow(
+        project, _from_method(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.EXPERIMENT
+    )
+    assert not outcome.finished
+    assert not (project / "limits.json").exists()
+    assert resume_workflow(project, services(project, ())).finished
+    assert (project / "limits.json").is_file()
+
+
+def test_writing_needs_results(project: Path) -> None:
+    with pytest.raises(RunRefusedError, match=r"results\.md"):
+        run_workflow(project, services(project, ()), from_stage=Stage.WRITING)
+
+
+def test_a_number_that_contradicts_its_record_stops_the_run(project: Path) -> None:
+    run_workflow(
+        project, _from_method(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.EXPERIMENT
+    )
+    results = project / "results.md"
+    right = results.read_text(encoding="utf-8")
+    results.write_text(right.replace("0.97 [R0001]", "0.98 [R0001]"), encoding="utf-8")
+    ran = services(project, ())
+    with pytest.raises(ClaimCheckError, match=r"results\.md says 0\.98 for R0001"):
+        resume_workflow(project, ran)
+    assert _provider(ran).requests == []
+    (claim,) = _of(project, ClaimType.RESULT)
+    assert claim.status is ClaimStatus.CONTRADICTED
+    assert "the text is blocked" in (project / "verification.md").read_text(encoding="utf-8")
+    results.write_text(right, encoding="utf-8")
+    assert resume_workflow(project, services(project, ())).finished
+
+
+def test_verification_switched_off_checks_nothing_and_says_so(project: Path) -> None:
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(
+        re.sub(r"(verification:\n  enabled: )true", r"\1false", text), encoding="utf-8"
+    )
+    run_workflow(project, _from_method(project), from_stage=Stage.METHODOLOGY)
+    assert read_ledger(project) == {}
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    assert "Verification disabled" in report
+
+
+def test_a_spent_budget_pauses_the_step_and_no_claim_is_checked_twice(tmp_path: Path) -> None:
+    project = _project(tmp_path / "p", budget_usd=0.0105)
+    switch_gates_off(project)
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8").replace("    idea: null\n", "    idea: false\n")
+    config.write_text(text, encoding="utf-8")
+    with pytest.raises(RunPausedError) as paused:
+        run_workflow(project, _services(project, cost_usd=0.001))
+    assert _events(project, EventType.STAGE_START)[-1].data["node"] == "ledger"
+    before = {e.id: e.check_id for e in _of(project, ClaimType.LITERATURE)}
+    config.write_text(config.read_text(encoding="utf-8").replace("0.0105", "1.0"), encoding="utf-8")
+    answer_approval(
+        project, paused.value.approval_id, Decision.APPROVE, feedback=None, person="alex"
+    )
+    assert resume_workflow(project, _services(project, cost_usd=0.001)).finished
+    after = {e.id: e.check_id for e in _of(project, ClaimType.LITERATURE)}
+    assert before.items() <= after.items()
+
+
+# A person's review
+
+
+class _NoCaller:
+    def call(self, *arguments: object, **options: object) -> object:
+        raise AssertionError("no model is asked")
+
+
+def test_a_persons_review_stands_while_the_check_says_the_same(project: Path) -> None:
+    ran = _from_method(project, _findings("On every table on Earth, the fit is [R0001]."))
+    _provider(ran).steps.broader = ("every table",)
+    run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    (claim,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
+    review_claim(project, claim.id, ClaimStatus.VERIFIED, note=None, person="alex")
+    again = services(project, ())
+    run_workflow(project, again, from_stage=Stage.WRITING)
+    kept = read_ledger(project)[claim.id]
+    assert kept.human is not None
+    assert kept.status is ClaimStatus.VERIFIED
+    # The scope of an unchanged sentence is not asked again.
+    assert "s4" not in _provider(again).steps.asked
+
+
+# The command
+
+
+def test_the_command_lists_each_claim_that_is_not_verified(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    findings = _findings("The fit is [R0001]. The line is the right model.")
+    monkeypatch.setattr(cli, "services_for_run", lambda path: _from_method(path, findings))
+    result = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb"}).invoke(
+        app, ["run", str(project), "--from", "methodology"]
+    )
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "Claims of type result: 1, 1 verified" in said
+    assert "(unverified: no_relation): The line is the right model." in said
+    assert f"utux review {project} CLAIM STATUS" in said
+
+
+# Kill and resume (check 1 of M1)
+
+
+@pytest.mark.parametrize("moment", ["before", "staged", "moved"])
+def test_a_run_killed_in_the_ledger_step_resumes_with_the_same_claims(
+    project: Path, tmp_path: Path, moment: str
+) -> None:
+    def child(directory: Path, *where: str) -> int:
+        arguments = [sys.executable, str(CHILD), str(directory), "stages-1-to-5", *where]
+        return subprocess.run(
+            arguments, env=dict(os.environ), capture_output=True, check=False, timeout=60
+        ).returncode
+
+    assert child(project, "ledger", moment) == -signal.SIGKILL
+    status = project_status(project)
+    assert status.run is not None
+    assert status.run.state.value != "finished"
+    if (project / ".utux" / "lock").exists():
+        (project / ".utux" / "lock").unlink()
+    assert child(project) == 0
+
+    whole = _project(tmp_path / "whole")
+    (whole / "utux.yaml").write_text(
+        (project / "utux.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    run_workflow(whole, _services(whole))
+
+    def claims(directory: Path) -> list[tuple[str, str, str]]:
+        return [(e.type.value, e.text, e.status.value) for e in read_ledger(directory).values()]
+
+    assert claims(project) == claims(whole)
+    versions = [p.name for p in (project / ".utux" / "meta").glob("conclusions-*.json")]
+    assert versions == ["conclusions-v001.json"]
+    assert validate_project(project).problems == ()
+    assert scripted_sources()

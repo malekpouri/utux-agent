@@ -58,6 +58,8 @@ def test_the_check_has_a_version() -> None:
 def test_results_md_as_utux_writes_it_has_no_finding() -> None:
     text = render_results(
         AnalysisOutput(
+            done="Both models were fitted.",
+            answer=(),
             text="Under 5-fold cross-validation, logistic regression reached [R0001] "
             "and the decision tree [R0002].",
         ),
