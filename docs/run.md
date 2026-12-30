@@ -1,8 +1,8 @@
 # How a run works
 
-A run takes a project through stages 1 to 5 of the specification; until M3-09
-`utux run` starts at stage 3 at the earliest: methodology, implementation, and
-experiment and analysis. It is the graph in
+A run takes a project through stages 1 to 5 of the specification: ideation,
+the literature review, methodology, implementation, and experiment and
+analysis. Stage 6 joins it with M3-10 to M3-14. It is the graph in
 `utux.core.workflow`, built on LangGraph, which no module outside `utux.core`
 imports. `run_workflow(project, services)` starts a run and
 `resume_workflow(project, services)` continues one; `utux run` does either
@@ -11,15 +11,18 @@ project lock and record setting changes first ([Creating a project](project.md))
 
 In short, a run:
 
-1. starts with a `run_started` event and, if git can sign, commits each
-   finished node;
-2. runs `methodology`, `implementation`, `experiment` and `analysis`, each
+1. starts with a `run_started` event and a record of what it runs with and,
+   if git can sign, commits each finished node;
+2. runs `ideation`, `literature`, `methodology`, `implementation`,
+   `experiment` and `analysis`, from the one the project's files ask for, each
    writing into a staging area and moving its files into place only when it
    completes, and checkpoints after each node;
-3. stops at the method gate and at the experiment-plan gate until a person
-   answers, and at a budget or retry limit;
-4. checks the results after the analysis and sends the run back to an
-   earlier stage when a check fails, within the retry cap;
+3. stops at the idea gate, the method gate and the experiment-plan gate until
+   a person answers, at a finding about the idea, and at a budget or retry
+   limit;
+4. checks the novelty after the literature review and the results after the
+   analysis, and sends the run back to an earlier stage when a check fails,
+   within the retry cap;
 5. is resumed with `utux run`, from its checkpoint, after a pause, a stop
    or a crash, and the files win: what changed is run again.
 
@@ -40,8 +43,8 @@ manifest refuses one.
 
 | Node | Stage | Reads | Writes |
 | --- | --- | --- | --- |
-| `ideation` | `ideation` | `inputs/*.md` | `idea.md`, from the ideator's candidates and the idea critic's ranking ([Stage 1](#stage-1-ideation)). Not part of `utux run` until M3-09 |
-| `literature` | `literature` | `inputs/*.md`, and `idea.md` if it is the idea | `literature.md`, `references.bib`, the search file and the sources found ([Stage 2](literature-review.md)). Not part of `utux run` until M3-09 |
+| `ideation` | `ideation` | `inputs/*.md` | `idea.md`, from the ideator's candidates and the idea critic's ranking ([Stage 1](#stage-1-ideation)) |
+| `literature` | `literature` | `inputs/*.md`, and `idea.md` if it is the idea | `literature.md`, `references.bib`, the search file and the sources found ([Stage 2](literature-review.md)) |
 | `methodology` | `methodology` | `inputs/*.md`, `idea.md` if it is the idea, and `literature.md` if there is one | `method.md`, from the methodologist's plan |
 | `implementation` | `implementation` | `method.md` | `code/main.py`, from the implementer |
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
@@ -221,10 +224,11 @@ order decides, not the newest file. Other `inputs/*.md` files are context for
 the methodologist and decide nothing. With none of these files a run is
 refused.
 
-The **first stage** is the one that runs first. An explicit `--from` wins
-over the entry stage. Until stages 1 and 2 join `utux run` (M3-09), an entry at
-`ideation` or `literature` starts at `methodology`, and `utux run` names what
-is not run, for example that novelty is not tested. `run_started` records
+The **first stage** is the one that runs first: the entry stage, unless an
+explicit `--from` wins over it. When `--from` skips stage 1 or 2, `utux run`
+names what is not done, for example that novelty is not tested. Before a run
+that starts at one of them it says where the searches go and what the two
+stages may cost ([utux run](cli-runs.md#utux-run)). `run_started` records
 both, as `entry_stage` and `first_stage`.
 
 **Supplied files.** A stage's file without a sidecar is recorded as version
@@ -297,7 +301,8 @@ It then makes the test commit of ADR-0010 in a temporary repository with
 the project's git configuration: standard input closed,
 `GIT_TERMINAL_PROMPT=0`, and a 10-second timeout. Then it writes a
 `run_started` event with `mode`, `commits`, `commit_check_reason`,
-`entry_stage` and `first_stage`.
+`entry_stage` and `first_stage`, and the hash of [the run
+record](#the-run-record) with the commit of the utux code.
 
 - If the check passes, each node ends with a commit `utux: <node> (<run id>)`.
 - If it fails in `guided` mode, the run continues without commits, and the
@@ -306,6 +311,34 @@ the project's git configuration: standard input closed,
   event has status `refused`, and nothing else is written.
 
 The id of the `run_started` event is the run's id, for example `e-000004`.
+
+## The run record
+
+When a run starts, `.utux/run-records/<run id>.json` records what it runs with
+(`utux.schemas.run_record`):
+
+| Field | Meaning |
+| --- | --- |
+| `code` | `utux_version`; `commit`, the git commit of the utux checkout; `tree_clean`, whether nothing differs from it; and `changed_files`: the tracked files that differ, and untracked ones under `src/` and `packs/`. `commit` and `tree_clean` are null when utux does not run from its own checkout |
+| `profile`, `provider`, `image_digest` | the profile of `utux.yaml`, the model provider, and the image code runs in |
+| `prompts` | the version of each prompt of the pack that is used |
+| `roles` | for each role of the workflow, the tier it starts at and that tier's model, null when none is configured |
+| `tiers`, `output_limits` | the model of each tier, and the output limit of each of these models |
+
+The file is written before the `run_started` event, which names its hash
+(`record_hash`) and the code (`code_commit`, `code_clean`), and it never
+changes. `utux run` prints the code and any changed files. Building the pack's
+image changes `packs/generic/image/digest.txt`, so after a build the tree is
+not clean, and the record says so.
+
+The record says what the run starts with. What each call used, after an
+escalation for example, is in its `model_call` event. A run may be resumed by
+other code than the one that started it, so each `run_resumed` event names its
+`code_commit` and `code_clean` too.
+
+`utux validate` checks the record against its schema and its hash. A record
+that no event names, left by a crash between the two, is a warning. Runs from
+before M3-09 have no record.
 
 ## Gates and pauses
 
@@ -373,8 +406,8 @@ anything runs.
 
 ## The check after the analysis, and routing back
 
-M1 has no reviewer agent. A deterministic check runs after the analysis
-instead, as the graph's `check` node; it is not a stage, so it writes no
+There is no reviewer agent yet (M3-13). A deterministic check runs after the
+analysis instead, as the graph's `check` node; it is not a stage, so it writes no
 stage events and makes no commit.
 
 | Finding | When | Routed back to |
@@ -382,6 +415,12 @@ stage events and makes no commit.
 | `run_failed` | the execution run's exit status is not zero, or a limit stopped it | `implementation` |
 | `hardcoded_metric` | the value of a result record, rounded to the decimals its tolerance implies, appears as a numeric literal in `code/main.py` | `implementation` |
 | `metric_missing` | a metric that `method.md` names has no result record of the run | `methodology` |
+
+Before that, a generated idea with a close match on the same data goes back
+from the literature review to `ideation` with the finding
+`close_match_same_data` ([Stage 2](literature-review.md#what-is-done-with-it)).
+Every loop below has its own retry cap, and every call counts against the
+budget.
 
 The check for a hard-coded metric parses the code, never runs it, and
 compares every int and float literal with each recorded value, both rounded
@@ -469,7 +508,15 @@ line in the event log.
 **Only our own checkpoint.** The checkpoint's run must match a `run_started`
 event of the project's log. A checkpoint copied from another project, or
 from another copy of this one, is refused with `CheckpointMismatchError`, and
-nothing is written.
+nothing is written. So is a checkpoint file that cannot be read.
+
+**A run left by another version of utux** resumes where it was when this
+version has the step it waits at. Runs left by the version before stages 1 and
+2 joined the graph do; none of the new stages is added to them. A run that
+waits at a step this version does not have is refused in one line
+(`RunRefusedError`): continue it with the version that left it, or start a new
+run with `--from`. It is never taken for a finished run. A run stopped right
+after its first checkpoint starts again at its first stage.
 
 **The files win.** For each finished node, the hashes of its inputs, as it
 recorded them, are compared with the files now. The run restarts at the
@@ -477,7 +524,8 @@ earliest node whose inputs changed, and a `run_restarted` event names the
 node's stage, the changed path and both hashes. For example:
 
 - an edited `method.md` restarts the run at `implementation`;
-- an edited `inputs/question.md` restarts it at `methodology`.
+- an edited `inputs/question.md` restarts it at the first stage it ran, since
+  stages 1 to 3 all read it.
 
 A file that a finished node wrote and that changed outside utux is recorded
 as a new version, made by `human:unknown` from the version before it, so

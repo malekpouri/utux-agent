@@ -1,10 +1,13 @@
 # A first run, with a real model
 
 This walkthrough creates a project, sends one logged prompt to a model, and
-runs the toy task through methodology, implementation and experiment, with
-its two approval gates. The model calls are real, paid calls to OpenRouter
-and need the `OPENROUTER_API_KEY` environment variable; building the image
-needs Docker and the network. For a first look without keys or network, see
+runs the toy task from its question through stages 1 to 5: ideation, the
+literature review, methodology, implementation and experiment, with three
+approval gates. The model calls are real, paid calls to OpenRouter
+and need the `OPENROUTER_API_KEY` environment variable. The literature review
+sends search queries, written from your files, to OpenAlex and arXiv, and asks
+Crossref about the works found. Building the image needs Docker and the
+network. For a first look without keys or network, see
 the quick start in the [README](../README.md).
 
 The commands below are run by an integration test
@@ -43,9 +46,12 @@ every call to an external provider such as OpenRouter is refused.
 `standard` unless `models.roles` says otherwise. With the `default` profile
 every tier already has a model ([the models of each
 profile](utux-yaml.md#the-models-of-each-profile)): `standard` is
-`openai/gpt-6.2-sol`, a reasoning model. The toy task needs no more than
-`openai/gpt-4o-mini`, which costs far less, so set it for the two tiers the
-toy task uses. `utux init` writes a `models` section with an empty tier
+`openai/gpt-6.2-sol`, a reasoning model. To keep this first run cheap, set
+`openai/gpt-4o-mini`, which costs far less, for the tiers `light` and
+`standard`. The idea critic and the methodologist use `strong`, which keeps its
+default, `anthropic/claude-sonnet-5.6`. Stages 1 and 2 have been tried with the
+default models only; an answer that fails its checks is asked for again one
+tier up. To run with the default models, leave the file as it is. `utux init` writes a `models` section with an empty tier
 mapping; edit that section in `my-project/utux.yaml`. Replace this line:
 
 ```yaml
@@ -75,7 +81,7 @@ the `OPENROUTER_API_KEY` environment variable. See
 ### Run the toy task
 
 The toy task compares two classifiers on a dataset that ships with
-scikit-learn, so the run needs no network inside the sandbox. Describe it in
+scikit-learn, so its code needs no network inside the sandbox. Describe it in
 the project's `inputs/` directory.
 
 Write `my-project/inputs/question.md`:
@@ -103,29 +109,46 @@ Build the image of the generic pack once. This needs Docker and the network.
 Building writes your local image id into `packs/generic/image/digest.txt`.
 That is expected: the id depends on the machine and the Docker setup, so it
 differs from the committed one, and a run uses only the image whose id is
-recorded there. Do not commit that change. Then run the three stages:
+recorded there. Do not commit that change. Then run the five stages:
 
 ```bash
 uv run utux image build
-uv run utux run my-project                     # exit status 3: paused at the method gate, a-000001
+uv run utux run my-project                     # exit status 3: paused at the idea gate, a-000001
 uv run utux status my-project
 uv run utux approve my-project a-000001 approve
-uv run utux run my-project                     # exit status 3: paused at the experiment-plan gate, a-000002
+uv run utux run my-project                     # exit status 3: paused at the method gate, a-000002
 uv run utux approve my-project a-000002 approve
+uv run utux run my-project                     # exit status 3: paused at the experiment-plan gate, a-000003
+uv run utux approve my-project a-000003 approve
 uv run utux run my-project                     # exit status 0: finished
 uv run utux validate my-project
 ```
 
 `utux run` exits with 0 when the run completed, 1 on an error and 3 when it
 paused for an approval; the message names the request and the command that
-answers it. Read `my-project/method.md` before you approve `a-000001`, and
-`my-project/code/main.py`, with the execution `utux status` shows, before
-you approve `a-000002`. To change a file instead, edit it and answer with
+answers it. Read `my-project/idea.md` before you approve `a-000001`,
+`my-project/method.md` before `a-000002`, and `my-project/code/main.py`, with
+the execution `utux status` shows, before `a-000003`. To change a file instead, edit it and answer with
 `edit`; to ask for another version, answer `reject --feedback "..."`. The
 model calls of the run are real, paid calls. The results are in
 `my-project/results.md` and `my-project/results.jsonl`. See
 [Running a project from the command line](cli-runs.md) and
 [How a run works](run.md).
+
+**The first command says what it is going to do**, before any call: that
+`question.md` starts the run at ideation, where the search queries go, and the
+estimate of stages 1 and 2. In a new project no model has a past cost, so the
+price is "unknown". To run without these two stages, start with
+`uv run utux run my-project --from methodology`; no idea is then compared and
+novelty is not tested.
+
+**The literature review can pause the run too**, before the method gate. An
+idea close to a work found on the same data goes back to ideation, and the idea
+gate asks about the new one. On other data, or when the abstract does not state
+the data, the run asks you with the works and their quotes
+([Stage 2](literature-review.md#what-is-done-with-it)). The approval ids then
+go on from there, so always use the id that `utux run` printed. A question as
+well studied as this one may well be found close to published work.
 
 See what the project has spent, as text or as JSON:
 

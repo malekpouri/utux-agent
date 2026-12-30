@@ -3,9 +3,8 @@
 Task M3-08. The stage searches for works close to the project's idea, judges
 those whose abstract it could read, and writes what they say with their
 passages. It is the node `literature` of [the run](run.md), with the rules in
-`utux.core.literature`. Until M3-09 it runs only through
-`run_workflow(from_stage=Stage.LITERATURE)` or after the ideation, not from
-`utux run`.
+`utux.core.literature`. `utux run` starts there when the project has a
+hypothesis, and reaches it after the ideation when it has a question.
 
 | File | Holds |
 | --- | --- |

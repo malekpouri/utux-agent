@@ -280,6 +280,7 @@ my-project/
   .utux/meta/               # [init]  one metadata sidecar per artifact version
   .utux/settings-snapshot.yaml  # [init]  utux.yaml as last recorded; setting changes are recorded against it
   .utux/checkpoints.sqlite  # [later]
+  .utux/run-records/        # [later] what each run runs with: code, prompts, models and output limits
   .utux/lock                # [later] the project lock, held by a command that writes to the project
   .utux/staging/            # [later] the staging area of a stage that has not finished
   .utux/traces/             # [later] raw text of model answers that were not valid; kept out of git

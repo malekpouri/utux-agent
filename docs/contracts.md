@@ -332,6 +332,7 @@ metrics.schema.json             annotation_pool.schema.json
 annotation_batch.schema.json    extraction_work.schema.json
 labelling_work.schema.json      adjudication.schema.json
 reference_claims.schema.json    literature_search.schema.json
+run_record.schema.json
 ```
 
 The directory is created if it does not exist. Existing schema files are
