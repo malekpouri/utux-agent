@@ -1,9 +1,10 @@
 """Which model, dataset, split and measure a sentence gives each number to (M3-10).
 
-A sentence that names two models can hold the right numbers for the wrong
-ones. So where it names two or more of a kind, each marked number must be
-tied to its own by a fixed pattern (maintainer, 2026-12-30). Code decides
-three things, and never guesses:
+A sentence can hold the right numbers for the wrong models. So when the
+records in scope are of two or more models, each marked number must be tied
+to its own model by a fixed pattern, whether the sentence names two models,
+one or none (maintainer, 2026-12-30). A dataset or a split must be tied where
+the sentence names two or more. Code decides three things, and never guesses:
 
 - a pattern ties the number to its record's own name: nothing is found;
 - a pattern ties it to another: `context_mismatch`;
@@ -14,7 +15,9 @@ The rules, each on closed lists of words (`docs/numeric-traceability.md`):
 
 - **Models.** "N for M", "N by M", "N (M)", "M (N)", "M: N", "M reached N"
   and a second "and M N", "the accuracy of M was N", and "respectively".
-  "A minus B" is one name, a third beside A and B.
+  "A minus B" is one name, a third beside A and B. A table row that names one
+  model gives it every number of the row. The last word of a name, such as
+  "tree", stands for it when no other model's name has that word.
 - **Counts of folds won.** Always tied to a side: "M won N", "M was more
   accurate in N", "higher accuracy for M was N", "tied in N".
 - **Datasets and splits.** "N on D", "On D, ... N" and "respectively".
@@ -95,6 +98,28 @@ _AMONG = (
     rf"nested|balanced|with|M\d+|D\d+|S\d+|N\d+|\(|\)|,|{_CENTRE_WORDS}|{_QUANTITY}) )*?"
 )
 """The words that may stand between the name of a measure and a number of it."""
+_ALIAS_BEFORE = frozenset(
+    {
+        "the", "a", "an", "by", "for", "of", "and", "or", "while", "whereas", "but", "that",
+        "than", "with", "unlike", "both", "between", "minus", "compared",
+    }
+)  # fmt: skip
+_ALIAS_AFTER = frozenset(
+    {
+        "and", "or", "but", "while", "whereas", "minus", "model", "classifier", "on", "in",
+        "with", "for", "across", "over", "at", "by", "than", "reached", "achieved", "had",
+        "scored", "obtained", "attained", "got", "yielded", "gave", "showed", "recorded",
+        "was", "is", "won", "tied", "respectively",
+    }
+)  # fmt: skip
+"""The words beside a short name; any other, as in "tree ensemble", makes another name of it."""
+_NO_ALIAS = frozenset(
+    {
+        "model", "classifier", "regressor", "estimator", "baseline", "method", "learner",
+        "algorithm", "mean", "average", "accuracy", "score", "error", "difference", "data",
+        "dataset", "test", "train", "training", "validation",
+    }
+)  # fmt: skip
 _START = r"(?:(?<=^ )|(?<=[,;:.] )|(?<= while )|(?<= whereas )|(?<= but )|(?<=(?<!.M\d )and ))"
 """Where a subject may begin: a clause's start, and not the second name of "A and B"."""
 
@@ -125,6 +150,12 @@ def norm(text: str) -> str:
 def is_spread(metric: str) -> bool:
     """Whether a metric's name is of a spread, such as `accuracy_std`."""
     return _SPREAD_METRIC.search(norm(metric)) is not None
+
+
+def model_count(records: Iterable[ResultRecord]) -> int:
+    """How many models the records are of; "A minus B" is of two."""
+    names = {norm(r.model) for r in records if r.model is not None}
+    return len({part for name in names for part in name.split(" minus ")})
 
 
 def counts_folds(record: ResultRecord) -> bool:
@@ -204,6 +235,9 @@ class _Sentence:
             tokens = _replace(tokens, name, names.token(name))
         tokens = re.sub(r"([,;:.()\u00b1!?|])", r" \1 ", tokens)
         tokens = f" {' '.join(tokens.split())} "
+        self.in_full = frozenset(self.models.named(tokens))
+        for short, name in _short_names(models).items():
+            tokens = _replace_short(tokens, short, self.models.token(name))
         tokens = re.sub(r"(?<= )(?:the|an?) (?=[MDS]\d)", "", tokens)
         tokens = re.sub(r"(M\d+) (?:model|classifier)(?= )", r"\1", tokens)
         tokens = re.sub(r"(D\d+) (?:dataset|data set|data|table)(?= )", r"\1", tokens)
@@ -216,6 +250,32 @@ class _Sentence:
             tokens,
         )
         self.tokens = re.sub("\ue000(\\d+)\ue001", r"N\1", self.tokens)
+
+
+def _short_names(models: Iterable[str]) -> dict[str, str]:
+    """The last word of each model's name that no other model's name has, with that name."""
+    single = [m for m in sorted(models) if " minus " not in m]
+    found = {}
+    for name in single:
+        *rest, last = name.split()
+        shared = any(last in other.split() for other in single if other != name)
+        if rest and not shared and last.isalpha() and len(last) > 2 and last not in _NO_ALIAS:
+            found[last] = name
+    return found
+
+
+def _replace_short(tokens: str, short: str, token: str) -> str:
+    """Put a model's token for its short name, where the words beside it allow that."""
+    words = tokens.split()
+    given = [
+        token
+        if word == short
+        and (n == 0 or words[n - 1] in _ALIAS_BEFORE or not words[n - 1][-1].isalnum())
+        and (n + 1 == len(words) or words[n + 1] in _ALIAS_AFTER or not words[n + 1][0].isalnum())
+        else word
+        for n, word in enumerate(words)
+    ]
+    return f" {' '.join(given)} "
 
 
 def _once(names: Iterable[tuple[str, _Names]]) -> list[tuple[str, _Names]]:
@@ -278,10 +338,26 @@ def _model_ties(sentence: _Sentence, count: int) -> Ties:
         rf"(?<!\w)(?:{_QUANTITY}|{_CENTRE_WORDS}|{_SPREAD_WORDS}) (?:of|for) M(?P<m>\d+) "
         r"(?:was|is|reached) N(?P<n>\d+)(?!\d)"
     )
+    tie(rf"{_START}for M(?P<m>\d+) , {_MEASURE}(?:was|is) N(?P<n>\d+)(?!\d)")
+    tie(r"(?<!\w)difference \( M(?P<m>\d+) \) (?:was|is) N(?P<n>\d+)(?!\d)")
     # "M0 reached N0 and M1 N1": the verb is left out the second time.
     if re.search(rf"{_START}M\d+ {_VERBS} {_MEASURE}N\d+", tokens):
         tie(r"(?<= and )M(?P<m>\d+) N(?P<n>\d+)(?!\d)")
     _respectively(tokens, sentence.models, ties)
+    # One spread that follows a number at once is of the same model. Several, as in
+    # "with standard deviations of N and N, respectively", are a list.
+    for m in re.finditer(
+        r"(?<!\w)N(\d+) (?:for M\d+ |by M\d+ |\( M\d+ \) )?(?:\u00b1|(?:, )?(?:with|and) "
+        r"(?:(?:an?|the|its) )?(?:standard deviation|standard error|std|sd|stdev) (?:of|was)) "
+        r"N(\d+)"
+        r"(?!\d)(?! and N\d)",
+        tokens,
+    ):
+        ties[int(m[2])] |= ties[int(m[1])]
+    named = sentence.models.named(tokens)
+    if tokens.startswith(" | ") and len(named) == 1:
+        # The row of a table that names one model.
+        ties = {n: {named[0]} for n in ties}
     return ties
 
 
@@ -418,10 +494,11 @@ def _judged(
 ) -> Attribution | None:
     if tied == {own}:
         return None
+    named = (shown or {}).get(own, own)
     if len(tied) == 1:
         (other,) = tied
-        return Attribution("context_mismatch", kind, own, (shown or {}).get(other, other))
-    return Attribution(_UNDECIDED[kind], kind, own)
+        return Attribution("context_mismatch", kind, named, (shown or {}).get(other, other))
+    return Attribution(_UNDECIDED[kind], kind, named)
 
 
 def attribute(
@@ -433,6 +510,7 @@ def attribute(
     splits: Sequence[tuple[str, str]],
     folds: Mapping[str, int],
     split_of: Mapping[str, Split | None],
+    several_models: bool,
 ) -> list[list[Attribution]]:
     """What is wrong with each marked number's place in its sentence.
 
@@ -445,6 +523,7 @@ def attribute(
         splits: The words of each split, as patterns.
         folds: The numbers written as words.
         split_of: Each record's split as the check reads it, by record id.
+        several_models: Whether the records in scope are of two or more models.
     """
     found: list[list[Attribution]] = [[] for _ in numbers]
     if " ".join(sentence.split()).removeprefix("- ") in relations:
@@ -452,11 +531,13 @@ def attribute(
     read = _Sentence(sentence, numbers, records, splits, folds)
     tokens = read.tokens
     named = read.models.named(tokens)
-    several = len(named) > 1
-    # One name that is no record's model, such as "B minus A" beside a record
-    # of "A minus B", is not the record's; the check knows only the others.
-    strange = set(named) if len(named) == 1 else set()
-    strange -= {norm(r.model) for r in records if r.model is not None}
+    several = several_models or len(named) > 1
+    # The one model named in full, for a number that nothing ties to another.
+    only = (
+        named[0]
+        if len(named) == 1 and named[0] in read.in_full | {n for n in named if " minus " in n}
+        else None
+    )
     models = _model_ties(read, len(numbers))
     sides, left = _side_ties(read, numbers)
     datasets = _place_ties(read, read.datasets, len(numbers))
@@ -466,6 +547,7 @@ def attribute(
     compared = _COMPARISON.search(left) is not None and not _backed(
         left, read, numbers, records, relations.values()
     )
+    shown = {norm(r.model): r.model for r in records if r.model is not None}
     for index, number in enumerate(numbers):
         record, own = number.record, found[index]
 
@@ -476,10 +558,15 @@ def attribute(
         if counts_folds(record):
             add(_judged("model", _side(record), sides[index]))
         else:
-            if several and record.model is not None:
-                add(_judged("model", norm(record.model), models[index]))
-            elif strange and record.model is not None:
-                add(_judged("model", norm(record.model), strange))
+            tied = models[index]
+            if record.model is None:
+                if tied:
+                    # Its record is of no model, so nothing says it is this one's.
+                    add(Attribution("model_not_attributed", "model", found=min(tied)))
+            elif only is not None and not tied and only != norm(record.model):
+                add(_judged("model", norm(record.model), {only}, shown))
+            elif several:
+                add(_judged("model", norm(record.model), tied, shown))
             add(_measure_problem(record, measures[index]))
         if len(read.datasets.named(tokens)) > 1:
             add(_judged("dataset", norm(record.dataset), datasets[index]))

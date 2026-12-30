@@ -47,7 +47,7 @@ from typing import Literal
 
 from utux.schemas.claim_ledger import ClaimRelation
 from utux.schemas.result_record import ResultRecord
-from utux.verification.attribution import Marked, attribute, counts_folds
+from utux.verification.attribution import Marked, attribute, model_count
 
 CHECK = "numeric_check@2"
 
@@ -480,17 +480,9 @@ def _context(
     own_metrics = _metrics_in(record.metric)
     if named_metrics and own_metrics and not set(named_metrics) & set(own_metrics):
         problems.append(("metric", record.metric, named_metrics[0]))
-    for field, own_name, all_names in (
-        ("dataset", record.dataset, {r.dataset for r in records}),
-        ("model", record.model, {r.model for r in records if r.model is not None}),
-    ):
-        if own_name is None:
-            continue
-        if field == "model" and counts_folds(record):
-            continue
-        named_names = _names_in(sentence, sorted(all_names))
-        if len(named_names) == 1 and own_name not in named_names:
-            problems.append((field, own_name, named_names[0]))  # type: ignore[arg-type]
+    named_names = _names_in(sentence, sorted({r.dataset for r in records}))
+    if len(named_names) == 1 and record.dataset not in named_names:
+        problems.append(("dataset", record.dataset, named_names[0]))
     return problems
 
 
@@ -530,6 +522,8 @@ def check_numbers(
     file: str,
     records: Sequence[ResultRecord],
     relations: Mapping[str, ClaimRelation] | None = None,
+    *,
+    scope: Sequence[ResultRecord] | None = None,
 ) -> NumericCheck:
     """Check every number of a Markdown text against the project's result records.
 
@@ -540,6 +534,9 @@ def check_numbers(
         records: The project's result records.
         relations: The sentences that code wrote from the records, with the
             relation each states (`utux.core.relations.stated_relations`).
+        scope: The records of the current execution; all of them if not
+            given. With two or more models among these and the records that
+            the text cites, every number must be tied to its own model.
     """
     by_id = {record.id: record for record in records}
     hidden = _hidden(text)
@@ -629,6 +626,8 @@ def check_numbers(
                 )
         marked.append(MarkedNumber(record_id, number, start, end, _place(text, start), matches))
 
+    of_text = [record for numbers in placed.values() for _, _, _, record in numbers]
+    several = model_count([*(records if scope is None else scope), *of_text]) > 1
     split_of = {r.id: None if r.split is None else _record_split(r.split) for r in records}
     for (begin, stop), numbers in placed.items():
         problems = attribute(
@@ -639,6 +638,7 @@ def check_numbers(
             splits=_SPLITS,
             folds=_WORDS,
             split_of=split_of,
+            several_models=several,
         )
         for (start, _, number, record), own in zip(numbers, problems, strict=True):
             for problem in own:
@@ -669,11 +669,11 @@ def check_numbers(
 
     excluded = list(taken) + base
     cited = [s for s in sentences if _KEY.search(visible[slice(*s)])]
-    scope = _scoped(text, file)
+    sections = _scoped(text, file)
     for candidate in _NUMBER.finditer(visible):
         start, end = candidate.span()
         value = candidate.group(0)
-        if _within(start, scope) is None or _within(start, excluded) is not None:
+        if _within(start, sections) is None or _within(start, excluded) is not None:
             continue
         if _YEAR.fullmatch(value) or _within(start, cited) is not None:
             continue

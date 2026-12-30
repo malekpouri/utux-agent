@@ -117,6 +117,7 @@ from utux.verification.support import (
     Unchecked,
     VerificationRun,
     read_ledger,
+    reasons_text,
     resolve_routing,
     unchecked,
     unchecked_lines,
@@ -897,8 +898,8 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
             lines.append(
                 f"- In {entry.span.file}, characters {entry.span.start} to {entry.span.end}"
             )
-            if entry.reasons:
-                lines.append("- Reasons: " + ", ".join(r.value for r in entry.reasons))
+            if reasons_text(entry):
+                lines.append(f"- Reasons: {reasons_text(entry)}")
             if entry.needs_human and entry.human is None:
                 lines.append("- Waiting for human review")
             if entry.human is not None:
@@ -914,7 +915,7 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
     if derived:
         lines += ["## Derived claims", ""]
         for entry in derived:
-            reasons = f" ({', '.join(r.value for r in entry.reasons)})" if entry.reasons else ""
+            reasons = f" ({reasons_text(entry)})" if reasons_text(entry) else ""
             parents = ", ".join(e.id for e in entry.evidence if isinstance(e, ClaimEvidence))
             lines.append(
                 f"- {entry.id}: {entry.status.value}{reasons}, from {parents or 'no claim'}: "
@@ -927,7 +928,7 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
         lines += ["## Numbers", ""]
         for entry in results:
             records = ", ".join(e.id for e in entry.evidence if isinstance(e, ResultRecordEvidence))
-            reasons = f" ({', '.join(r.value for r in entry.reasons)})" if entry.reasons else ""
+            reasons = f" ({reasons_text(entry)})" if reasons_text(entry) else ""
             lines.append(
                 f"- {entry.id}: {entry.status.value}{reasons}, record {records or 'none'}: "
                 f"{entry.text}"

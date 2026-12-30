@@ -682,6 +682,21 @@ def read_ledger(project: Path) -> dict[str, ClaimLedgerEntry]:
     return {entry.id: entry for entry in entries}
 
 
+def reasons_text(entry: ClaimLedgerEntry) -> str:
+    """Why a claim is not verified, in words when its entry holds no reason.
+
+    An entry written before `partial_support` existed has none. Only a
+    `contradicted` claim may be said to differ from its source (M3-10).
+    """
+    if entry.reasons:
+        return ", ".join(r.value for r in entry.reasons)
+    if entry.status is ClaimStatus.CONTRADICTED:
+        return "its source says otherwise"
+    if entry.status is ClaimStatus.PARTIALLY_SUPPORTED:
+        return Reason.PARTIAL_SUPPORT.value
+    return "" if entry.status is ClaimStatus.VERIFIED else "no reason was recorded"
+
+
 def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
     """Rewrite the claim ledger at once, atomically."""
     text = "".join(

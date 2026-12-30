@@ -77,7 +77,7 @@ from utux.verification.record import (
 )
 from utux.verification.scope import RESTRICTION_SLOTS, SCOPE_PROMPT, Relation, Scope, assess_scope
 from utux.verification.semantic import PairLabel
-from utux.verification.support import read_ledger, write_ledger
+from utux.verification.support import read_ledger, reasons_text, write_ledger
 from utux.verification.verify import CONCLUSIONS_FILE as CONCLUSIONS_FILE
 from utux.verification.verify import ScopeFinding, next_check, next_number
 from utux.workspace.staleness import current_versions, sidecars
@@ -601,6 +601,6 @@ def claims_text(ledger: Mapping[str, ClaimLedgerEntry]) -> list[str]:
     for entry in ledger.values():
         if entry.status is ClaimStatus.VERIFIED or entry.human is not None:
             continue
-        reasons = ", ".join(r.value for r in entry.reasons) or "its source says otherwise"
-        lines.append(f"Not verified: {entry.id} ({entry.status.value}: {reasons}): {entry.text}")
+        why = f"{entry.status.value}: {reasons_text(entry)}"
+        lines.append(f"Not verified: {entry.id} ({why}): {entry.text}")
     return lines

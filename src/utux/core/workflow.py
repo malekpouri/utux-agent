@@ -2095,7 +2095,9 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
     enabled = context.config.verification.enabled
     every = read_records(project) if (project / RESULTS_FILE).is_file() else []
     results = (project / RESULTS_TEXT).read_text(encoding="utf-8")
-    numeric = check_numbers(results, RESULTS_TEXT, every, stated_relations(results, every))
+    numeric = check_numbers(
+        results, RESULTS_TEXT, every, stated_relations(results, every), scope=records
+    )
     wrong = [f for f in numeric.findings if f.code == "value_mismatch"]
 
     def report(
@@ -2138,8 +2140,8 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
         # A comparison in results.md may rest on a relation of either file.
         relations = stated_relations(conclusions, every) | stated_relations(results, every)
         checker = ScopeChecker(project, context.config, caller, limits, relations.keys())
-        numeric = check_numbers(results, RESULTS_TEXT, every, relations)
-        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every, relations)
+        numeric = check_numbers(results, RESULTS_TEXT, every, relations, scope=records)
+        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every, relations, scope=records)
         checks = (numeric, drawn)
         own = check_result_claims(
             project,
