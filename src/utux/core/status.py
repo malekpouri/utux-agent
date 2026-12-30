@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from utux.budget.accounting import CostReport, project_cost_report
+from utux.core.findings import route_text
 from utux.core.literature import novelty_text
 from utux.core.workflow import (
     APPROVALS_DIRECTORY,
@@ -90,6 +91,7 @@ class RunStatus:
             event, or None.
         last_error_trace: The trace that error event names: the raw text
             of the answer that was not valid, kept in `.utux/traces/`.
+        route_backs: The run's route backs in words, in order.
     """
 
     run_id: str
@@ -102,6 +104,7 @@ class RunStatus:
     node_finished: bool
     last_error: str | None
     last_error_trace: str | None = None
+    route_backs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -273,6 +276,11 @@ def _run(
         node_finished=node_finished,
         last_error=last_error,
         last_error_trace=None if trace is None else str(trace),
+        route_backs=tuple(
+            route_text(e.data, refused=e.status is EventStatus.REFUSED)
+            for e in own
+            if e.type is EventType.ROUTE_BACK
+        ),
     )
 
 

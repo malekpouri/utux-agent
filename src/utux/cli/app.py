@@ -463,6 +463,7 @@ def run(
             replacing_shown=partial(_show_replacing, directory),
             file_kept_shown=_show_kept,
             novelty_shown=_show_novelty,
+            route_shown=typer.echo,
             estimate_shown=_show_stage_estimate,
         )
         outcome = run_or_resume(
@@ -745,6 +746,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         else:
             ended = "finished" if run.node_finished else "started, not finished"
             lines.append(f"Stage: {run.stage.value} (node {run.node}, {ended})")
+        lines += run.route_backs
     lines.append("Pending approvals:" if status.pending else "Pending approvals: none")
     for pending in status.pending:
         request = pending.request
@@ -767,6 +769,8 @@ def _status_lines(status: ProjectStatus) -> list[str]:
                 f"  {pending.approval_id}: {request.kind.value}, stage {stage}, refused event "
                 f"{request.refused_event_id}{answered}"
             )
+        # The route backs are above, with the run.
+        lines += [f"    {n}" for n in (request.note or "").splitlines() if n and n not in lines]
         if request.execution is not None:
             execution = request.execution
             lines += [

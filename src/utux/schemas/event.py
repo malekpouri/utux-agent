@@ -112,7 +112,7 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.RUN_RESTARTED: ("changed_path", "expected_hash", "actual_hash"),
     EventType.APPROVAL_REQUESTED: ("approval_id", "kind", "gate"),
     EventType.APPROVAL_ANSWERED: ("approval_id", "decision", "feedback"),
-    EventType.ROUTE_BACK: ("from_stage", "to_stage", "finding", "attempt", "cap"),
+    EventType.ROUTE_BACK: ("from_stage", "to_stage", "finding", "attempt", "cap", "evidence"),
     EventType.LOCK_REMOVED: ("pid", "host", "command", "started_at"),
     EventType.CODE_EXECUTION: ("execution_run_id", "image_digest", "exit_status", "stopped_by"),
     EventType.ERROR: ("trace",),
@@ -162,6 +162,7 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
         "code_clean",
     ),
     EventType.RUN_RESUMED: ("code_commit", "code_clean"),
+    EventType.ROUTE_BACK: ("evidence",),
     # Only the existence check gives it, since the retracted works of M3-08.
     EventType.VERIFICATION_RESULT: ("retraction",),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
@@ -260,6 +261,7 @@ _OPTIONAL_HASH_KEYS: dict[EventType, tuple[str, ...]] = {
 # Keys of `data` whose value must be non-empty text or null.
 _OPTIONAL_TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.APPROVAL_ANSWERED: ("feedback",),
+    EventType.ROUTE_BACK: ("evidence",),
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("identifier",),
     EventType.VERIFICATION_RESULT: ("reasons", "resolved_by"),

@@ -24,13 +24,13 @@ LangGraph is used only in `utux.core`; this module is the one place that
 builds the graph.
 """
 
-import ast
 import math
 import os
 import platform
 import re
 import shutil
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -53,7 +53,6 @@ from utux.core.agents import (
     Prompt,
     check_analysis_text,
     check_results,
-    decimals_for_tolerance,
     load_prompt,
     render_method,
     render_results,
@@ -61,6 +60,19 @@ from utux.core.agents import (
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
 from utux.core.entry import DATA_FILE, HYPOTHESIS_FILE, RunStart, plan_start
+from utux.core.findings import (
+    FINDINGS as FINDINGS,
+)
+from utux.core.findings import (
+    HARDCODED_METRIC,
+    METRIC_MISSING,
+    NO_FINDING,
+    REJECTED_AT_GATE,
+    RUN_FAILED,
+    one_line,
+    route_text,
+    written_literals,
+)
 from utux.core.ideation import (
     Critique,
     Ideas,
@@ -94,6 +106,7 @@ from utux.core.literature import (
     judgement_of,
     limit_text,
     match_reason,
+    nearest,
     novelty_text,
     render_bibliography,
     render_literature,
@@ -254,6 +267,10 @@ class WorkflowServices:
         early_shown: Called before a run that starts at stage 1 or 2, with
             where its searches go and the estimate of these stages.
         record_shown: Called with the record of a run once it has started.
+        route_shown: Called with a route back in words when it happens;
+            `utux run` prints it.
+        wait: Waits this many seconds, before failed searches are made once
+            more; tests pass one that does not.
         novelty_shown: Called with what the literature search showed, in
             words, once stage 2 has written its files;
         estimate_shown: Called with the estimate before a stage that asks a
@@ -284,6 +301,8 @@ class WorkflowServices:
     file_kept_shown: Callable[[KeptFile], None] | None = None
     early_shown: Callable[["EarlyStages"], None] | None = None
     record_shown: Callable[[RunRecord], None] | None = None
+    route_shown: Callable[[str], None] | None = None
+    wait: Callable[[float], None] = time.sleep
     novelty_shown: Callable[[str], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
     literature: Mapping[str, LiteratureSource] = field(default_factory=dict)
@@ -626,12 +645,32 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
             f"novel. Propose ideas that these works do not cover:\n\n{match_reason(search)}"
         )
     if finding != NO_FINDING:
-        return (
+        back = _routes_to(context, STAGE_OF[node])
+        evidence = back[-1].data.get("evidence") if back else None
+        asked = (
             inputs
             + "\n\nThe previous attempt was sent back to this stage with the finding: "
             + f"{finding}."
         )
+        if evidence is not None:
+            asked += f"\n\nThe evidence: {evidence}."
+        if node == "implementation":
+            code = (context.project / "code" / "main.py").read_text(encoding="utf-8")
+            asked += f"\n\nThe code of the previous attempt:\n\n{code}"
+        return asked
     return inputs
+
+
+def _routes_to(context: _Context, stage: Stage) -> list[Event]:
+    """This run's route backs to a stage that were made, in order."""
+    return [
+        event
+        for event in context.log
+        if event.type is EventType.ROUTE_BACK
+        and event.run_id == context.run_id
+        and event.status is EventStatus.OK
+        and event.data.get("to_stage") == stage.value
+    ]
 
 
 _ROLES_OF = {
@@ -832,12 +871,8 @@ def _check_routes(context: _Context, stage: Stage) -> list[str]:
     """
     return [
         str(event.data.get("finding"))
-        for event in context.log
-        if event.type is EventType.ROUTE_BACK
-        and event.run_id == context.run_id
-        and event.status is EventStatus.OK
-        and event.data.get("to_stage") == stage.value
-        and event.data.get("finding") != REJECTED_AT_GATE
+        for event in _routes_to(context, stage)
+        if event.data.get("finding") != REJECTED_AT_GATE
     ]
 
 
@@ -1399,7 +1434,7 @@ def _literature(
         queries = _ask(
             context, "literature", "query_writer", asked, Queries, check=check_queries
         ).queries
-        found = run_searches(queries, sources)
+        found = run_searches(queries, sources, wait=context.services.wait)
         searches = found.searches
         if all(s.outcome == "failed" for s in searches):
             _log_error(context, Stage.LITERATURE, SEARCH_FAILED)
@@ -1526,7 +1561,9 @@ def _novelty(context: _Context) -> Callable[[RunState], RunState]:
         generated = search.idea_path == IDEA_FILE and not idea.created_by.startswith("human:")
         finding = search.verdict.value
         if generated and search.verdict is Novelty.CLOSE_SAME_DATA:
-            _route_back(context, Stage.LITERATURE, Stage.IDEATION, finding)
+            close = [work for work, judged in nearest(search) if judged.close]
+            evidence = "; ".join(f"{work.title} ({work.source_id})" for work in close)
+            _route_back(context, Stage.LITERATURE, Stage.IDEATION, finding, evidence)
             return {
                 "stages": {},
                 "novelty_route": "ideation",
@@ -1944,20 +1981,7 @@ DEFAULT_RETRY_CAP = 2
 """The default of `workflow.retry_cap`: how many times a run may be routed
 back to one stage before it pauses."""
 
-RUN_FAILED = "run_failed"
-METRIC_MISSING = "metric_missing"
-NO_FINDING = "none"
-REJECTED_AT_GATE = "rejected_at_gate"
-HARDCODED_METRIC = "hardcoded_metric"
 END_ROUTE = "end"
-FINDINGS = (
-    RUN_FAILED,
-    HARDCODED_METRIC,
-    METRIC_MISSING,
-    REJECTED_AT_GATE,
-    Novelty.CLOSE_SAME_DATA.value,
-    NO_FINDING,
-)
 ROUTES = (*NODES, END_ROUTE)
 
 _ROUTE_FOR = {
@@ -2004,52 +2028,31 @@ def check_method(method: str) -> None:
         )
 
 
-def _finding(context: _Context, state: RunState) -> str:
+def _finding(context: _Context, state: RunState) -> tuple[str, str]:
+    """What the check after the analysis found, and the evidence for it."""
     project = context.project
     run = state.get("experiment_run", "")
     manifest = load_run_manifest(project / "runs" / run / "manifest.json")
-    if manifest.exit_status != 0 or manifest.stopped_by is not None:
-        return RUN_FAILED
+    if manifest.stopped_by is not None:
+        return RUN_FAILED, f"run {run} was stopped by its {manifest.stopped_by.value} limit"
+    if manifest.exit_status != 0:
+        return RUN_FAILED, f"run {run} ended with exit status {manifest.exit_status}"
     records = _read_records(project, state.get("results", []))
     code = (project / "code" / "main.py").read_text(encoding="utf-8")
-    if any(hard_coded(code, record.value, record.tolerance) for record in records):
-        return HARDCODED_METRIC
+    written = [
+        f"{record.metric} ({record.id}) is {record.value!r}, and " + ", ".join(map(str, literals))
+        for record in records
+        if (literals := written_literals(code, record.value))
+    ]
+    if written:
+        return HARDCODED_METRIC, "; ".join(written)
     method = (project / "method.md").read_text(encoding="utf-8")
-    if named_metrics(method) - {record.metric for record in records}:
-        return METRIC_MISSING
-    return NO_FINDING
-
-
-def hard_coded(code: str, value: float, tolerance: float) -> bool:
-    """Whether a metric's value appears as a numeric literal in the code.
-
-    The value and every int or float literal are rounded to the decimals the
-    tolerance implies before they are compared. The code is parsed, never
-    run; code that does not parse has no literals to compare. This is a
-    heuristic that catches only the plain case of a value written into the
-    code; the reviewer (M3) and the negative control (M4) are the stronger
-    checks.
-    """
-    try:
-        tree = ast.parse(code)
-    except SyntaxError:
-        return False
-    decimals = decimals_for_tolerance(tolerance)
-
-    def rounded(number: float) -> float:
-        return number if decimals is None else round(number, decimals)
-
-    target = rounded(value)
-    for node in ast.walk(tree):
-        literal = node.value if isinstance(node, ast.Constant) else None
-        # bool is an int, but True and False are not numbers written into code.
-        if (
-            isinstance(literal, int | float)
-            and not isinstance(literal, bool)
-            and rounded(float(literal)) == target
-        ):
-            return True
-    return False
+    missing = sorted(named_metrics(method) - {record.metric for record in records})
+    if missing:
+        return METRIC_MISSING, (
+            f"method.md names {', '.join(missing)}, and run {run} reported no such metric"
+        )
+    return NO_FINDING, ""
 
 
 def _routes_so_far(context: _Context, to_stage: str) -> tuple[int, int]:
@@ -2076,7 +2079,9 @@ def _routes_so_far(context: _Context, to_stage: str) -> tuple[int, int]:
     return routes, raises
 
 
-def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: str) -> None:
+def _route_back(
+    context: _Context, from_stage: Stage, to_stage: Stage, finding: str, evidence: str
+) -> None:
     """Record a route back to a stage, within its retry cap, or pause the run."""
     routes, raises = _routes_so_far(context, to_stage.value)
     attempt, cap = routes + 1, context.config.workflow.retry_cap + raises
@@ -2095,9 +2100,12 @@ def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: 
                 "finding": finding,
                 "attempt": attempt,
                 "cap": cap,
+                "evidence": one_line(evidence),
             },
         )
     )
+    if not refused and context.services.route_shown is not None:
+        context.services.route_shown(route_text(event.data, refused=False))
     if refused:
         _ask_for_approval(
             context, from_stage, kind=ApprovalKind.RETRY_LIMIT, refused_event_id=event.event_id
@@ -2106,11 +2114,11 @@ def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: 
 
 def _check(context: _Context) -> Callable[[RunState], RunState]:
     def run_check(state: RunState) -> RunState:
-        finding = _finding(context, state)
+        finding, evidence = _finding(context, state)
         if finding == NO_FINDING:
             return {"route_to": END_ROUTE, "finding": NO_FINDING}
         to = _ROUTE_FOR[finding]
-        _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding)
+        _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding, evidence)
         return {"route_to": to, "finding": finding}
 
     return run_check
@@ -2202,6 +2210,7 @@ def _ask_for_approval(
         execution=execution,
         finding=finding,
         question=question,
+        note=_note(context, gate),
         requested_by=SYSTEM_ACTOR,
         requested_at=_timestamp(),
     )
@@ -2221,14 +2230,60 @@ def _ask_for_approval(
             artifacts=() if artifact is None else (artifact.artifact_id,),
         )
     )
-    raise _paused(approval_id, question=question)
+    raise _paused(approval_id, question=question, note=request.note)
 
 
-def _paused(approval_id: str, detail: str = "", question: str | None = None) -> RunPausedError:
+def _note(context: _Context, gate: Gate | None) -> str | None:
+    """What a person should know before answering: route backs, and the idea beside the question.
+
+    The route backs are those since the last request, so that each is told once;
+    one about the budget does not count, since it says nothing of the files.
+    """
+    routes: list[str] = []
+    for event in context.log:
+        if event.run_id != context.run_id:
+            continue
+        if event.type is EventType.ROUTE_BACK:
+            routes.append(route_text(event.data, refused=event.status is EventStatus.REFUSED))
+        elif (
+            event.type is EventType.APPROVAL_REQUESTED
+            and event.data.get("kind") != ApprovalKind.BUDGET_EXHAUSTED.value
+        ):
+            routes.clear()
+    lines = routes + (_idea_beside_question(context.project) if gate is Gate.IDEA else [])
+    return "\n".join(lines) or None
+
+
+_CHOSEN_IDEA = re.compile(r"^## Chosen idea: (.+)$", flags=re.MULTILINE)
+
+
+def _idea_beside_question(project: Path) -> list[str]:
+    """The person's question and the chosen idea's title, so that a changed question is seen."""
+    lines = []
+    question = project / "inputs" / "question.md"
+    if question.is_file():
+        text = question.read_text(encoding="utf-8")
+        said = " ".join(line for line in text.splitlines() if not line.startswith("#"))
+        if said.strip():
+            lines.append(f"Your question: {one_line(said)}")
+    # An idea a person supplied may have no such line; the gate then names only the file.
+    chosen = _CHOSEN_IDEA.search((project / IDEA_FILE).read_text(encoding="utf-8"))
+    if chosen is not None:
+        lines.append(f"The chosen idea: {one_line(chosen.group(1))}")
+    return lines
+
+
+def _paused(
+    approval_id: str,
+    detail: str = "",
+    question: str | None = None,
+    note: str | None = None,
+) -> RunPausedError:
     path = f"{APPROVALS_DIRECTORY}/{approval_id}.request.json"
+    more = "".join(f".\n\n{text.removesuffix('.')}" for text in (note, question) if text)
     return RunPausedError(
         f"the run waits for an answer to {approval_id} ({path}){detail}; answer it, then run "
-        "utux run again" + ("" if question is None else f".\n\n{question}"),
+        f"utux run again{more}",
         approval_id,
     )
 
@@ -2256,7 +2311,7 @@ def _pass_gate(context: _Context, gate: Gate, path: str) -> None:
         decision = answered.get(approval_id)
         if decision is None:
             if request.artifact_id == current.artifact_id:
-                raise _paused(approval_id)
+                raise _paused(approval_id, note=request.note)
             break
         if decision == Decision.REJECT.value:
             # A rejected version is never approved, even if the stage gave the
@@ -2325,7 +2380,7 @@ def _pass_idea_finding(context: _Context, path: str, finding: str, text: str) ->
         if decision == Decision.APPROVE.value:
             return
         if decision is None and request.approval_id in mine:
-            raise _paused(request.approval_id, question=request.question)
+            raise _paused(request.approval_id, question=request.question, note=request.note)
     _ask_for_approval(
         context,
         Stage.LITERATURE,
@@ -3047,7 +3102,15 @@ def resume_workflow(
             if rejection is not None:
                 approval_id, node, from_stage = rejection
                 position = next_position = NODES.index(node)
-                _route_back(context, from_stage, STAGE_OF[node], REJECTED_AT_GATE)
+                answer = _response(project, approval_id)
+                feedback = None if answer is None else answer.feedback
+                _route_back(
+                    context,
+                    from_stage,
+                    STAGE_OF[node],
+                    REJECTED_AT_GATE,
+                    f"{approval_id} was rejected with the feedback: {feedback}",
+                )
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
                 _enter(
                     app,
