@@ -115,7 +115,7 @@ def test_unchanged_inputs_keep_the_verdict() -> None:
     [
         ({"claim_hash": claim_hash("Another claim.", [SOURCE])}, "claim_changed"),
         ({"source_text_hashes": {SOURCE: "sha256:" + "b" * 64}}, "source_text_changed"),
-        ({"protocol": "support_check@2"}, "protocol_changed"),
+        ({"protocol": "support_check@1"}, "protocol_changed"),
         ({"prompt_versions": {"s1": "claim-extraction@2", "s3": "semantic-agreement@1"}},
          "prompt_changed"),
     ],
@@ -186,7 +186,7 @@ def test_the_ledger_entry_is_valid_and_points_at_its_trace() -> None:
     )
     ClaimLedgerEntry.validate_document(json.loads(entry.to_json()), "entry")
     assert entry.trace == "verification/C031/k-000218.json" == trace_path("C031", "k-000218")
-    assert entry.verified_by == ("support_check@1",)
+    assert entry.verified_by == ("support_check@2",)
     assert entry.claim_hash == claim_hash(CLAIM.text, [SOURCE])
 
 

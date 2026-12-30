@@ -55,7 +55,8 @@ A quantitative claim with any `degraded` evidence goes to a human with
   its step failure as `reason` (`unchecked_evidence`). For a `conflicting`
   source that is the contradicting passage. The quote is S2's checked
   quote in that passage, or else S3's checked sentence.
-- **`verified_by`:** `support_check@1`.
+- **`verified_by`:** `support_check@2`. Version 2 has the rule for omitted
+  details (M3-20), so a verdict of version 1 is checked again.
 - **`claim_hash`:** the SHA-256 of the canonical JSON of the claim's text
   and its sorted source ids.
 

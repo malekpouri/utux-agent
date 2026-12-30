@@ -57,7 +57,7 @@ from utux.verification.evidence import EvidenceCandidate
 from utux.verification.semantic import PairLabel
 from utux.workspace.atomic import atomic_write_text
 
-CHECK = "support_check@1"
+CHECK = "support_check@2"
 """The check and its protocol version, as the ledger's `verified_by` names it."""
 
 SUPPORT_CHECK = "claim_support"

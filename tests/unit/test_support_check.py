@@ -634,3 +634,16 @@ def test_the_first_of_two_reviews_is_kept_too(project: Path) -> None:
     assert past_reviews(project) == (entry,)
     (line,) = [x for x in claims_text({now.id: now}, past_reviews(project)) if "human:alex" in x]
     assert "replaced by a later review" in line
+
+
+def test_a_verdict_of_the_earlier_protocol_is_checked_again_and_its_review_is_kept(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # M3-20: the rule for omitted details changed what S4's answer means.
+    monkeypatch.setattr("utux.verification.support.CHECK", "support_check@1")
+    units, entry = _reviewed(project)
+    monkeypatch.undo()
+    run = verify_units(project, units, CITATIONS, _Caller(ALL))
+    assert run.claims_cached == ()
+    assert [e.human for e in _ledger(project)] == [None]
+    assert past_reviews(project) == (entry,)

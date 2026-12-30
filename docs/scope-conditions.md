@@ -41,7 +41,8 @@ relation for that slot from a fixed set (maintainer, PR #74 review):
 The model is asked for a relation only where both sides name something:
 - **A dropped restriction:** a restriction the evidence has and the claim
   lacks (population or conditions) is `claim_broader` by rule in code. The
-  model is not asked, and its relation cannot override it.
+  model is not asked, and its relation cannot override it. The one exception
+  is [a study description](#omitted-details).
 - **One side only:** a restriction only the claim has, or an outcome the
   claim does not name, needs no relation and raises nothing.
 
@@ -59,13 +60,38 @@ keep their fixed comparisons. The model never names a flag.
 | `direction_mismatch` | critical | One side increases and the other decreases |
 | `causal_overreach` | critical | The claim is causal and the evidence observational. Controlled experiments and ablations support causal language (RFC-001 S4, amended 1 Dec 2026) |
 | `magnitude_mismatch` | critical | A claim number matches no evidence number of its unit at the claim's shown precision, or matches only one of another kind (relative against absolute change, or points) |
-| `overgeneralisation` | major | The relation of `population` or `conditions` is `claim_broader` |
+| `overgeneralisation` | major | The relation of `population` or `conditions` is `claim_broader`, except for a detail that a study description leaves out |
 | `metric_mismatch` | major | The relation of `outcome` is `different` |
 | `certainty_escalation` | minor | Hedged evidence stated as established |
 | `missing_comparator` | minor | The evidence has a comparator and the claim drops it |
 
 Each flag carries the two slots that disagree, as the ledger's flag entry
 holds them.
+
+## Omitted details
+
+"The study used nested cross-validation" leaves out the dataset, and says
+nothing wrong. So a detail left out raises no `overgeneralisation` when the
+claim only describes how a study was done (RFC-001 S4, amended 2026-12-30;
+M3-20). A detail is left out when the claim's phrases of a slot are none, or
+some of the passage's and no others. Code decides, on two conditions:
+
+- **The slots state no finding.** There is no comparator, direction or causal
+  wording. There is no outcome or number either, except a count: the outcome
+  is "number of ..." samples, patients, features, folds, classifiers or the
+  like, and each number is a whole one of them.
+- **The claim's words agree.** The model can leave a finding out of its
+  slots, as in "Logistic regression is the best classifier". So the claim
+  must hold a verb of study design (`_DESIGN`) and no word of a finding
+  (`_RESULT`): a comparison, a measure, a decimal or percentage, "all",
+  "no", "found", "effective" and so on.
+
+Whatever fails a condition is read as a finding and keeps the flag. A claim
+with a phrase of its own that is broader keeps it too. No other flag changes.
+
+**Limits.** The lists are closed, so some plain descriptions keep the flag.
+The rule was written from the toy claims it helps, and dev v0 has no claim of
+this kind. Gold v1 must confirm it.
 
 ## Numbers, in code
 

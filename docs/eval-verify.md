@@ -266,7 +266,7 @@ no trace (maintainer, 2026-12-20).
   the tree was clean (null outside a git work tree). On dev a changed tree
   is recorded and the run goes on; a test record must have a commit and a
   clean tree. Records written before 2026-12-27 have no such key;
-- the protocol version (`support_check@1`) and the prompt versions;
+- the protocol version (`support_check@2`) and the prompt versions;
 - the retrieval settings (`retrieval`): the passage splitter
   (`passages@1`), k for a full text (8), the table view (`tables@1`) and
   its size limit (8,000 characters). Each dev trace names them too.

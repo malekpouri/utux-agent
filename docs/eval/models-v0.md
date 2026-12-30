@@ -139,7 +139,7 @@ checked in this order:
   answers `partial` where the reference, judged on the whole source, is
   `entails`. This is the single-passage effect the pilot found
   (`docs/eval/pilot-v0.md`, section 5). A stronger model makes it larger,
-  not smaller. Judging several passages together is task M3-20.
+  not smaller. Judging several passages together is task M3-20b.
 
 ## Use of the result
 

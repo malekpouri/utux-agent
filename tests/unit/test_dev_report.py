@@ -91,7 +91,7 @@ def test_the_header_names_the_run_and_says_it_holds_ids_only(project: Path, tmp_
     text = _report(project, tmp_path)
     assert text.startswith("# Dev report: ev-0001, run full-r1\n")
     assert "synthetic-release.jsonl" in text
-    assert "support_check@1" in text
+    assert "support_check@2" in text
     assert "Item ids only" in text
     assert "Claims: 4 scored, 0 ambiguous left out." in text
 
