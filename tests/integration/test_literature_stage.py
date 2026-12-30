@@ -46,7 +46,7 @@ from utux.errors import (
     SourceStoreError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import Concern, RetractionStatus
+from utux.interfaces.literature_source import RetractionStatus
 from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState
 from utux.schemas.common import Stage
@@ -58,6 +58,7 @@ from utux.schemas.literature_search import (
     load_literature_search,
 )
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.source_record import Concern
 from utux.sources.cache import ContentCache
 from utux.sources.scripted import ScriptedLiteratureSource, ScriptedWork
 from utux.sources.store import read_source, record_for, stored_passages, write_source

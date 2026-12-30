@@ -179,6 +179,7 @@ from utux.schemas.run_manifest import (
     RunManifest,
     load_run_manifest,
 )
+from utux.schemas.source_record import Concern
 from utux.sources.cache import ContentCache
 from utux.sources.calls import LoggedLiteratureSource
 from utux.sources.passages import split_passages
@@ -1172,21 +1173,24 @@ def _read_works(
     staging: _Staging,
     groups: Sequence[Sequence[tuple[str, WorkMetadata]]],
     sources: Mapping[str, _RunSource],
-) -> tuple[list[ReadWork | NotRead | None], dict[str, WorkMetadata]]:
+) -> tuple[list[ReadWork | NotRead | None], dict[str, WorkMetadata], list[tuple[Concern, ...]]]:
     """Fetch every work found and put its text into the staging area.
 
     A text already stored stays as it is, since checked claims quote it.
 
     Returns:
         For each group, the work read, why it was not read, or None when it
-        turned out to be a work read already; and the metadata of those read.
+        turned out to be a work read already; the metadata of those read; and
+        for each group its concerns.
     """
     entries: list[ReadWork | NotRead | None] = []
+    concerns: list[tuple[Concern, ...]] = []
     (staging.root / SOURCES_DIRECTORY).mkdir(parents=True, exist_ok=True)
     ids: set[str] = set()
     metadata: dict[str, WorkMetadata] = {}
     for group in groups:
         fetched = fetch_work(group, sources)
+        concerns.append(fetched.concerns)
         if fetched.source is None or fetched.route is None:
             entries.append(fetched.not_read)
             continue
@@ -1216,7 +1220,7 @@ def _read_works(
         passages = split_passages(text, record.stored_text)
         entries.append(ReadWork(name, work.identifier, work.title, work.year, passages))
         metadata[name] = work
-    return entries, metadata
+    return entries, metadata, concerns
 
 
 def _found_work(
@@ -1224,6 +1228,7 @@ def _found_work(
     source_id: str | None,
     judgement: Judgement | None,
     not_read: NotRead | None,
+    concerns: tuple[Concern, ...],
     may_be_close: bool | None = None,
 ) -> FoundWork:
     first = group[0][1]
@@ -1235,6 +1240,7 @@ def _found_work(
         not_read_reason=not_read,
         judgement=judgement,
         may_be_close=may_be_close,
+        concerns=concerns,
     )
 
 
@@ -1336,7 +1342,7 @@ def _literature(
                 f"every search failed ({reasons}), so nothing can be said about the idea; run "
                 "utux run again to search again"
             )
-        entries, metadata = _read_works(context, staging, found.works, sources)
+        entries, metadata, concerns = _read_works(context, staging, found.works, sources)
         read = [e for e in entries if isinstance(e, ReadWork)]
         unread: dict[str, str] = {}
         names: dict[int, str] = {}
@@ -1349,10 +1355,12 @@ def _literature(
         judged, marked = _judge_works(context, asked, read, unread)
         for index, (group, entry) in enumerate(zip(found.works, entries, strict=True)):
             if isinstance(entry, ReadWork):
-                works.append(_found_work(group, entry.source_id, judged[entry.name], None))
+                works.append(
+                    _found_work(group, entry.source_id, judged[entry.name], None, concerns[index])
+                )
             elif entry is not None:
                 close = names[index] in marked if index in names else None
-                works.append(_found_work(group, None, None, entry, close))
+                works.append(_found_work(group, None, None, entry, concerns[index], close))
     verdict, score = assess(searches, works)
     search = LiteratureSearch(
         schema_version=LiteratureSearch.SCHEMA_VERSION,

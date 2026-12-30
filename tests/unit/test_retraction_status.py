@@ -17,8 +17,9 @@ from utux.errors import (
     LiteratureUnavailableError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import Concern, RetractionStatus, WorkMetadata
+from utux.interfaces.literature_source import RetractionStatus, WorkMetadata
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.source_record import Concern
 from utux.sources.arxiv import ArxivSource
 from utux.sources.cache import ContentCache
 from utux.sources.calls import LoggedLiteratureSource

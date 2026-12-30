@@ -14,9 +14,10 @@ from test_verify import _work as _fetched
 
 from utux.errors import ClaimReviewError, LiteratureUnavailableError
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import Concern, FetchedSource, RetractionStatus
+from utux.interfaces.literature_source import FetchedSource, RetractionStatus
 from utux.schemas.claim_ledger import ClaimStatus, Confidence, Reason
 from utux.schemas.event import EventType
+from utux.schemas.source_record import Concern
 from utux.verification.existence import (
     check_bibliography,
     record_bibliography_check,

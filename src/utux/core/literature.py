@@ -36,7 +36,12 @@ from utux.errors import (
     LiteratureNotFoundError,
     LiteratureSourceError,
 )
-from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    RetractionStatus,
+    WorkMetadata,
+    concerns_text,
+)
 from utux.schemas.literature_search import (
     CLOSE_MATCHES,
     LEFT_OUT,
@@ -52,7 +57,7 @@ from utux.schemas.literature_search import (
     Verdict,
     is_incomplete,
 )
-from utux.schemas.source_record import Author
+from utux.schemas.source_record import Author, Concern
 from utux.sources.calls import DATA_POLICY_LOCAL_ONLY, literature_reason
 from utux.sources.passages import Passage
 from utux.verification.bibtex import parse_bibtex, reference_of
@@ -332,27 +337,32 @@ class Fetched:
     route: str | None
     source: FetchedSource | None
     not_read: NotRead | None
+    concerns: tuple[Concern, ...] = ()
 
 
-def left_out(
+def standing(
     group: Sequence[tuple[str, WorkMetadata]], sources: Mapping[str, Searcher]
-) -> NotRead | None:
-    """Whether a work is retracted or a retraction notice, and so not read.
+) -> tuple[NotRead | None, tuple[Concern, ...]]:
+    """Whether a work is retracted or a retraction notice, and so not read; and its concerns.
 
     What the search said counts first. For a DOI Crossref is asked too, as
     each service knows retractions the other lacks. When it does not answer,
     what the search said stands.
     """
     statuses = {work.retraction for _, work in group}
+    concerns = {c for _, work in group for c in work.concerns}
     crossref = sources.get("crossref")
     if crossref is not None and not statuses & _TAKEN_BACK.keys():
         for _, work in group:
             if work.identifier.startswith("doi:"):
                 try:
-                    statuses.add(crossref.resolve(work.identifier).retraction)
+                    known = crossref.resolve(work.identifier)
                 except LiteratureSourceError:
                     continue
-    return next((reason for status, reason in _TAKEN_BACK.items() if status in statuses), None)
+                statuses.add(known.retraction)
+                concerns.update(known.concerns)
+    gone = next((reason for status, reason in _TAKEN_BACK.items() if status in statuses), None)
+    return gone, tuple(c for c in Concern if c in concerns)
 
 
 _TAKEN_BACK = {
@@ -365,9 +375,9 @@ def fetch_work(
     group: Sequence[tuple[str, WorkMetadata]], sources: Mapping[str, Searcher]
 ) -> Fetched:
     """Fetch a work through each identifier it was found by, until one gives its text."""
-    gone = left_out(group, sources)
+    gone, concerns = standing(group, sources)
     if gone is not None:
-        return Fetched(None, None, gone)
+        return Fetched(None, None, gone, concerns)
     reasons: set[NotRead] = set()
     for name, work in group:
         try:
@@ -379,14 +389,14 @@ def fetch_work(
             reasons.add(NotRead.FETCH_FAILED)
             continue
         if fetched.metadata.retraction in _TAKEN_BACK:
-            return Fetched(None, None, _TAKEN_BACK[fetched.metadata.retraction])
+            return Fetched(None, None, _TAKEN_BACK[fetched.metadata.retraction], concerns)
         if fetched.text is not None:
-            return Fetched(name, fetched, None)
+            return Fetched(name, fetched, None, concerns)
         reasons.add(NotRead.NO_ABSTRACT)
     # A failure first: the text may exist, so the search is incomplete.
     for reason in (NotRead.FETCH_FAILED, NotRead.NO_ABSTRACT, NotRead.NOT_FOUND):
         if reason in reasons:
-            return Fetched(None, None, reason)
+            return Fetched(None, None, reason, concerns)
     raise ValueError("a work found has at least one identifier")
 
 
@@ -1029,6 +1039,7 @@ def render_literature(
         for work in search.works:
             held = by_source.get(str(work.source_id))
             read = "read" if work.not_read_reason is None else f"not read: {work.not_read_reason}"
+            read += concerns_text(work.concerns)
             reference = "not checked" if held is None else held.status
             if held is not None and held.key in listed:
                 reference = f"in references.bib as {held.key}"

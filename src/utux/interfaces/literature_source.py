@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.common import Identifier, NonEmptyText
-from utux.schemas.source_record import Author, SourceVersion
+from utux.schemas.source_record import Author, Concern, SourceVersion
 
 MAX_SEARCH_LIMIT = 100
 """The most works one search may ask for."""
@@ -44,11 +44,23 @@ class RetractionStatus(StrEnum):
     NOT_KNOWN = "not_known"
 
 
+def concerns_text(concerns: tuple[Concern, ...]) -> str:
+    """The concerns by name, to follow what is said of a work; empty without any."""
+    if not concerns:
+        return ""
+    named = " and ".join(
+        f"{'an' if c is Concern.EXPRESSION_OF_CONCERN else 'a'} {c.value.replace('_', ' ')}"
+        for c in concerns
+    )
+    return f"; it has {named}"
+
+
 class WorkMetadata(_Value):
     """What a source knows about a work: its identifier and bibliographic metadata.
 
     A field the source does not give is null, or empty for the authors, and
-    `retraction` is then `not_known`. It is never guessed.
+    `retraction` is then `not_known`. It is never guessed. `concerns` holds
+    what the source reports; empty does not mean that there are none.
     """
 
     identifier: SourceIdentifier
@@ -58,6 +70,7 @@ class WorkMetadata(_Value):
     venue: NonEmptyText | None = None
     url: Annotated[str, Field(pattern=r"^https?://[^\s/]+\S*$", strict=True)] | None = None
     retraction: RetractionStatus = RetractionStatus.NOT_KNOWN
+    concerns: tuple[Concern, ...] = ()
 
 
 class FetchedSource(_Value):

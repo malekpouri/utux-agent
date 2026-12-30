@@ -9,9 +9,9 @@ from collections.abc import Sequence
 
 from workflow_scripts import Raw
 
-from utux.interfaces.literature_source import Concern, FetchedSource, RetractionStatus, WorkMetadata
+from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
 from utux.schemas.claim_ledger import CheckedText
-from utux.schemas.source_record import Author, SourceVersion
+from utux.schemas.source_record import Author, Concern, SourceVersion
 from utux.sources.scripted import ScriptedLiteratureSource
 
 QUERY = Raw("query_writer", json.dumps({"queries": ["line fits"]}))
