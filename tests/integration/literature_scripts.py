@@ -54,8 +54,24 @@ def scripted_sources(
     } | changed
 
 
-def judge(count: int = 6, *, first: int = 1, shares: str = "", data: str = "not_stated") -> Raw:
-    """The judge's answer for a batch; its first work shares what `shares` names."""
+def judge(
+    count: int = 6,
+    *,
+    first: int = 1,
+    shares: str = "",
+    data: str = "not_stated",
+    titles: Sequence[str] = (),
+) -> Raw:
+    """The judge's answer for a batch.
+
+    Its first work shares what `shares` names: q and a for the question and
+    the approach, Q and A for ones the abstract does not state. `titles` are
+    the unread works it marks.
+    """
+
+    def part(letter: str) -> str:
+        return "same" if letter in shares else "not_stated"
+
     judged = []
     for number in range(first, first + count):
         close = number == first
@@ -65,13 +81,15 @@ def judge(count: int = 6, *, first: int = 1, shares: str = "", data: str = "not_
         judged.append(
             {
                 "id": f"W{number}",
-                "question": quote if close and "q" in shares else None,
-                "approach": method if close and "a" in shares else None,
+                "question": part("q") if close and "q" in shares.lower() else "different",
+                "question_quote": quote if close and "q" in shares else None,
+                "approach": part("a") if close and "a" in shares.lower() else "different",
+                "approach_quote": method if close and "a" in shares else None,
                 "data": data if close else "not_stated",
                 "data_quote": stated if close and data != "not_stated" else None,
             }
         )
-    return Raw("literature_judge", json.dumps({"works": judged}))
+    return Raw("literature_judge", json.dumps({"works": judged, "titles": list(titles)}))
 
 
 def review(passage: str = "W1.2", text: str = "Least squares is one way to fit a line.") -> Raw:

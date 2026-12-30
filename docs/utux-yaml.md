@@ -68,7 +68,7 @@ at its default tier unless `models.roles` moves it:
 | --- | --- | --- |
 | `ideator` | `standard` | yes |
 | `idea_critic` | `strong` | yes |
-| `query_writer` | `light` | yes |
+| `query_writer` | `standard` | yes |
 | `literature_reviewer` | `standard` | yes |
 | `methodologist` | `strong` | yes |
 | `implementer` | `standard` | yes |

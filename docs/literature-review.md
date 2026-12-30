@@ -38,7 +38,8 @@ made by the person, so that approvals and staleness can name its version.
    concluded and does not rewrite the hypothesis. `guided` mode asks the
    person before any search (`narrower_data`), and `auto` mode goes on. In both
    the limit is stated in `literature.md` and given to the methodologist.
-2. **Queries.** The query writer writes one to four.
+2. **Queries.** The query writer writes one to four, each with the idea's
+   specific methods or its specific question.
 3. **Searches.** Each query asks OpenAlex and arXiv for ten works. Searches do
    not use the cache, so the date shown is the date of the search. A failed
    search is recorded with its reason. If every search fails, the stage fails
@@ -46,9 +47,12 @@ made by the person, so that approvals and staleness can name its version.
 4. **Reading.** The same work found twice is one work: by DOI, by arXiv id, or
    by title and year. Each is fetched, and its abstract stored.
 5. **Judging.** The literature reviewer, with the prompt `literature_judge`,
-   says for each work whether it shares the idea's question, its approach and
-   its data. Each needs a quote that stands word for word in a passage of
-   that work (`quote_not_found`, `data_quote_mismatch`, `works_mismatch`).
+   says for each work whether the idea's question, its approach and its data
+   are `same`, `different` or `not_stated`; unsure is `not_stated`. A match,
+   and any stated data, needs a quote that stands word for word in a passage
+   of that work (`quote_not_found`, `match_quote_mismatch`,
+   `data_quote_mismatch`, `works_mismatch`). The reviewer also gets the titles
+   of the works found but not read and marks those that may be close.
 6. **References.** Up to 20 works, those that share something first, go
    through the [citation existence check](citation-existence.md). Only those
    that pass may be cited.
@@ -66,8 +70,9 @@ A model has no part in the score or in what is done with it.
 | 0 | `close_match_same_data` | a work read shares the question and the approach, on the same data. Only this is "not novel" |
 | 0 | `close_match_other_data` | the same, on other data: a known question and approach applied to other data |
 | 0 | `close_match_data_not_stated` | the same, and whether the data is the same is not stated |
-| 1 | `partly_shared` | a work read shares the question or the approach, and none shares both |
-| 2 | `no_match_found` | no work read shares either |
+| 1 | `possible_close_match` | a work read shares the question or the approach, and its abstract does not state the other: a possible close match, not settled by the abstract |
+| 1 | `partly_shared` | a work read shares the question or the approach, and none shares both or may share both |
+| 2 | `no_match_found` | no work read is shown to share either |
 | none | `search_incomplete` | a search failed, or a work found could not be fetched, and no close match was found |
 | none | `too_few_works_read` | fewer than 5 works with an abstract were read, and no close match was found |
 | none | `no_search_made` | the data policy `local_only` refuses searches on external sources |
@@ -77,6 +82,16 @@ novel. It says that no close match was found, in which sources, on which date
 and with how many queries, which the file lists. The number is never shown
 without its meaning, the number of works read, and that they were judged from
 their abstracts.
+
+The result also names what it does not settle, in `literature.md`, in the
+output of `utux run` and in `utux status`:
+
+- each possible close match. With one, utux does not say that no close match
+  was found. It causes no pause and no route back;
+- each work not read whose title suggests a close match. It never changes the
+  score;
+- how many works have an abstract that settles neither the question nor the
+  approach.
 
 ## What is done with it
 
@@ -113,7 +128,7 @@ the artifact `search-vNNN`, built from the idea. Every field is required:
 | `idea_path`, `idea_artifact` | path, artifact id | The file and version searched for |
 | `feasibility` | `feasible`, `reason`, `data`, `data_reason`, `supported_claim`; or null | The check of a hypothesis; null for `idea.md`. `data` is `sufficient`, `narrower`, `insufficient` or `not_described`; `supported_claim` is given exactly for `narrower` (`required_with_narrower`, `not_allowed_unless_narrower`) |
 | `searches` | list of `source`, `query`, `searched_at`, `outcome` (`ok` or `failed`), `reason`, `results` | Every search, in order |
-| `works` | list of `identifiers`, `title`, `year`, `source_id`, `not_read_reason`, `judgement` | Every work found. One not read has the reason `no_abstract`, `not_found` or `fetch_failed` |
+| `works` | list of `identifiers`, `title`, `year`, `source_id`, `not_read_reason`, `judgement`, `may_be_close` | Every work found. One not read has the reason `no_abstract`, `not_found` or `fetch_failed`, and `may_be_close` says whether its title suggests a close match (null without a title). `judgement` has `question`, `approach` and `data`, each `same`, `different` or `not_stated`, and `question_quote`, `approach_quote` and `data_quote` |
 | `score`, `verdict` | 0, 1, 2 or null; a verdict of the table above | A file whose score or verdict does not follow from its searches and works is refused (`does_not_follow`) |
 
 ## Stale sources

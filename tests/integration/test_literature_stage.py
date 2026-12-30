@@ -27,6 +27,7 @@ from workflow_scripts import (
 )
 
 from utux.cli import app
+from utux.cli.app import _show_novelty
 from utux.core.approvals import answer_approval
 from utux.core.status import project_status
 from utux.core.workflow import (
@@ -254,13 +255,13 @@ def test_an_answer_that_quotes_what_no_passage_says_is_asked_again_one_tier_up(
     project: Path,
 ) -> None:
     wrong = json.loads(judge(shares="qa").text)
-    wrong["works"][0]["question"]["quote"] = "asks whether a line is enough"
+    wrong["works"][0]["question_quote"]["quote"] = "asks whether a line is enough"
     replies = (QUERY, Raw("literature_judge", json.dumps(wrong)), judge(), review())
     _run(project, _ideas(), _critique(), *replies, start=Stage.IDEATION, to=Stage.LITERATURE)
     calls = [
         e
         for e in _events(project, EventType.MODEL_CALL)
-        if e.prompt_version == "literature_judge@1"
+        if e.prompt_version == "literature_judge@2"
     ]
     assert {e.actor for e in calls} == {"agent:literature_reviewer"}
     assert [(e.escalated_from, e.retry_reason) for e in calls] == [
@@ -329,11 +330,11 @@ def test_the_estimate_covers_every_role_of_the_stage(hypothesis: Path) -> None:
     shown: list[Any] = []
     found.estimate_shown = shown.append
     run_workflow(hypothesis, found, from_stage=Stage.LITERATURE, to_stage=Stage.LITERATURE)
-    # At most eight batches of ten works and one review; light, standard and
+    # At most eight batches of ten works and one review; standard and
     # strong for the query writer, two answers at each tier.
     assert [(e.role, e.calls, e.upper_calls) for e in shown] == [
         ("idea_critic", 1, 2),
-        ("query_writer", 1, 6),
+        ("query_writer", 1, 4),
         ("literature_reviewer", 9, 36),
     ]
 
@@ -446,6 +447,70 @@ def test_too_few_works_read_is_no_score_and_unread_works_are_listed(project: Pat
     assert "too few works read to judge" in text
     assert "A line fits table number 7" in text
     assert "no_abstract" in text
+
+
+def test_unread_works_that_may_be_close_are_named_everywhere(project: Path) -> None:
+    works = (*WORKS, work(7, text=False), work(8, text=False))
+    found = _with(
+        project,
+        _ideas(),
+        _critique(),
+        QUERY,
+        judge(titles=("U2",)),
+        review(),
+        sources=scripted_sources(works),
+    )
+    shown: list[str] = []
+    found.novelty_shown = shown.append
+    run_workflow(project, found, from_stage=Stage.IDEATION, to_stage=Stage.LITERATURE)
+    (asked,) = _provider(found).of("literature_judge")
+    assert "U2: A line fits table number 8 (2020)" in asked.messages[-1].content
+    search = _search(project)
+    assert [w.may_be_close for w in search.works] == [None] * 6 + [False, True]
+    assert search.score == 2
+    named = "may be close by title: A line fits table number 8 (doi:10.0000/w8)"
+    status = CliRunner().invoke(app, ["status", str(project)]).output
+    (told,) = shown
+    for text in (_literature(project), status, told):
+        assert named in text
+
+
+def test_titles_are_judged_when_no_work_could_be_read(project: Path) -> None:
+    works = tuple(work(n, text=False) for n in range(1, 4))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        QUERY,
+        judge(0, titles=("U1",)),
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=scripted_sources(works),
+    )
+    assert _search(project).verdict is Verdict.TOO_FEW_READ
+    assert "may be close by title: A line fits table number 1" in _literature(project)
+
+
+def test_a_possible_close_match_is_stated_and_neither_pauses_nor_routes_back(
+    hypothesis: Path,
+) -> None:
+    _run(hypothesis, _critic(), QUERY, judge(shares="aQ"), review())
+    search = _search(hypothesis)
+    assert (search.verdict, search.score) == (Verdict.POSSIBLE_CLOSE, 1)
+    assert _events(hypothesis, EventType.ROUTE_BACK) == []
+    assert _events(hypothesis, EventType.APPROVAL_REQUESTED) == []
+    status = CliRunner().invoke(app, ["status", str(hypothesis)]).output
+    for text in (_literature(hypothesis), status):
+        assert "possible close match, not settled by the abstract" in text
+        assert "A line fits table number 1 (doi:10.0000/w1)" in text
+        assert "No close match was found" not in text
+    # The table shows what was not settled, and not as a "no".
+    assert "| not stated | " in _literature(hypothesis)
+
+
+def test_the_command_line_prints_the_novelty(capsys: pytest.CaptureFixture[str]) -> None:
+    _show_novelty("a synthetic result.")
+    assert capsys.readouterr().out == "Novelty: a synthetic result.\n"
 
 
 # A generated idea

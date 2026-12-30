@@ -452,6 +452,7 @@ def run(
             start_shown=_show_start,
             replacing_shown=partial(_show_replacing, directory),
             file_kept_shown=_show_kept,
+            novelty_shown=_show_novelty,
             estimate_shown=_show_stage_estimate,
         )
         outcome = run_or_resume(
@@ -534,6 +535,10 @@ def _show_doubts(directory: Path) -> None:
 
 def _show_kept(file: KeptFile) -> None:
     typer.echo(f"Kept: {file.path} as {file.kept_path} ({file.content_hash})")
+
+
+def _show_novelty(text: str) -> None:
+    typer.echo(f"Novelty: {text}")
 
 
 def _show_stage_estimate(estimate: StageEstimate) -> None:

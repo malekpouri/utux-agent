@@ -20,7 +20,7 @@ PIPELINE_TIERS: Mapping[str, Tier] = MappingProxyType(
     {
         "ideator": Tier.STANDARD,
         "idea_critic": Tier.STRONG,
-        "query_writer": Tier.LIGHT,
+        "query_writer": Tier.STANDARD,
         "literature_reviewer": Tier.STANDARD,
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,
