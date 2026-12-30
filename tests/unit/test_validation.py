@@ -357,6 +357,25 @@ def test_line_separators_inside_a_line_do_not_split_it() -> None:
     assert "\u0085" in last["text"]
 
 
+def test_kept_reviews_are_validated(tmp_path: Path) -> None:
+    project = tmp_path / "p"
+    shutil.copytree(VALID, project)
+    ledger = FIXTURES.parent / "claim_ledger" / "valid" / "human_overrides_machine_verdict.json"
+    review = json.dumps(json.loads(ledger.read_text(encoding="utf-8")))
+    path = project / "verification" / "reviews.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    # Two reviews of one claim are two lines with one id.
+    path.write_text(f"{review}\n{review.replace('human:', 'human:x')}\n", encoding="utf-8")
+    assert validate_project(project).problems == ()
+    unreviewed = (VALID / "claims.jsonl").read_text(encoding="utf-8").split("\n")[0]
+    path.write_text(f"{review}\nnot json\n{unreviewed}\n", encoding="utf-8")
+    found = {(p.file, p.line, p.field, p.code) for p in validate_project(project).problems}
+    assert found == {
+        ("verification/reviews.jsonl", 2, "<document>", "invalid_json"),
+        ("verification/reviews.jsonl", 3, "human", "review_required"),
+    }
+
+
 def test_carriage_return_line_ends_are_accepted(tmp_path: Path) -> None:
     project = tmp_path / "p"
     shutil.copytree(VALID, project)

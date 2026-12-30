@@ -71,6 +71,21 @@ The confidence stays the machine's when the decision is the machine's
 status and is `low` otherwise. A second review replaces the first, and the
 machine verdict stays as the machine set it.
 
+### Reviews that no longer stand
+
+A person's review is never deleted (maintainer, 2026-12-30). When its claim
+is worded differently, is checked again because its evidence, a prompt or the
+protocol changed, or is reviewed a second time, the reviewed entry is added to
+`verification/reviews.jsonl` before the ledger is written. Each line is a
+ledger entry as described here, with its old wording and the review; one claim
+id can have several lines.
+
+These entries back nothing: they are not in `claims.jsonl`, so nothing is
+written from them, and their ids are not used again. `utux run` and
+`verification.md` ("Earlier reviews") list each with why it no longer stands:
+no longer in the text, checked again, or replaced by a later review. `utux
+validate` checks the file.
+
 ### Relations
 
 A derived claim's `relation` is computed by code from result records

@@ -40,7 +40,7 @@ from utux.sources.scripted import ScriptedLiteratureSource
 from utux.sources.store import read_source, record_for, storage_terms
 from utux.verification.record import VerificationTrace, trace_path
 from utux.verification.review import review_claim
-from utux.verification.support import read_ledger, resolve_routing, write_ledger
+from utux.verification.support import past_reviews, read_ledger, resolve_routing, write_ledger
 from utux.verification.verify import REPORT_FILE, estimate_cost, verify_project
 from utux.workspace.hashing import hash_bytes
 from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE
@@ -554,6 +554,26 @@ def test_a_review_of_a_matching_decision_keeps_the_confidence(results_project: P
         results_project, right.id, ClaimStatus.VERIFIED, note=None, person="jane", clock=_clock
     )
     assert entry.confidence is Confidence.HIGH
+
+
+def test_a_review_of_a_result_claim_is_kept_when_its_sentence_changes(
+    results_project: Path,
+) -> None:
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    last = _ledger(results_project)[-1]
+    entry = review_claim(
+        results_project, last.id, ClaimStatus.VERIFIED, note="Read.", person="jane", clock=_clock
+    )
+    before = {e.id for e in _ledger(results_project)}
+    path = results_project / "results.md"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace(entry.text, f"In short, {entry.text}"), encoding="utf-8")
+    verify_project(results_project, _Caller([]), _sources(), clock=_clock)
+    assert past_reviews(results_project) == (entry,)
+    (new,) = [e for e in _ledger(results_project) if e.id not in before]
+    assert new.human is None
+    # The id of the reviewed claim is not used again.
+    assert int(new.id[1:]) > int(entry.id[1:])
 
 
 def test_a_review_of_an_unknown_claim_is_refused(results_project: Path) -> None:

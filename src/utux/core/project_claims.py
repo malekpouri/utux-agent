@@ -77,9 +77,15 @@ from utux.verification.record import (
 )
 from utux.verification.scope import RESTRICTION_SLOTS, SCOPE_PROMPT, Relation, Scope, assess_scope
 from utux.verification.semantic import PairLabel
-from utux.verification.support import read_ledger, reasons_text, write_ledger
+from utux.verification.support import (
+    next_claim_number,
+    read_ledger,
+    reasons_text,
+    review_lines,
+    write_ledger,
+)
 from utux.verification.verify import CONCLUSIONS_FILE as CONCLUSIONS_FILE
-from utux.verification.verify import ScopeFinding, next_check, next_number
+from utux.verification.verify import ScopeFinding, next_check
 from utux.workspace.staleness import current_versions, sidecars
 
 RESULTS_TEXT = "results.md"
@@ -486,7 +492,7 @@ def check_derived_claims(
     }
     claims = _from_relations(conclusions, related, result_claims, checker)
     claims += _without_relation(results_text)
-    number = next_number(list(ledger), r"^C(\d+)$")
+    number = next_claim_number(project, ledger)
     check = next_check(project, ledger)
     entries: dict[str, ClaimLedgerEntry] = {}
     for claim in claims:
@@ -575,24 +581,13 @@ def check_derived_claims(
     return list(entries.values())
 
 
-def drop_gone(project: Path, claims: Sequence[str]) -> None:
-    """Remove the claims of `literature.md` that a complete check no longer found in it."""
-    ledger = read_ledger(project)
-    gone = [
-        e.id
-        for e in ledger.values()
-        if e.type is ClaimType.LITERATURE
-        and e.span.file == LITERATURE_TEXT
-        and e.id not in set(claims)
-    ]
-    for claim_id in gone:
-        del ledger[claim_id]
-    if gone:
-        write_ledger(project, ledger)
+def claims_text(
+    ledger: Mapping[str, ClaimLedgerEntry], past: Sequence[ClaimLedgerEntry] = ()
+) -> list[str]:
+    """The claims in words: how many of each type are verified, and each that is not.
 
-
-def claims_text(ledger: Mapping[str, ClaimLedgerEntry]) -> list[str]:
-    """The claims in words: how many of each type are verified, and each that is not."""
+    `past` are the reviewed claims that the ledger no longer holds.
+    """
     lines = []
     for kind in ClaimType:
         own = [e for e in ledger.values() if e.type is kind]
@@ -603,4 +598,5 @@ def claims_text(ledger: Mapping[str, ClaimLedgerEntry]) -> list[str]:
             continue
         why = f"{entry.status.value}: {reasons_text(entry)}"
         lines.append(f"Not verified: {entry.id} ({why}): {entry.text}")
+    lines += [f"Earlier review: {line}" for line in review_lines(ledger, past)]
     return lines

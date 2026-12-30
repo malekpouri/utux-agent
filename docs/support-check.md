@@ -84,6 +84,20 @@ that failed (`scope_not_checked`) included. `utux run`, `utux status`, `utux
 verify` and `verification.md` name each with its reason. A statement stays on
 the list until a run reads it or it leaves its file.
 
+## A statement that is read again
+
+S1 may split or word a statement differently each time. The claims of the
+latest reading replace the earlier ones, in `utux run` and in `utux verify`
+(M3-10). A claim's trace names its statement (`statement`), so an edit that
+moves it does no harm. When a whole file is checked, the claims of a statement
+that has left it go too.
+
+A person's review of a replaced claim is kept
+([the claim ledger](claim-ledger.md#reviews-that-no-longer-stand)). It never
+moves to the new wording, which gets its own check. If the old wording comes
+back, and its sources, prompts and protocol are the same, the review stands
+again.
+
 ## The run's record
 
 `verification/runs/<run_id>.json` (`VerificationRun`) holds:

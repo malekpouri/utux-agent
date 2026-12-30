@@ -116,9 +116,13 @@ from utux.verification.support import (
     RunCaller,
     Unchecked,
     VerificationRun,
+    drop_statements,
+    next_claim_number,
+    past_reviews,
     read_ledger,
     reasons_text,
     resolve_routing,
+    review_lines,
     unchecked,
     unchecked_lines,
     verify_units,
@@ -601,7 +605,7 @@ def check_result_claims(
         for e in ledger.values()
         if e.type is ClaimType.RESULT and e.span.file != file
     }
-    next_claim = next_number(list(ledger), r"^C(\d+)$")
+    next_claim = next_claim_number(project, ledger)
     check_number = next_check(project, ledger)
     by_start: dict[int, list[str]] = {}
     for finding in check.findings:
@@ -942,6 +946,16 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
         lines += ["## Waiting for human review", ""]
         lines += [f"- {e.id}: {e.text}" for e in result.waiting]
         lines.append("")
+    past = past_reviews(project)
+    if past:
+        lines += [
+            "## Earlier reviews",
+            "",
+            "Reviews that no longer stand in the ledger. They are kept, and back nothing.",
+            "",
+            *(f"- {line}" for line in review_lines(ledger, past)),
+            "",
+        ]
     stored = []
     for source_id in set(bibliography.citations.values()) - bibliography.failed:
         try:
@@ -1068,8 +1082,11 @@ def _verify(
             caller,
             failed_references=bibliography.failed,
             retracted_sources=bibliography.retracted_sources,
+            whole=True,
             clock=clock,
         )
+    else:
+        drop_statements(project, (file,))
     records = read_records(project)
     numeric = (
         check_numbers(text, file, records, written_relations(project, text, records))

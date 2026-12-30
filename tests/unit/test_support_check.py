@@ -28,10 +28,12 @@ from utux.schemas.source_record import SourceRecord
 from utux.sources.passages import split_passages
 from utux.sources.store import write_source
 from utux.verification.claims import TextUnit
+from utux.verification.review import review_claim
 from utux.verification.support import (
     DEFAULT_TIERS,
     ROLES,
     VerificationRun,
+    past_reviews,
     reasons_text,
     resolve_routing,
     unchecked,
@@ -509,3 +511,126 @@ def test_an_entry_without_reasons_never_reads_as_a_contradiction_unless_it_is_on
     report = (project / "verification.md").read_text(encoding="utf-8")
     assert result.counts[status] == 1
     assert f"- Reasons: {shown}" in report
+
+
+# A statement that is read again (M3-10) ----------------------------------------------------------
+
+REWORDED = {"claims": [{**S1["claims"][0], "text": "Method A's accuracy on dataset X is 81.0%."}]}
+AGAIN = [S2, S3, S4, S5]
+
+
+def _texts(project: Path) -> dict[str, str]:
+    return {e.id: e.text for e in _ledger(project)}
+
+
+@pytest.mark.parametrize("file", ["literature.md", "results.md"])
+def test_the_claims_of_the_last_reading_replace_the_earlier_ones(project: Path, file: str) -> None:
+    (project / file).write_text(UNIT_TEXT, encoding="utf-8")
+    units = [TextUnit(file=file, start=0, text=UNIT_TEXT)]
+    verify_units(project, units, CITATIONS, _Caller(ALL))
+    verify_units(project, units, CITATIONS, _Caller([REWORDED, *AGAIN]))
+    assert _texts(project) == {"C002": REWORDED["claims"][0]["text"]}
+    assert past_reviews(project) == ()
+
+
+def test_a_statement_that_moved_replaces_its_own_claims_and_no_others(project: Path) -> None:
+    units = _write(project, UNIT_TEXT, OTHER_TEXT)
+    other = {
+        "claims": [
+            {
+                **S1["claims"][0],
+                "text": "Method B reached 74.0 percent.",
+                "excerpt": "Method B reached 74.0 percent accuracy",
+            }
+        ]
+    }
+    verify_units(project, units, CITATIONS, _Caller([*ALL, other, *AGAIN]))
+    # The two change places, so each old span lies on the other statement.
+    units = _write(project, OTHER_TEXT, UNIT_TEXT)
+    verify_units(project, units[1:], CITATIONS, _Caller([REWORDED, *AGAIN]))
+    assert _texts(project) == {
+        "C002": "Method B reached 74.0 percent.",
+        "C003": REWORDED["claims"][0]["text"],
+    }
+    # With all of the file checked, a statement that left it takes its claims along.
+    units = _write(project, UNIT_TEXT)
+    verify_units(project, units, CITATIONS, _Caller([REWORDED]), whole=True)
+    assert set(_texts(project)) == {"C003"}
+
+
+def _reviewed(project: Path) -> tuple[list[TextUnit], ClaimLedgerEntry]:
+    units = _write(project, UNIT_TEXT)
+    verify_units(project, units, CITATIONS, _Caller(ALL))
+    return units, review_claim(
+        project, "C001", ClaimStatus.PARTIALLY_SUPPORTED, note="A synthetic note.", person="alex"
+    )
+
+
+def test_a_review_is_kept_with_its_old_wording_and_not_moved_to_the_new(project: Path) -> None:
+    units, entry = _reviewed(project)
+    verify_units(project, units, CITATIONS, _Caller([REWORDED, *AGAIN]))
+    (now,) = _ledger(project)
+    assert (now.id, now.human, now.status) == ("C002", None, ClaimStatus.VERIFIED)
+    assert past_reviews(project) == (entry,)
+    lines = claims_text({now.id: now}, past_reviews(project))
+    (line,) = [x for x in lines if "human:alex" in x]
+    assert "C001" in line
+    assert "no longer in the text" in line
+    assert entry.text in line
+    (project / "literature.md").write_text(UNIT_TEXT, encoding="utf-8")
+    verify_project(project, _Caller([]), {})
+    report = (project / "verification.md").read_text(encoding="utf-8")
+    kept = report.split("## Earlier reviews")[1]
+    assert "no longer in the text" in kept
+    assert entry.text in kept
+    assert "A synthetic note." in kept
+
+
+def test_a_review_outlives_every_way_its_claim_can_go(project: Path) -> None:
+    units, entry = _reviewed(project)
+    # The statement cannot be read.
+    verify_units(project, units, CITATIONS, _Caller(["not json", "not json"]))
+    assert _ledger(project) == []
+    assert past_reviews(project) == (entry,)
+    # A number used once names one claim: the next claim is not C001 again.
+    verify_units(project, units, CITATIONS, _Caller([REWORDED, *AGAIN]))
+    assert set(_texts(project)) == {"C002"}
+    # An empty ledger, and one written twice, keep it once.
+    write_ledger(project, {})
+    write_ledger(project, {})
+    assert past_reviews(project) == (entry,)
+
+
+def test_a_review_of_a_claim_that_is_checked_again_is_kept(project: Path) -> None:
+    units, entry = _reviewed(project)
+    _store(project, TEXT + " A synthetic erratum.")
+    verify_units(project, units, CITATIONS, _Caller(ALL))
+    (now,) = _ledger(project)
+    assert (now.id, now.human) == ("C001", None)
+    assert past_reviews(project) == (entry,)
+    (line,) = [x for x in claims_text({now.id: now}, past_reviews(project)) if "human:alex" in x]
+    assert "checked again" in line
+    assert "no longer in the text" not in line
+
+
+def test_a_review_stands_again_when_its_wording_comes_back_unchanged(project: Path) -> None:
+    units, entry = _reviewed(project)
+    verify_units(project, units, CITATIONS, _Caller([REWORDED, *AGAIN]))
+    run = verify_units(project, units, CITATIONS, _Caller([S1]))
+    assert run.claims_cached == ("C001",)
+    assert _ledger(project) == [entry]
+    assert past_reviews(project) == ()
+    # Not when the source's text has changed since.
+    verify_units(project, units, CITATIONS, _Caller([REWORDED, *AGAIN]))
+    _store(project, TEXT + " A synthetic erratum.")
+    verify_units(project, units, CITATIONS, _Caller(ALL))
+    assert [e.human for e in _ledger(project)] == [None]
+    assert past_reviews(project) == (entry,)
+
+
+def test_the_first_of_two_reviews_is_kept_too(project: Path) -> None:
+    _, entry = _reviewed(project)
+    now = review_claim(project, "C001", ClaimStatus.VERIFIED, note=None, person="jane")
+    assert past_reviews(project) == (entry,)
+    (line,) = [x for x in claims_text({now.id: now}, past_reviews(project)) if "human:alex" in x]
+    assert "replaced by a later review" in line
