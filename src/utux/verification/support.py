@@ -29,6 +29,11 @@ call; it writes under the caller's project lock.
 - **Failed references.** A claim that cites a reference which failed the
   existence check, or could not be resolved or fetched, is `unverified`,
   and no model is asked about it (spec section 8; maintainer, 2026-12-15).
+- **Retracted works.** A claim that cites a retracted work is `unverified`
+  with `retracted_source`, whatever S6 decides (ADR-0016, amended). The steps
+  run as for any claim, so that a person sees the evidence and may accept it
+  with `utux review`. A later run keeps that decision for as long as the
+  claim, its sources and the retraction are the same.
 - **Units and claims not checked.** A unit S1 cannot read twice, or one
   that cites a key the bibliography lacks, is listed in the run's record
   with its reason, with an `error` event; a claim whose step failed stays
@@ -338,6 +343,7 @@ class _State:
     routing: Routing
     citations: Mapping[str, str]
     failed_references: Collection[str]
+    retracted_sources: Collection[str]
     caller: _WithRun
     clock: Callable[[], datetime]
     ledger: dict[str, ClaimLedgerEntry]
@@ -418,14 +424,14 @@ def _run_steps(
     failed = set(state.failed_references)
     cited = dict.fromkeys(state.citations[key] for key in claim.cited_sources)
     failed_cited = [sid for sid in cited if sid in failed]
+    unusable = _unusable(state, claim)
     if failed_cited:
         # Spec section 8: the claims of a reference that is not resolved are
         # unverified. No model is asked (maintainer, 2026-12-15).
-        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, ())
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, unusable)
         steps["s6"] = _json({"failed_references": failed_cited, "claim": verdict})
         return verdict, []
-    unusable = _unusable(state, claim)
-    if unusable:
+    if set(unusable) - {Reason.RETRACTED_SOURCE}:
         # ADR-0026: nothing found from a stale search verifies a claim.
         verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, False, unusable)
         steps["s6"] = _json({"unusable_sources": [r.value for r in unusable], "claim": verdict})
@@ -441,6 +447,12 @@ def _run_steps(
         failed_references=failed,
         output_limits=models_for(state.config).output_limits,
     )
+    if unusable:
+        # Only a person may accept a claim on a retracted work (ADR-0016, amended).
+        reasons = (*outcome.verdict.reasons, Reason.RETRACTED_SOURCE)
+        verdict = ClaimVerdict(ClaimStatus.UNVERIFIED, Confidence.LOW, True, reasons)
+        steps["retraction"] = _json({"claim": verdict})
+        return verdict, outcome.evidence
     return outcome.verdict, outcome.evidence
 
 
@@ -668,31 +680,39 @@ def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
 
 
 def _unusable(state: _State, claim: ExtractedClaim) -> tuple[Reason, ...]:
-    """Why a cited source cannot back a claim now, whatever it says (M3-08, ADR-0026).
+    """Why a cited source cannot back a claim now, whatever it says (M3-08).
 
     A source the literature review found rests on the idea and the search
-    it was found from.
+    it was found from (ADR-0026). A retracted work backs nothing by itself
+    (ADR-0016, amended).
     """
+    cited = {state.citations[key] for key in claim.cited_sources}
     found_from = [
         artifact_id
-        for sid in {state.citations[key] for key in claim.cited_sources}
+        for sid in cited
         if sid not in state.failed_references
         for artifact_id in read_source(state.project, sid).record.found_from
     ]
     stale, unrecorded = unusable_versions(state.project, found_from)
-    given = ((stale, Reason.STALE_EVIDENCE), (unrecorded, Reason.EVIDENCE_IN_DOUBT))
+    given = (
+        (stale, Reason.STALE_EVIDENCE),
+        (unrecorded, Reason.EVIDENCE_IN_DOUBT),
+        (cited & set(state.retracted_sources), Reason.RETRACTED_SOURCE),
+    )
     return tuple(reason for holds, reason in given if holds)
 
 
-_UNUSABLE = {Reason.STALE_EVIDENCE, Reason.EVIDENCE_IN_DOUBT}
+_UNUSABLE = {Reason.STALE_EVIDENCE, Reason.EVIDENCE_IN_DOUBT, Reason.RETRACTED_SOURCE}
 
 
 def _cached(state: _State, claim: ExtractedClaim, current: TraceInputs) -> ClaimLedgerEntry | None:
     for entry in state.ledger.values():
         if entry.claim_hash != current.claim_hash or entry.trace is None:
             continue
-        if _UNUSABLE & set(entry.reasons) or _unusable(state, claim):
-            # The verdict says what the source rested on then, not now.
+        then, now = _UNUSABLE & set(entry.reasons), set(_unusable(state, claim))
+        if then != now or now - {Reason.RETRACTED_SOURCE}:
+            # The verdict says what the source rested on then, not now. A
+            # retraction that has not changed keeps it, with a person's review.
             return None
         path = state.project / entry.trace
         if not path.is_file():
@@ -729,13 +749,15 @@ def verify_units(
     caller: RunCaller,
     *,
     failed_references: Collection[str] = (),
+    retracted_sources: Collection[str] = (),
     clock: Callable[[], datetime] = _now,
 ) -> VerificationRun:
     """Check every text unit's claims against their cited sources, and record the run.
 
     `citations` maps each citation key of the bibliography to the stored
     source id it resolved to; `failed_references` are the source ids of
-    references that failed the citation existence check (ADR-0016).
+    references that failed the citation existence check (ADR-0016), and
+    `retracted_sources` those of retracted works.
 
     Raises:
         ModelProviderConfigError: A role's tier has no model.
@@ -760,6 +782,7 @@ def verify_units(
         routing=routing,
         citations=citations,
         failed_references=failed_references,
+        retracted_sources=retracted_sources,
         caller=_WithRun(caller, run_id),
         clock=clock,
         ledger=ledger,

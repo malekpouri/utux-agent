@@ -11,6 +11,7 @@ CONTRACT = "literature_search"
 INVALID: list[Row] = [
     ("data_stated_without_quote.json", "works.0.judgement.data_quote", "required_with_data"),
     ("same_question_without_quote.json", "works.0.judgement.question_quote", "required_when_same"),
+    ("retracted_work_with_a_mark.json", "works.5.may_be_close", "not_allowed_here"),
     ("unread_work_without_mark.json", "works.5.may_be_close", "required_when_unread"),
     ("failed_search_without_reason.json", "searches.1.reason", "required_for_failure"),
     ("narrower_without_claim.json", "feasibility.supported_claim", "required_with_narrower"),

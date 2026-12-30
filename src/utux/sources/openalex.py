@@ -30,7 +30,12 @@ from urllib.parse import quote, urlencode
 from pydantic import ValidationError
 
 from utux.errors import LiteratureInvalidResponseError, LiteratureNotFoundError
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata, check_search
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    RetractionStatus,
+    WorkMetadata,
+    check_search,
+)
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.source_record import Author, SourceVersion
 from utux.sources.http import HttpClient, Transport, urllib_transport
@@ -96,6 +101,22 @@ def _text(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _retraction(work: Mapping[str, Any]) -> RetractionStatus:
+    """What OpenAlex says of a retraction (documentation of 2026-12-28).
+
+    A work of type `retraction` is "a notice that formally withdraws an
+    earlier work". `is_retracted` joins Retraction Watch, Crossref and
+    PubMed; `is_pulled` adds the works withdrawn or removed.
+    """
+    if work.get("type") == "retraction":
+        return RetractionStatus.RETRACTION_NOTICE
+    if work.get("is_retracted") is True or work.get("is_pulled") is True:
+        return RetractionStatus.RETRACTED
+    if work.get("is_retracted") is False:
+        return RetractionStatus.NOT_RETRACTED
+    return RetractionStatus.NOT_KNOWN
+
+
 def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMetadata:
     location = work.get("primary_location") or {}
     source = location.get("source") or {} if isinstance(location, Mapping) else {}
@@ -113,6 +134,7 @@ def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMet
             year=work.get("publication_year"),
             venue=_text(source.get("display_name")) if isinstance(source, Mapping) else None,
             url=doi if isinstance(doi, str) and doi.startswith("https://") else None,
+            retraction=_retraction(work),
         )
     except ValidationError as error:
         raise LiteratureInvalidResponseError(

@@ -107,6 +107,29 @@ family name with `family` where it is given, and otherwise looks for it as
 whole words in `display_name` (`docs/plan/M2.md`, M2-06). The source record
 keeps `schema_version` 1, as no release has written source records.
 
+### Retraction status, 2026-12-29
+
+Amended at the maintainer's decision. `WorkMetadata` has a field `retraction`:
+`retracted`, `retraction_notice`, `not_retracted` or `not_known`, the default.
+A source that gives no reliable signal says `not_known`, never
+`not_retracted`. Withdrawals and removals count as `retracted`; corrections,
+expressions of concern and partial retractions do not, as in OpenAlex.
+
+| Source | Signal | Documentation, read on 2026-12-29 |
+| --- | --- | --- |
+| OpenAlex | type `retraction` is a notice; `is_retracted` or `is_pulled` true is retracted; `is_retracted` false is not | [work types](https://help.openalex.org/data/work-types/), [the work object](https://help.openalex.org/api-entities/works/work-object), [pulled works](https://help.openalex.org/data/works/pulled/) |
+| Crossref | `updated-by` with `retraction`, `withdrawal` or `removal` is retracted; `update-to` with one of them is a notice, or retracted when it names the work's own DOI; none of these is not retracted | [Retraction Watch](https://www.crossref.org/documentation/retrieve-metadata/retraction-watch/), [update types](https://www.crossref.org/documentation/crossmark/participating-in-crossmark/), [REST API](https://api.crossref.org/swagger-ui/index.html) |
+| PubMed | BioMCP's `is_retracted`; null is not known | `docs/mcp.md` |
+| arXiv | none: a withdrawal is a new version, and the API has no field for it | [API manual](https://info.arxiv.org/help/api/user-manual.html), [withdrawal](https://info.arxiv.org/help/withdraw.html) |
+
+Known limits: Crossref does not promise that its retractions are complete, and
+a work that was retracted and later reinstated can still be named as
+retracted by it.
+
+Point 6 changes for `resolve`: the core keeps its answer for one day (UTC), as a
+work can be retracted at any time. In an outage an older answer is used, with
+`not_retracted` made `not_known`.
+
 ## Sources
 
 - `docs/spec.md`, section 5 ("Six pluggable interfaces", row

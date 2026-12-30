@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 from workflow_scripts import Raw
 
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata
+from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.source_record import Author, SourceVersion
 from utux.sources.scripted import ScriptedLiteratureSource
@@ -17,7 +17,13 @@ from utux.sources.scripted import ScriptedLiteratureSource
 QUERY = Raw("query_writer", json.dumps({"queries": ["line fits"]}))
 
 
-def work(number: int, *, text: bool = True, title: str | None = None) -> FetchedSource:
+def work(
+    number: int,
+    *,
+    text: bool = True,
+    title: str | None = None,
+    retraction: RetractionStatus = RetractionStatus.NOT_RETRACTED,
+) -> FetchedSource:
     abstract = (
         f"Synthetic work {number} asks if a line fits a table. "
         "It uses the least squares method. The data is one synthetic table."
@@ -28,6 +34,7 @@ def work(number: int, *, text: bool = True, title: str | None = None) -> Fetched
             title=title or f"A line fits table number {number}",
             authors=(Author(display_name="Ann Example"),),
             year=2020,
+            retraction=retraction,
         ),
         text=abstract if text else None,
         checked_text=CheckedText.ABSTRACT if text else None,

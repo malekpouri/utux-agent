@@ -45,7 +45,11 @@ made by the person, so that approvals and staleness can name its version.
    search is recorded with its reason. If every search fails, the stage fails
    (`literature_search_failed`) and the next `utux run` searches again.
 4. **Reading.** The same work found twice is one work: by DOI, by arXiv id, or
-   by title and year. Each is fetched, and its abstract stored.
+   by title and year. A retracted work or a retraction notice is left out:
+   OpenAlex's answer counts, and Crossref is asked for each DOI. It is not
+   read, judged, counted or cited, and is listed in `literature.md` with the
+   reason `retracted` or `retraction_notice`. Every other work is fetched, and
+   its abstract stored.
 5. **Judging.** The literature reviewer, with the prompt `literature_judge`,
    says for each work whether the idea's question, its approach and its data
    are `same`, `different` or `not_stated`; unsure is `not_stated`. A match,
@@ -128,7 +132,7 @@ the artifact `search-vNNN`, built from the idea. Every field is required:
 | `idea_path`, `idea_artifact` | path, artifact id | The file and version searched for |
 | `feasibility` | `feasible`, `reason`, `data`, `data_reason`, `supported_claim`; or null | The check of a hypothesis; null for `idea.md`. `data` is `sufficient`, `narrower`, `insufficient` or `not_described`; `supported_claim` is given exactly for `narrower` (`required_with_narrower`, `not_allowed_unless_narrower`) |
 | `searches` | list of `source`, `query`, `searched_at`, `outcome` (`ok` or `failed`), `reason`, `results` | Every search, in order |
-| `works` | list of `identifiers`, `title`, `year`, `source_id`, `not_read_reason`, `judgement`, `may_be_close` | Every work found. One not read has the reason `no_abstract`, `not_found` or `fetch_failed`, and `may_be_close` says whether its title suggests a close match (null without a title). `judgement` has `question`, `approach` and `data`, each `same`, `different` or `not_stated`, and `question_quote`, `approach_quote` and `data_quote` |
+| `works` | list of `identifiers`, `title`, `year`, `source_id`, `not_read_reason`, `judgement`, `may_be_close` | Every work found. One not read has the reason `no_abstract`, `not_found`, `fetch_failed`, `retracted` or `retraction_notice`, and `may_be_close` says whether its title suggests a close match (null without a title, and for the last two reasons). `judgement` has `question`, `approach` and `data`, each `same`, `different` or `not_stated`, and `question_quote`, `approach_quote` and `data_quote` |
 | `score`, `verdict` | 0, 1, 2 or null; a verdict of the table above | A file whose score or verdict does not follow from its searches and works is refused (`does_not_follow`) |
 
 ## Stale sources

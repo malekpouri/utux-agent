@@ -113,7 +113,14 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.CODE_EXECUTION: ("execution_run_id", "image_digest", "exit_status", "stopped_by"),
     EventType.ERROR: ("trace",),
     EventType.LITERATURE_CALL: ("source", "operation", "identifier", "query_hash", "cache_hit"),
-    EventType.VERIFICATION_RESULT: ("check", "reference", "outcome", "reasons", "resolved_by"),
+    EventType.VERIFICATION_RESULT: (
+        "check",
+        "reference",
+        "outcome",
+        "reasons",
+        "resolved_by",
+        "retraction",
+    ),
     EventType.TOOL_CALL: ("server", "tool"),
     EventType.COST_ESTIMATE: (
         "command",
@@ -143,6 +150,8 @@ _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
     # Where a run starts came with M3-06.
     EventType.RUN_STARTED: ("entry_stage", "first_stage"),
+    # Only the existence check gives it, since the retracted works of M3-08.
+    EventType.VERIFICATION_RESULT: ("retraction",),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
     # out, and the error fields are written only for a failed call. The
     # writer and checker model came on 2026-11-30. The output limit came on
@@ -335,6 +344,8 @@ EXISTENCE_OUTCOMES = ("exists", "removed", "incomplete")
 EXISTENCE_REASONS = ("not_found", "title_mismatch", "author_mismatch", "year_mismatch")
 """The failed rules of ADR-0016, the only `reasons` of a removed reference."""
 EXISTENCE_INCOMPLETE = "existence_check_incomplete"
+RETRACTION_STATUSES = ("retracted", "retraction_notice", "not_retracted", "not_known")
+"""What the source says of the work's retraction (ADR-0016, amended)."""
 
 
 def _problem(code: str, message: str, key: str) -> InitErrorDetails:
@@ -357,7 +368,7 @@ _CLAIM_REASONS = frozenset(
         "no_evidence_found", "assessor_disagreement", "conflict_within_source",
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
-        "unknown_record", "stale_evidence", "evidence_in_doubt",
+        "unknown_record", "stale_evidence", "evidence_in_doubt", "retracted_source",
     }
 )  # fmt: skip
 
@@ -365,6 +376,8 @@ _CLAIM_REASONS = frozenset(
 def _support_problems(value: dict[str, Scalar]) -> list[InitErrorDetails]:
     """A support check's result: a claim status as outcome, and reason codes or null (M2-13)."""
     errors: list[InitErrorDetails] = []
+    if "retraction" in value:
+        errors.append(_problem("extra_forbidden", "only for the existence check", "retraction"))
     if value.get("outcome") not in _CLAIM_STATUSES:
         errors.append(_problem("unknown_outcome", "must be a claim status", "outcome"))
     reasons = value.get("reasons")
@@ -395,6 +408,8 @@ def _verification_problems(
     if outcome not in EXISTENCE_OUTCOMES:
         return [_problem("unknown_outcome", "must be exists, removed or incomplete", "outcome")]
     errors: list[InitErrorDetails] = []
+    if "retraction" in value and value["retraction"] not in RETRACTION_STATUSES:
+        errors.append(_problem("unknown_retraction", "must be a retraction status", "retraction"))
     incomplete = (status, reason) == (EventStatus.ERROR, EXISTENCE_INCOMPLETE)
     finished = (status, reason) == (EventStatus.OK, None)
     if (outcome == "incomplete" and not incomplete) or (outcome != "incomplete" and not finished):

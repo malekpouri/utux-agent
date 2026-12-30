@@ -6,6 +6,7 @@ text where it may. It knows nothing about claims, projects or the cache:
 the core logs every call and keeps results in the shared cache.
 """
 
+from enum import StrEnum
 from typing import Annotated, Protocol, Self, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -28,11 +29,26 @@ class _Value(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class RetractionStatus(StrEnum):
+    """What a source says of a work's retraction (ADR-0017, amended).
+
+    `retracted` covers a withdrawal and a removal of the work as well.
+    `retraction_notice` is the text that retracts another work.
+    `not_retracted` means that the source keeps retractions and has none for
+    the work. `not_known` means that it gives no such answer.
+    """
+
+    RETRACTED = "retracted"
+    RETRACTION_NOTICE = "retraction_notice"
+    NOT_RETRACTED = "not_retracted"
+    NOT_KNOWN = "not_known"
+
+
 class WorkMetadata(_Value):
     """What a source knows about a work: its identifier and bibliographic metadata.
 
-    A field the source does not give is null, or empty for the authors. It
-    is never guessed.
+    A field the source does not give is null, or empty for the authors, and
+    `retraction` is then `not_known`. It is never guessed.
     """
 
     identifier: SourceIdentifier
@@ -41,6 +57,7 @@ class WorkMetadata(_Value):
     year: Annotated[int, Field(ge=1000, le=2999, strict=True)] | None = None
     venue: NonEmptyText | None = None
     url: Annotated[str, Field(pattern=r"^https?://[^\s/]+\S*$", strict=True)] | None = None
+    retraction: RetractionStatus = RetractionStatus.NOT_KNOWN
 
 
 class FetchedSource(_Value):

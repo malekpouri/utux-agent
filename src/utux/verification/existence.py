@@ -23,8 +23,14 @@ was unavailable, rate limited or gave an invalid answer, and none said the
 work does not exist, the check is incomplete: the reference is kept, and its
 claims stay `unverified`, the operational state of RFC-002 section 3. A
 reference is removed only when a rule failed.
+
+**A retracted work exists.** The result carries what the service says of a
+retraction, and the status changes no rule (ADR-0016, amended). For a work
+that is retracted, the mark a publisher puts before its title is left out of
+rule 2.
 """
 
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,7 +39,7 @@ from typing import Protocol
 
 from utux.errors import LiteratureNotFoundError, LiteratureSourceError
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import WorkMetadata
+from utux.interfaces.literature_source import RetractionStatus, WorkMetadata
 from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.schemas.source_record import Author
 from utux.sources.calls import SYSTEM_ACTOR
@@ -50,6 +56,15 @@ ROUTES: Mapping[str, tuple[str, ...]] = {
     "pmid": ("pubmed", "openalex"),
 }
 """The services that resolve each identifier scheme, in order."""
+
+RETRACTION_ROUTES: Mapping[str, tuple[str, ...]] = {"pmid": ("openalex",)}
+"""The services asked for the retraction status when the resolver does not give one.
+Crossref always gives one, and no service here resolves an arXiv id for it."""
+
+_RETRACTION_MARK = re.compile(
+    r"^\W*(?:retracted|withdrawn|removed)(?:\s+(?:article|paper))?\s*[:\]]\s*", re.IGNORECASE
+)
+"""What a publisher puts before the title of a retracted work, such as `RETRACTED: `."""
 
 
 class ExistenceReason(StrEnum):
@@ -98,7 +113,8 @@ class ExistenceResult:
 
     `exists` is None, with `incomplete` true and `incomplete_reason`
     `existence_check_incomplete`, when no service could answer.
-    `resolved_by` names the service whose record was compared.
+    `resolved_by` names the service whose record was compared, and
+    `retraction` is what is known of the work's retraction.
     """
 
     key: str
@@ -106,6 +122,7 @@ class ExistenceResult:
     reasons: tuple[ExistenceReason, ...]
     resolved_by: str | None
     incomplete: bool = False
+    retraction: RetractionStatus = RetractionStatus.NOT_KNOWN
 
     @property
     def incomplete_reason(self) -> str | None:
@@ -209,10 +226,11 @@ def first_author_matches(family: str, author: Author) -> bool:
 def check_reference(reference: Reference, work: WorkMetadata) -> ExistenceResult:
     """Apply rules 2 to 4 to a reference and the work its identifier resolved to."""
     reasons: list[ExistenceReason] = []
-    if (
-        reference.title is None
-        or work.title is None
-        or title_similarity(reference.title, work.title) < TITLE_SIMILARITY
+    titles = [] if work.title is None else [work.title]
+    if work.retraction is RetractionStatus.RETRACTED:
+        titles += [_RETRACTION_MARK.sub("", title) for title in titles]
+    if reference.title is None or not any(
+        title_similarity(reference.title, title) >= TITLE_SIMILARITY for title in titles
     ):
         reasons.append(ExistenceReason.TITLE_MISMATCH)
     if (
@@ -228,6 +246,23 @@ def check_reference(reference: Reference, work: WorkMetadata) -> ExistenceResult
     ):
         reasons.append(ExistenceReason.YEAR_MISMATCH)
     return ExistenceResult(reference.key, not reasons, tuple(reasons), None)
+
+
+def _retraction(
+    identifier: str, names: Sequence[str], sources: Mapping[str, Resolver]
+) -> RetractionStatus:
+    """The first known status the named services give; a failure leaves it not known."""
+    for name in names:
+        source = sources.get(name)
+        if source is None:
+            continue
+        try:
+            status = source.resolve(identifier).retraction
+        except LiteratureSourceError:
+            continue
+        if status is not RetractionStatus.NOT_KNOWN:
+            return status
+    return RetractionStatus.NOT_KNOWN
 
 
 def resolve_reference(reference: Reference, sources: Mapping[str, Resolver]) -> ExistenceResult:
@@ -252,7 +287,11 @@ def resolve_reference(reference: Reference, sources: Mapping[str, Resolver]) -> 
             failed = True
             continue
         result = check_reference(reference, work)
-        return ExistenceResult(result.key, result.exists, result.reasons, name)
+        status = work.retraction
+        if status is RetractionStatus.NOT_KNOWN:
+            others = [n for n in RETRACTION_ROUTES.get(scheme, ()) if n != name]
+            status = _retraction(reference.identifier, others, sources)
+        return ExistenceResult(result.key, result.exists, result.reasons, name, retraction=status)
     if failed:
         return ExistenceResult(reference.key, None, (), None, incomplete=True)
     return ExistenceResult(reference.key, False, (ExistenceReason.NOT_FOUND,), None)
@@ -346,6 +385,7 @@ def record_bibliography_check(
                     "outcome": result.outcome,
                     "reasons": " ".join(r.value for r in result.reasons) or None,
                     "resolved_by": result.resolved_by,
+                    "retraction": result.retraction.value,
                 },
             )
         )

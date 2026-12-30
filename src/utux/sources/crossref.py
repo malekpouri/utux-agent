@@ -30,7 +30,12 @@ from urllib.parse import quote, urlencode
 from pydantic import ValidationError
 
 from utux.errors import LiteratureInvalidResponseError, LiteratureNotFoundError
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata, check_search
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    RetractionStatus,
+    WorkMetadata,
+    check_search,
+)
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.source_record import Author, SourceVersion
 from utux.sources.http import HttpClient, Transport, urllib_transport
@@ -111,6 +116,34 @@ def _licence(work: Mapping[str, Any]) -> str | None:
     return None
 
 
+_RETRACTING = frozenset({"retraction", "withdrawal", "removal"})
+"""The update types that take a work back. A correction, an expression of
+concern and a partial retraction leave it standing."""
+
+
+def _retraction(work: Mapping[str, Any]) -> RetractionStatus:
+    """What Crossref says of a retraction, from publishers and Retraction Watch.
+
+    The retracted work names its notice in `updated-by`, and the notice
+    names the work in `update-to`. A publisher may retract a work under the
+    work's own DOI, which is then no separate notice.
+    """
+
+    def targets(key: str) -> set[str]:
+        updates = work.get(key) or []
+        if not isinstance(updates, list) or not all(isinstance(u, Mapping) for u in updates):
+            raise ValueError(key)
+        return {str(u.get("DOI")).casefold() for u in updates if u.get("type") in _RETRACTING}
+
+    try:
+        retracted_by, retracts = targets("updated-by"), targets("update-to")
+    except ValueError:
+        return RetractionStatus.NOT_KNOWN
+    if retracted_by or str(work.get("DOI")).casefold() in retracts:
+        return RetractionStatus.RETRACTED
+    return RetractionStatus.RETRACTION_NOTICE if retracts else RetractionStatus.NOT_RETRACTED
+
+
 def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMetadata:
     doi = _text(work.get("DOI"))
     authors = [_author(entry) for entry in work.get("author") or []]
@@ -122,6 +155,7 @@ def _metadata(work: Mapping[str, Any], identifier: str | None = None) -> WorkMet
             year=_year(work),
             venue=_text(work.get("container-title")),
             url=f"https://doi.org/{doi}" if doi else None,
+            retraction=_retraction(work),
         )
     except ValidationError as error:
         raise LiteratureInvalidResponseError(

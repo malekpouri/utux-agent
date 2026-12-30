@@ -109,6 +109,31 @@ Amended at the maintainer's decisions in the review of M2-06 (pull request
   `existence_check_incomplete`, which is never one of the four codes of a
   failed rule.
 
+### Retracted works, 2026-12-29
+
+Amended at the maintainer's decision after the second live run of M3-08, which
+read a retraction note as an ordinary work whose reference exists.
+
+- **Existence does not change.** A retracted work exists, and its reference
+  stays in the bibliography. The check also reports what the service says of a
+  retraction (ADR-0017): `retracted`, `retraction_notice`, `not_retracted` or
+  `not_known`. When PubMed does not say, OpenAlex is asked.
+- **A claim that cites a retracted work cannot become `verified` by itself.** It
+  is `unverified` with the reason `retracted_source`, whatever the support
+  check finds. Steps S1 to S6 of RFC-001 do not change: they run, and their
+  evidence is kept for a person to read.
+- **A person may accept such a claim** with `utux review`, since citing a
+  retracted work can be deliberate. Later runs keep that decision while the
+  claim, its sources and the retraction stay the same. An acceptance given
+  before the retraction was known does not count.
+- **A retraction notice** is named in the report and changes no status: citing
+  it is how a text says that a work was retracted.
+- **`not_known`** is shown in the report and changes no status.
+- **Titles.** Publishers put a mark such as "RETRACTED: " before the title of a
+  retracted work. For a work the service says is retracted, rule 2 also compares
+  the title without that mark. Otherwise a real reference would be removed
+  as `title_mismatch`, and its retraction would not be seen.
+
 ## Sources
 
 - `docs/spec.md`, section 8 ("Verification checks", citation existence).

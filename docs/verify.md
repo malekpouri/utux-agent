@@ -60,6 +60,14 @@ a reference that failed the existence check, or that could not be resolved
 or fetched, is `unverified`, and no model is asked about it (spec
 section 8).
 
+**A retracted work** exists and is fetched, but a claim that cites it is
+`unverified` with the reason `retracted_source`, whatever the support check
+finds. The command names the retracted works. The claim waits for a person, who
+sees its evidence and may accept it with `utux review`, since citing a
+retracted work can be deliberate
+([Retracted works](citation-existence.md#retracted-works)). A decision that
+needs evidence is refused for a claim that has none in the ledger.
+
 ## The cost estimate
 
 In the document mode, before the first model call, the command estimates
@@ -134,7 +142,8 @@ It states:
 - what was checked, when, and the support check's run;
 - the counts per status, and the claims waiting for human review;
 - each reference: exists, removed with its reasons, not checked
-  (`existence_check_incomplete`), not fetched, or metadata only;
+  (`existence_check_incomplete`), not fetched, or metadata only, and
+  whether it is retracted, a retraction notice, or of unknown status;
 - each literature claim, with its reasons and evidence quotes;
 - each result claim, and the untraced numbers;
 - the limitations: how many stored sources are abstracts only, that

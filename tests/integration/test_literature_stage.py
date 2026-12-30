@@ -43,8 +43,10 @@ from utux.errors import (
     LiteratureUnavailableError,
     RunPausedError,
     RunRefusedError,
+    SourceStoreError,
 )
 from utux.events.log import EventLog
+from utux.interfaces.literature_source import RetractionStatus
 from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState
 from utux.schemas.common import Stage
@@ -473,6 +475,69 @@ def test_unread_works_that_may_be_close_are_named_everywhere(project: Path) -> N
     (told,) = shown
     for text in (_literature(project), status, told):
         assert named in text
+
+
+@pytest.mark.parametrize("status", ["retracted", "retraction_notice"])
+@pytest.mark.parametrize("known_by", ["openalex", "crossref"])
+def test_a_retracted_work_or_notice_is_left_out(project: Path, status: str, known_by: str) -> None:
+    gone = work(7, retraction=RetractionStatus(status))
+    # When OpenAlex does not know it, Crossref is asked before the work is read.
+    found = gone if known_by == "openalex" else work(7)
+    provider = _run(
+        project,
+        _ideas(),
+        _critique(),
+        *CLEAR,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=scripted_sources((*WORKS, found), (*WORKS, gone)),
+    )
+    search = _search(project)
+    assert [w.not_read_reason for w in search.works] == [None] * 6 + [status]
+    assert (search.works[6].source_id, search.works[6].judgement) == (None, None)
+    (asked,) = _provider(provider).of("literature_judge")
+    assert "table number 7" not in asked.messages[-1].content
+    assert "w7" not in (project / "references.bib").read_text(encoding="utf-8")
+    text = _literature(project)
+    assert f"not read: {status}" in text
+    assert "1 retracted work or retraction notice was left out" in text
+    with pytest.raises(SourceStoreError):
+        read_source(project, "doi:10.0000/w7")
+
+
+def test_retracted_works_leave_too_few_to_judge(project: Path) -> None:
+    gone = tuple(work(n, retraction=RetractionStatus.RETRACTED) for n in range(5, 9))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        QUERY,
+        judge(4),
+        review(),
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=scripted_sources((*WORKS[:4], *gone)),
+    )
+    assert _search(project).verdict is Verdict.TOO_FEW_READ
+
+
+def test_when_crossref_is_down_openalex_decides_and_nothing_uncited_enters(project: Path) -> None:
+    down = ScriptedLiteratureSource(
+        (),
+        every_call=ScriptedWork.failing(LiteratureUnavailableError("synthetic")),
+        name="crossref",
+    )
+    gone = work(7, retraction=RetractionStatus.RETRACTED)
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *CLEAR,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=scripted_sources((*WORKS, gone)) | {"crossref": down},
+    )
+    assert _search(project).works[6].not_read_reason == "retracted"
 
 
 def test_titles_are_judged_when_no_work_could_be_read(project: Path) -> None:

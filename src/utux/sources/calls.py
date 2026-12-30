@@ -6,11 +6,16 @@ search, only the hash of the query, the status with its reason, the
 duration, and whether the shared cache answered. A result is kept in the
 machine-wide cache (`utux.sources.cache`), so that the same call from any
 project is answered without the network; a failure is never kept.
+
+**A resolved record is kept for one day** (UTC), as a work can be retracted at
+any time. In an outage an older record still answers, since that a work
+exists does not change, but its `not_retracted` becomes `not_known`.
 """
 
 import json
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import TypeVar
 
 from pydantic import BaseModel, TypeAdapter
@@ -24,7 +29,12 @@ from utux.errors import (
     LiteratureUnavailableError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import FetchedSource, LiteratureSource, WorkMetadata
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    LiteratureSource,
+    RetractionStatus,
+    WorkMetadata,
+)
 from utux.schemas.common import Scalar, Stage
 from utux.schemas.event import EventStatus, EventType, NewEvent
 from utux.schemas.project_config import DataPolicy
@@ -54,6 +64,10 @@ def literature_reason(error: LiteratureSourceError) -> str:
     return "literature_error"
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 class LoggedLiteratureSource:
     """A literature source whose every call is logged and cached."""
 
@@ -64,6 +78,7 @@ class LoggedLiteratureSource:
         cache: ContentCache | None = None,
         *,
         policy: DataPolicy,
+        clock: Callable[[], datetime] = _now,
     ) -> None:
         """Log the calls of `source` to `log`, keeping results in `cache` if given.
 
@@ -74,6 +89,11 @@ class LoggedLiteratureSource:
         self._source = source
         self._cache = cache
         self._policy = policy
+        self._clock = clock
+
+    def _request(self, operation: str, asked: str, detail: str = "") -> str:
+        """The cache key: what changes the answer, such as a search's limit."""
+        return f"literature {self._source.name} {operation} {detail}{asked}"
 
     def _call(
         self,
@@ -95,8 +115,7 @@ class LoggedLiteratureSource:
             "query_hash": hash_bytes(asked.encode("utf-8")) if search else None,
             "cache_hit": False,
         }
-        # The cache key holds what changes the answer, such as a search's limit.
-        request = f"literature {self._source.name} {operation} {detail}{asked}"
+        request = self._request(operation, asked, detail)
         started = time.monotonic()
 
         def log(status: EventStatus, reason: str | None) -> None:
@@ -176,16 +195,37 @@ class LoggedLiteratureSource:
     def resolve(
         self, identifier: str, *, run_id: str | None = None, stage: Stage | None = None
     ) -> WorkMetadata:
-        """Resolve, logged by the identifier."""
-        return self._call(
-            "resolve",
-            identifier,
-            lambda: self._source.resolve(identifier),
-            _dump,
-            WorkMetadata.model_validate_json,
-            run_id=run_id,
-            stage=stage,
-        )
+        """Resolve, logged by the identifier. An answer is kept for the day (UTC)."""
+        older = self._request("resolve", identifier)
+
+        def ask() -> WorkMetadata:
+            work = self._source.resolve(identifier)
+            if self._cache is not None:
+                self._cache.put_response(older, _dump(work))
+            return work
+
+        def call(run: Callable[[], WorkMetadata], detail: str) -> WorkMetadata:
+            return self._call(
+                "resolve",
+                identifier,
+                run,
+                _dump,
+                WorkMetadata.model_validate_json,
+                run_id=run_id,
+                stage=stage,
+                detail=detail,
+            )
+
+        day = self._clock().astimezone(UTC).date().isoformat()
+        try:
+            return call(ask, f"on={day} ")
+        except (LiteratureUnavailableError, LiteratureRateLimitError):
+            if self._cache is None or self._cache.get_response(older) is None:
+                raise
+            work = call(ask, "")
+        if work.retraction is RetractionStatus.NOT_RETRACTED:
+            return work.model_copy(update={"retraction": RetractionStatus.NOT_KNOWN})
+        return work
 
 
 def _dump(result: BaseModel) -> bytes:

@@ -324,6 +324,7 @@ def test_each_reference_check_is_a_verification_result_event(tmp_path: Path) -> 
                 "outcome": "exists",
                 "reasons": None,
                 "resolved_by": "crossref",
+                "retraction": "not_known",
             },
         ),
         (
@@ -335,6 +336,7 @@ def test_each_reference_check_is_a_verification_result_event(tmp_path: Path) -> 
                 "outcome": "removed",
                 "reasons": "not_found",
                 "resolved_by": None,
+                "retraction": "not_known",
             },
         ),
         (
@@ -346,6 +348,7 @@ def test_each_reference_check_is_a_verification_result_event(tmp_path: Path) -> 
                 "outcome": "removed",
                 "reasons": "title_mismatch year_mismatch",
                 "resolved_by": "crossref",
+                "retraction": "not_known",
             },
         ),
         (
@@ -357,6 +360,7 @@ def test_each_reference_check_is_a_verification_result_event(tmp_path: Path) -> 
                 "outcome": "incomplete",
                 "reasons": None,
                 "resolved_by": None,
+                "retraction": "not_known",
             },
         ),
     ]

@@ -18,12 +18,17 @@ Any method can also raise `LiteratureUnavailableError` (retryable),
 
 **Identifiers carry their scheme**: `doi:…`, `arxiv:…`, `pmid:…`.
 
-**`WorkMetadata`** holds `identifier`, `title`, `authors`, `year`, `venue`
-and `url`. Each author has a `family` and a `given` name where the service
+**`WorkMetadata`** holds `identifier`, `title`, `authors`, `year`, `venue`,
+`url` and `retraction`. Each author has a `family` and a `given` name where the service
 gives them separately, or a `display_name`, the whole name, which is never
 split; at least one of `family` and `display_name` (ADR-0017, amended in
 M2-06). What the source does not
 give is null, or empty for the authors; it is never guessed.
+
+**`retraction`** is `retracted` (also withdrawn or removed),
+`retraction_notice`, `not_retracted` or `not_known`, the default. A source
+without a reliable signal, such as arXiv, says `not_known`. What each source's
+answer rests on is in ADR-0017.
 
 **`FetchedSource`** holds `metadata`, `text`, `checked_text` (`abstract` or
 `full_text`), `source_version`, `licence` and `extraction_method`. The text,
@@ -48,6 +53,9 @@ wraps it:
 - results are kept in the machine-wide cache ([Stored sources and the
   cache](sources.md)), so the same call from any project is answered without
   the network, and the event says so (`cache_hit`). A failure is never kept.
+  An answer to `resolve` is kept for one day (UTC), since a work can be
+  retracted at any time. In an outage an older one is used, with
+  `not_retracted` made `not_known`.
   The searches of [the literature review](literature-review.md) do not use the
   cache, so that their date is the date of the search.
 

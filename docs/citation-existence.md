@@ -70,6 +70,22 @@ reference ([The event log](event-log.md)): status `ok` with the outcome
 reference. Their status becomes `unverified` (specification section 8), the
 operational state of RFC-002 section 3.
 
+## Retracted works
+
+A retracted work exists, so its reference is kept. The result also gives what
+the service says of a retraction (ADR-0016, amended;
+[The `LiteratureSource` interface](literature-source.md)):
+
+| Status | In `verification.md` | Claims that cite it |
+| --- | --- | --- |
+| `retracted` | named, and listed in the summary | `unverified` with `retracted_source`, until a person accepts them |
+| `retraction_notice` | named as a notice | no effect |
+| `not_retracted` | nothing | no effect |
+| `not_known` | "retraction status not known" | no effect |
+
+For a retracted work, rule 2 also compares the service's title without a
+leading mark such as "RETRACTED: ".
+
 References come in as `Reference` records: key, identifier, title, the first
 author's family name and year. Reading them from a BibTeX file belongs to
 `utux verify` (M2-16).
