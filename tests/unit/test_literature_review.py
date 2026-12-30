@@ -62,6 +62,7 @@ def _work(
     data: str = "not_stated",
     read: bool = True,
     may_be_close: bool = False,
+    left_out: str | None = None,
 ) -> Any:
     """A found work; `shares` holds q and a for the same question and approach, Q and A
     for ones that are not stated."""
@@ -78,9 +79,9 @@ def _work(
         "title": f"Synthetic work {number}",
         "year": 2020,
         "source_id": f"doi:10.0000/w{number}" if read else None,
-        "not_read_reason": None if read else "no_abstract",
+        "not_read_reason": None if read else left_out or "no_abstract",
         "judgement": judgement if read else None,
-        "may_be_close": None if read else may_be_close,
+        "may_be_close": None if read or left_out else may_be_close,
     }
 
 
@@ -168,6 +169,22 @@ def test_a_work_not_read_that_may_be_close_is_named_and_changes_no_score() -> No
     assert "Not read, but may be close by title: Synthetic work 8 (doi:10.0000/w8)" in text
     assert "Synthetic work 9" not in text
     assert "may be close" not in novelty_text(_search(read))
+
+
+def test_retracted_works_and_notices_do_not_count_and_are_named_as_left_out() -> None:
+    gone = [
+        _work(8, read=False, left_out="retracted"),
+        _work(9, read=False, left_out="retraction_notice"),
+    ]
+    # Four works read are too few, however many retracted ones were found.
+    search = _search([_work(n) for n in range(1, 5)] + gone)
+    assert search.verdict is Verdict.TOO_FEW_READ
+    text = novelty_text(search)
+    assert "2 retracted works or retraction notices were left out" in text
+    assert "found but not read" not in text
+    search = _search([_work(n) for n in range(1, 8)] + gone[:1])
+    assert search.score == 2
+    assert "1 retracted work or retraction notice was left out" in novelty_text(search)
 
 
 def test_the_works_whose_abstract_settles_nothing_are_counted() -> None:
