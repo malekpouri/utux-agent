@@ -18,6 +18,7 @@ from workflow_scripts import (
 
 from utux.core.workflow import run_workflow
 from utux.events.log import EventLog
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
@@ -48,10 +49,10 @@ def _calls(project: Path, run_id: str) -> list[Event]:
 
 def test_the_second_run_of_unchanged_steps_is_served_from_the_cache(project: Path) -> None:
     first_services = services(project, cost_usd=0.01)
-    first = run_workflow(project, first_services)
+    first = run_workflow(project, first_services, from_stage=Stage.METHODOLOGY)
     assert all(e.data.get("cached") is None for e in _calls(project, first.run_id))
     second_services = services(project, (METHOD, CODE), cost_usd=0.01)
-    second = run_workflow(project, second_services)
+    second = run_workflow(project, second_services, from_stage=Stage.METHODOLOGY)
     by_actor = {e.actor: e for e in _calls(project, second.run_id)}
     # The methodologist and the implementer are asked exactly what they were asked before.
     for actor in ("agent:methodologist", "agent:implementer"):
@@ -73,9 +74,9 @@ def test_an_answer_that_failed_its_check_is_asked_again_on_the_next_run(project:
 
     bad = Raw("methodologist", json.dumps({"steps": []}))
     with pytest.raises(AgentOutputError):
-        run_workflow(project, services(project, (bad, bad)))
+        run_workflow(project, services(project, (bad, bad)), from_stage=Stage.METHODOLOGY)
     again = services(project)
-    outcome = run_workflow(project, again)
+    outcome = run_workflow(project, again, from_stage=Stage.METHODOLOGY)
     provider = again.provider
     assert isinstance(provider, RoleScriptedProvider)
     assert len(provider.of("methodologist")) == 1

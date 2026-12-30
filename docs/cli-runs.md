@@ -19,9 +19,9 @@ utux run [DIR] [--from STAGE] [--to STAGE] [--supplied PATH]... [--by ID]
 
 Without `--from`, `utux run` resumes the last run if it is unfinished, and
 otherwise starts a new one at the stage the project's files ask for
-([Where a run starts](run.md#where-a-run-starts)). The stages of a run are `methodology`,
-`implementation` and `experiment`; the analysis and the check after it
-belong to `experiment`.
+([Where a run starts](run.md#where-a-run-starts)). The stages of a run are `ideation`,
+`literature`, `methodology`, `implementation` and `experiment`; the analysis
+and the check after it belong to `experiment`.
 
 - `--to STAGE` stops the run after that stage. It is not finished, and a
   later `utux run` continues it. A run already past the stage is refused.
@@ -29,8 +29,10 @@ belong to `experiment`.
 - `--from STAGE` starts a new run at that stage, whatever the state of the
   last run; an unfinished one is left as it is, and a later `utux run`
   resumes the new one. The stage works from the current versions of the
-  files the earlier stages made: `method.md` for `implementation`, and
-  `method.md` and `code/main.py` for `experiment`. A missing file, or a
+  files the earlier stages made: the idea for `literature`, `method.md` for
+  `implementation`, and `method.md` and `code/main.py` for `experiment`.
+  `--from methodology` skips stages 1 and 2: it needs none of their files,
+  and uses those there are. A missing file, or a
   stale one, is refused before anything is written; a file
   changed by hand since its version is first recorded as a new version made
   by `human:unknown`, as on resume.
@@ -41,7 +43,7 @@ belong to `experiment`.
   `literature.md`, `method.md` or `code/main.py`, and is refused for a file
   that does not exist or is not in doubt. `--by` alone confirms nothing.
 - `--by ID` is your id, recorded as `human:<id>` on the files you supplied
-  by hand. It is your login name by default. It is not used when a run
+  by hand and on `inputs/hypothesis.md`. It is your login name by default. It is not used when a run
   resumes, or when you supplied no file.
 
 Before a new run starts, the command prints its first stage, the stages it
@@ -54,8 +56,35 @@ Recorded as human:jane: method.md (method-v001)
 
 ```text
 First stage: methodology (entry stage: literature).
-Not run: literature (not part of utux run yet): novelty is not tested.
+Not run: literature: novelty is not tested.
 ```
+
+When the run goes back to an earlier stage, a line says so, with the evidence:
+
+```text
+Route back from experiment to implementation (1 of at most 2): the code did not run to its end. Evidence: run r001 ended with exit status 1
+```
+
+At the idea gate, `utux run` and `utux status` show your question beside the
+title of the chosen idea, so that you see when the idea asks something else.
+
+Before a run that starts at `ideation` or `literature`, it also says what these
+stages send and may cost, and how to skip them. Nothing is sent before this:
+
+```text
+First stage: ideation (entry stage: ideation).
+Stage 2 will send search queries, written from your files, to OpenAlex and arXiv, and ask Crossref about the works found, by DOI.
+Estimate of ideation and literature: up to 12 model calls, at most 48 with re-asks and escalations (unknown price for anthropic/claude-sonnet-5.6, openai/gpt-6.2-sol). This is an estimate.
+To skip stages 1 and 2, run: utux run DIR --from methodology
+Code: utux 0.1.0, commit 0123456789ab, clean. Recorded in .utux/run-records/e-000004.json.
+```
+
+The estimate is for one pass; a route back to ideation adds another. The price
+is unknown until each model has a past call in the project. Under the data
+policy `local_only` the second line says that no search is made. The last line
+names the utux code of the run and, if its tree has changes, up to five of the
+changed files
+([The run record](run.md#the-run-record)).
 
 Before a resumed run replaces a file that has no record, it says so and
 names the command that uses the file instead; when it replaces one, it
@@ -73,14 +102,16 @@ The command prints how the run ended and the known cost against the budget:
   request and the command to answer it, `utux approve DIR a-000001
   approve|reject|edit [--feedback TEXT]`.
 - a rejected budget or retry pause stops the run for good; the command
-  fails and suggests `utux run DIR --from methodology`.
+  fails and suggests `utux run DIR --from STAGE`.
 
 Any other failure prints `error: ...`. The exit status is 0 when the run
 completed (finished, or stopped after `--to` as asked), 1 on an error, and 3
 when it paused for an approval ([How a run works](run.md#exit-status)).
 
 `utux run` uses the provider of the project's profile, the Docker sandbox,
-and the image and prompts of the project's domain pack. In M1 the packs are
+and the image and prompts of the project's domain pack. The literature review
+searches OpenAlex and arXiv and asks Crossref about references
+([The data policy](data-policy.md)). The packs are
 the `packs/` directory of the utux source tree, so `utux run` works from a
 checkout of the repository installed with `uv sync`. The pack's image must
 be built and recorded (`utux image build`), and Docker must be reachable:

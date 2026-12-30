@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "approval_id": "a-000001",
+  "kind": "artifact",
+  "gate": "method",
+  "artifact_id": "method-v001",
+  "content_hash": "sha256:fdb476ad95f780168041cd33dcfafc3d515eb5d877c5d5852f7e0753a5a78067",
+  "path": "method.md",
+  "stage": null,
+  "refused_event_id": null,
+  "execution": null,
+  "requested_by": "system:utux",
+  "requested_at": "2026-12-30T04:59:38Z"
+}

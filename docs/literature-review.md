@@ -3,9 +3,8 @@
 Task M3-08. The stage searches for works close to the project's idea, judges
 those whose abstract it could read, and writes what they say with their
 passages. It is the node `literature` of [the run](run.md), with the rules in
-`utux.core.literature`. Until M3-09 it runs only through
-`run_workflow(from_stage=Stage.LITERATURE)` or after the ideation, not from
-`utux run`.
+`utux.core.literature`. `utux run` starts there when the project has a
+hypothesis, and reaches it after the ideation when it has a question.
 
 | File | Holds |
 | --- | --- |
@@ -41,8 +40,13 @@ made by the person, so that approvals and staleness can name its version.
 2. **Queries.** The query writer writes one to four, each with the idea's
    specific methods or its specific question.
 3. **Searches.** Each query asks OpenAlex and arXiv for ten works. Searches do
-   not use the cache, so the date shown is the date of the search. A failed
-   search is recorded with its reason. If every search fails, the stage fails
+   not use the cache, so the date shown is the date of the search. A source
+   tries each call up to three times, with waits, after a rate limit, a server
+   error or a network failure. The searches that failed all the same are made
+   once more after all the others, 30 seconds later and before the works are
+   judged. The last try is the one shown; the event log has both. A search that
+   still failed is recorded with its reason, and the novelty text names the
+   source and the reason. If every search fails, the stage fails
    (`literature_search_failed`) and the next `utux run` searches again.
 4. **Reading.** The same work found twice is one work: by DOI, by arXiv id, or
    by title and year. A retracted work or a retraction notice is left out:

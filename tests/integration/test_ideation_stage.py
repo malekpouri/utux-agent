@@ -1,7 +1,7 @@
 """M3-07: stage 1 in the graph, and the idea gate.
 
-Until M3-09 `utux run` starts at the methodology, so these runs start at
-stage 1 through the library. The model is scripted by role, nothing is
+These runs start at stage 1 through the library; `test_run_from_ideation.py`
+runs all five stages with `utux run`. The model is scripted by role, nothing is
 executed, and every idea is synthetic.
 """
 
@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 from literature_scripts import CLEAR, scripted_sources
-from typer.testing import CliRunner
 from workflow_scripts import (
     CODE,
     METHOD,
@@ -26,7 +25,6 @@ from workflow_scripts import (
 )
 from workflow_scripts import services as _scripted_services
 
-from utux.cli import app
 from utux.core.approvals import answer_approval
 from utux.core.workflow import WorkflowServices, resume_workflow, run_workflow
 from utux.errors import AgentOutputError, RunPausedError
@@ -346,8 +344,7 @@ def test_a_supplied_idea_passes_the_same_gate(project: Path) -> None:
 
 
 def test_a_run_without_an_idea_has_no_idea_gate(project: Path) -> None:
-    # Until M3-09 a question starts at the methodology.
-    assert run_workflow(project, services(project)).finished
+    assert run_workflow(project, services(project), from_stage=Stage.METHODOLOGY).finished
     assert _events(project, EventType.APPROVAL_REQUESTED) == []
 
 
@@ -370,9 +367,3 @@ def test_a_half_moved_idea_is_in_doubt_and_the_resumed_run_writes_it_again(proje
     assert [w.code for w in validate_project(project).warnings] == ["file_in_doubt"]
     resume_workflow(project, services(project))
     assert _sidecar(project, "idea-v001").created_by == "agent:ideator"
-
-
-def test_the_command_line_does_not_start_at_ideation_yet(project: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(project), "--from", "ideation"])
-    assert result.exit_code == 1
-    assert "methodology, implementation and experiment" in result.output

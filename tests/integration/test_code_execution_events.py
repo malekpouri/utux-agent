@@ -24,7 +24,7 @@ from utux.core.workflow import run_workflow
 from utux.errors import ExecutorError, ExecutorUnavailableError
 from utux.events.log import EventLog
 from utux.executors.scripted import ScriptedRun, ScriptedUnavailable
-from utux.schemas.common import LimitKind
+from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_bytes, hash_file
@@ -54,7 +54,9 @@ def _executions(project: Path) -> list[Event]:
 
 
 def test_a_run_writes_one_code_execution_event_with_its_hashes(project: Path) -> None:
-    outcome = run_workflow(project, services(project, executions=[PASSED]))
+    outcome = run_workflow(
+        project, services(project, executions=[PASSED]), from_stage=Stage.METHODOLOGY
+    )
     (event,) = _executions(project)
     assert (event.status, event.status_reason) == (EventStatus.OK, None)
     assert event.stage is not None
@@ -83,7 +85,7 @@ def test_the_event_is_written_before_the_run_is_recorded(
         return record_run(*arguments, **keywords)  # type: ignore[arg-type]
 
     monkeypatch.setattr(workflow, "record_run", recording)
-    run_workflow(project, services(project, executions=[PASSED]))
+    run_workflow(project, services(project, executions=[PASSED]), from_stage=Stage.METHODOLOGY)
     assert seen == [1]
 
 
@@ -101,7 +103,11 @@ def test_a_failed_run_is_an_error_with_its_reason(
     project: Path, run: ScriptedRun, reason: str
 ) -> None:
     # The failed run is routed back; the second run passes.
-    run_workflow(project, services(project, (METHOD, CODE, CODE), executions=[run, PASSED]))
+    run_workflow(
+        project,
+        services(project, (METHOD, CODE, CODE), executions=[run, PASSED]),
+        from_stage=Stage.METHODOLOGY,
+    )
     failed, passed = _executions(project)
     assert (failed.status, failed.status_reason) == (EventStatus.ERROR, reason)
     assert failed.data["exit_status"] == run.exit_status
@@ -113,7 +119,11 @@ def test_a_failed_run_is_an_error_with_its_reason(
 
 def test_a_run_that_cannot_start_for_want_of_an_executor_is_recorded(project: Path) -> None:
     with pytest.raises(ExecutorUnavailableError):
-        run_workflow(project, services(project, executions=[ScriptedUnavailable()]))
+        run_workflow(
+            project,
+            services(project, executions=[ScriptedUnavailable()]),
+            from_stage=Stage.METHODOLOGY,
+        )
     (event,) = _executions(project)
     assert (event.status, event.status_reason) == (EventStatus.ERROR, "executor_unavailable")
     assert event.data == {
@@ -136,7 +146,7 @@ def test_a_run_whose_image_is_not_the_recorded_one_is_refused_and_recorded(
     run_services = services(project, executions=[PASSED])
     run_services.image_directory = image
     with pytest.raises(ExecutorError, match="recorded"):
-        run_workflow(project, run_services)
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (event,) = _executions(project)
     assert (event.status, event.status_reason) == (EventStatus.ERROR, "image_mismatch")
     assert not (project / "runs" / "r001").exists()
@@ -146,7 +156,7 @@ def test_a_run_whose_image_is_not_the_recorded_one_is_refused_and_recorded(
 
 
 def test_validate_reports_a_manifest_without_its_code_execution_event(project: Path) -> None:
-    run_workflow(project, services(project, executions=[PASSED]))
+    run_workflow(project, services(project, executions=[PASSED]), from_stage=Stage.METHODOLOGY)
     copy = project / "runs" / "r002"
     shutil.copytree(project / "runs" / "r001", copy)
     manifest = json.loads((copy / "manifest.json").read_text("utf-8"))
@@ -157,7 +167,7 @@ def test_validate_reports_a_manifest_without_its_code_execution_event(project: P
 
 
 def test_validate_reports_a_manifest_with_two_code_execution_events(project: Path) -> None:
-    run_workflow(project, services(project, executions=[PASSED]))
+    run_workflow(project, services(project, executions=[PASSED]), from_stage=Stage.METHODOLOGY)
     EventLog(project / "events.jsonl").append(
         NewEvent(
             actor="system:utux",
@@ -188,7 +198,7 @@ def test_any_other_executor_error_is_recorded_as_executor_error(project: Path) -
     run_services = services(project, executions=[PASSED])
     run_services.executor = _FailingExecutor()  # type: ignore[assignment]
     with pytest.raises(ExecutorError, match="synthetic"):
-        run_workflow(project, run_services)
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (event,) = _executions(project)
     assert (event.status, event.status_reason) == (EventStatus.ERROR, "executor_error")
     assert event.data == {

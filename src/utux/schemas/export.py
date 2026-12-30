@@ -36,6 +36,7 @@ from utux.schemas.metrics import MetricsFile
 from utux.schemas.project_config import ProjectConfig
 from utux.schemas.result_record import ResultRecord
 from utux.schemas.run_manifest import RunManifest
+from utux.schemas.run_record import RunRecord
 from utux.schemas.source_record import SourceRecord
 from utux.tools.manifest import ServerManifest
 from utux.verification.record import VerificationTrace
@@ -56,6 +57,7 @@ CONTRACTS: dict[str, type[ContractDocument]] = {
     "claim_ledger_entry": ClaimLedgerEntry,
     "result_record": ResultRecord,
     "run_manifest": RunManifest,
+    "run_record": RunRecord,
     "approval_request": ApprovalRequest,
     "approval_response": ApprovalResponse,
     "source_record": SourceRecord,

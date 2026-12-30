@@ -18,10 +18,16 @@ from utux.cli.evaluate import eval_app
 from utux.cli.gold import gold_app
 from utux.cli.mcp import mcp_app
 from utux.core.approvals import answer_approval
-from utux.core.entry import NOT_IN_RUN, NOT_RUN, RunStart
+from utux.core.entry import NOT_RUN, RunStart
 from utux.core.services import services_for_run
 from utux.core.status import ProjectStatus, RunState, project_status
-from utux.core.workflow import ReplacedFile, StageEstimate, run_or_resume, run_stage
+from utux.core.workflow import (
+    EarlyStages,
+    ReplacedFile,
+    StageEstimate,
+    run_or_resume,
+    run_stage,
+)
 from utux.errors import (
     ApprovalAnswerError,
     ArtifactAcceptError,
@@ -38,6 +44,7 @@ from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.run_record import RUN_RECORDS_DIRECTORY, RunRecord
 from utux.workspace.layout import EVENT_LOG_FILE, UNRECORDED_DIRECTORY
 from utux.workspace.model_calls import ping_model
 from utux.workspace.project import init_project
@@ -417,7 +424,8 @@ def run(
         str | None,
         typer.Option(
             "--from",
-            help="Start a new run at this stage: methodology, implementation or experiment.",
+            help="Start a new run at this stage: ideation, literature, methodology, "
+            "implementation or experiment.",
         ),
     ] = None,
     to_stage: Annotated[
@@ -450,9 +458,12 @@ def run(
         services = dataclasses.replace(
             services_for_run(directory),
             start_shown=_show_start,
+            early_shown=partial(_show_early, directory),
+            record_shown=_show_record,
             replacing_shown=partial(_show_replacing, directory),
             file_kept_shown=_show_kept,
             novelty_shown=_show_novelty,
+            route_shown=typer.echo,
             estimate_shown=_show_stage_estimate,
         )
         outcome = run_or_resume(
@@ -472,9 +483,7 @@ def run(
         typer.echo(_spend(directory))
         raise typer.Exit(code=PAUSED_EXIT_STATUS) from None
     except RunRejectedError as error:
-        raise _fail(
-            error, f"Start a new run with: utux run {directory} --from methodology"
-        ) from error
+        raise _fail(error, f"Start a new run with: utux run {directory} --from STAGE") from error
     except UtuxError as error:
         raise _fail(error) from error
     if outcome.finished:
@@ -500,8 +509,8 @@ def _show_start(start: RunStart) -> None:
     entry = "none, as --from was given" if start.entry_stage is None else start.entry_stage.value
     typer.echo(f"First stage: {start.first_stage.value} (entry stage: {entry}).")
     for stage in start.skipped:
-        if stage in NOT_IN_RUN:
-            typer.echo(f"Not run: {stage.value} (not part of utux run yet): {NOT_RUN[stage]}.")
+        if stage in NOT_RUN:
+            typer.echo(f"Not run: {stage.value}: {NOT_RUN[stage]}.")
         else:
             typer.echo(f"Not run: {stage.value}: its current files are used.")
     for file in start.supplied:
@@ -511,6 +520,50 @@ def _show_start(start: RunStart) -> None:
             f"Not recorded as yours: {path}; an interrupted stage may have written it, and "
             f"this run replaces it, after copying it to {UNRECORDED_DIRECTORY}/."
         )
+
+
+_SOURCE_NAMES = {"openalex": "OpenAlex", "arxiv": "arXiv", "crossref": "Crossref"}
+
+
+def _show_early(directory: Path, early: EarlyStages) -> None:
+    """Where the searches of stages 1 and 2 go, what they may cost, and how to skip them."""
+    if early.searched:
+        searched = " and ".join(_SOURCE_NAMES.get(n, n) for n in early.searched)
+        line = f"Stage 2 will send search queries, written from your files, to {searched}"
+        if early.resolved:
+            resolved = " and ".join(_SOURCE_NAMES.get(n, n) for n in early.resolved)
+            line += f", and ask {resolved} about the works found, by DOI"
+        typer.echo(f"{line}.")
+    elif early.local_only:
+        typer.echo("The data policy local_only allows no search: novelty will not be checked.")
+    names = " and ".join(stage.value for stage in early.stages)
+    typer.echo(
+        f"Estimate of {names}: up to {_count(early.calls, 'model call')}, at most "
+        f"{early.upper_calls} with re-asks and escalations "
+        f"({_price(early.usd, early.upper_usd, early.unknown_models)}). This is an estimate."
+    )
+    typer.echo(f"To skip stages 1 and 2, run: utux run {directory} --from methodology")
+
+
+_CHANGED_FILES_SHOWN = 5
+"""How many changed files are printed; the run record names them all."""
+
+
+def _show_record(record: RunRecord) -> None:
+    code = record.code
+    if code.commit is None:
+        state = "not from a git checkout"
+    elif code.tree_clean:
+        state = f"commit {code.commit[:12]}, clean"
+    else:
+        shown = ", ".join(code.changed_files[:_CHANGED_FILES_SHOWN])
+        more = len(code.changed_files) - _CHANGED_FILES_SHOWN
+        rest = f" and {more} more" if more > 0 else ""
+        state = f"commit {code.commit[:12]}, not clean: {shown}{rest} changed"
+    typer.echo(
+        f"Code: utux {code.utux_version}, {state}. "
+        f"Recorded in {RUN_RECORDS_DIRECTORY}/{record.run_id}.json."
+    )
 
 
 def _show_replacing(directory: Path, file: ReplacedFile) -> None:
@@ -541,13 +594,17 @@ def _show_novelty(text: str) -> None:
     typer.echo(f"Novelty: {text}")
 
 
-def _show_stage_estimate(estimate: StageEstimate) -> None:
-    price = (
-        "unknown price for " + ", ".join(estimate.unknown_models)
-        if estimate.upper_usd is None or estimate.usd is None
-        else f"about {estimate.usd.normalize()} USD, at most "
-        f"{estimate.upper_usd.normalize()} USD, from the mean cost of past calls"
+def _price(usd: Decimal | None, upper_usd: Decimal | None, unknown: tuple[str, ...]) -> str:
+    if usd is None or upper_usd is None:
+        return "unknown price for " + ", ".join(unknown)
+    return (
+        f"about {_money(usd)} USD, at most {_money(upper_usd)} USD, "
+        "from the mean cost of past calls"
     )
+
+
+def _show_stage_estimate(estimate: StageEstimate) -> None:
+    price = _price(estimate.usd, estimate.upper_usd, estimate.unknown_models)
     typer.echo(
         f"Estimate before {estimate.stage.value} ({estimate.role}): "
         f"{_count(estimate.calls, 'model call')}, at most "
@@ -648,7 +705,7 @@ _STATE_TEXT = {
     RunState.PAUSED: "paused at {waiting}, waiting for an answer",
     RunState.ANSWERED: "paused at {waiting}, which is answered; utux run continues",
     RunState.STOPPED: (
-        "stopped: {waiting} was rejected; start a new run with utux run --from methodology"
+        "stopped: {waiting} was rejected; start a new run with utux run --from STAGE"
     ),
     RunState.UNFINISHED: "not finished; utux run continues it",
     RunState.FINISHED: "finished",
@@ -689,6 +746,7 @@ def _status_lines(status: ProjectStatus) -> list[str]:
         else:
             ended = "finished" if run.node_finished else "started, not finished"
             lines.append(f"Stage: {run.stage.value} (node {run.node}, {ended})")
+        lines += run.route_backs
     lines.append("Pending approvals:" if status.pending else "Pending approvals: none")
     for pending in status.pending:
         request = pending.request
@@ -711,6 +769,8 @@ def _status_lines(status: ProjectStatus) -> list[str]:
                 f"  {pending.approval_id}: {request.kind.value}, stage {stage}, refused event "
                 f"{request.refused_event_id}{answered}"
             )
+        # The route backs are above, with the run.
+        lines += [f"    {n}" for n in (request.note or "").splitlines() if n and n not in lines]
         if request.execution is not None:
             execution = request.execution
             lines += [

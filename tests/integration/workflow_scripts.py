@@ -210,4 +210,5 @@ def services(
         prompts=PROMPTS,
         before_stage=before_stage,
         inside_stage=inside_stage,
+        wait=lambda seconds: None,
     )

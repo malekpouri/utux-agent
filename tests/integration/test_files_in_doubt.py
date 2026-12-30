@@ -110,7 +110,7 @@ def _die_before(project: Path, artifact_id: str, act: Callable[[], object]) -> N
 def _half_moved_code(project: Path) -> str:
     """code/main.py of a second implementation, beside the sidecar of the first; its run."""
     if not _versions(project, "code"):
-        run_workflow(project, services(project))
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     shutil.rmtree(project / ".utux" / "cache", ignore_errors=True)
     _die_before(
         project,
@@ -179,11 +179,15 @@ def test_supplied_records_it_as_built_from_the_older_version(project: Path) -> N
 def test_resuming_after_a_route_back_does_not_take_it_for_an_edit(project: Path) -> None:
     # The first pass finished the implementation, so its output is one the
     # resumed run compares; the second pass, after the route back, half-moved it.
-    literal = "r2 = 0.97\n"
+    literal = "row = {'value': 0.97}\n"
     _die_before(
         project,
         "code-v002",
-        lambda: run_workflow(project, services(project, (METHOD, literal, SECOND), runs=2)),
+        lambda: run_workflow(
+            project,
+            services(project, (METHOD, literal, SECOND), runs=2),
+            from_stage=Stage.METHODOLOGY,
+        ),
     )
     assert _events(project, EventType.ROUTE_BACK)[0].data["to_stage"] == "implementation"
     resume_workflow(project, services(project, (SECOND,)))
@@ -193,21 +197,25 @@ def test_resuming_after_a_route_back_does_not_take_it_for_an_edit(project: Path)
 
 
 def test_a_real_edit_after_a_route_back_is_still_an_edit(project: Path) -> None:
-    literal = "r2 = 0.97\n"
+    literal = "row = {'value': 0.97}\n"
 
     def stop(node: str) -> None:
         if node == "implementation" and _versions(project, "code"):
             raise _CrashError
 
     with pytest.raises(_CrashError):
-        run_workflow(project, services(project, (METHOD, literal), before_stage=stop))
+        run_workflow(
+            project,
+            services(project, (METHOD, literal), before_stage=stop),
+            from_stage=Stage.METHODOLOGY,
+        )
     (project / "code" / "main.py").write_text(HAND, encoding="utf-8")
     resume_workflow(project, services(project))
     assert _sidecar(project, "code-v002").created_by == "human:unknown"
 
 
 def test_a_later_run_that_checked_the_file_ends_the_doubt(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     shutil.rmtree(project / ".utux" / "cache")
 
     def fail(node: str, moment: str) -> None:
@@ -256,7 +264,7 @@ def test_approve_leaves_it_alone_and_names_it(project: Path) -> None:
 def test_approving_the_file_itself_is_refused(project: Path, decision: Decision) -> None:
     _gate(project, "experiment_plan")
     with pytest.raises(RunPausedError) as paused:
-        run_workflow(project, services(project))
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     _half_moved_code(project)
     with pytest.raises(ApprovalAnswerError, match=r"code/main\.py is in doubt"):
         answer_approval(project, paused.value.approval_id, decision, person="jane")
@@ -265,7 +273,7 @@ def test_approving_the_file_itself_is_refused(project: Path, decision: Decision)
 
 
 def test_review_leaves_it_alone_and_names_it(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     claim = _verify(project)[0]
     assert claim.status is ClaimStatus.VERIFIED
     _half_moved_code(project)
@@ -278,7 +286,7 @@ def test_review_leaves_it_alone_and_names_it(project: Path) -> None:
 
 
 def test_accept_leaves_it_alone_and_refuses_the_file_itself(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     _half_moved_code(project)
     method = project / "method.md"
     method.write_text(method.read_text(encoding="utf-8") + "\nSynthetic edit.\n", encoding="utf-8")
@@ -295,7 +303,7 @@ def test_accept_leaves_it_alone_and_refuses_the_file_itself(project: Path) -> No
 
 
 def test_verify_gives_no_verdict_on_evidence_that_rests_on_it(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert [c.status for c in _verify(project)] == [ClaimStatus.VERIFIED]
     _half_moved_code(project)
     (claim,) = _verify(project)
@@ -306,7 +314,7 @@ def test_verify_gives_no_verdict_on_evidence_that_rests_on_it(project: Path) -> 
 
 
 def test_verify_refuses_a_text_in_doubt(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     old = (project / "results.md").read_text(encoding="utf-8")
     shutil.rmtree(project / ".utux" / "cache")
     _die_before(
@@ -338,7 +346,11 @@ def test_status_and_validate_name_it(project: Path) -> None:
 
 
 def test_a_file_with_no_sidecar_is_named_too(project: Path) -> None:
-    _die_before(project, "code-v001", lambda: run_workflow(project, services(project)))
+    _die_before(
+        project,
+        "code-v001",
+        lambda: run_workflow(project, services(project), from_stage=Stage.METHODOLOGY),
+    )
     assert [d.path for d in project_status(project).in_doubt] == ["code/main.py"]
     assert [w.code for w in validate_project(project).warnings] == ["file_in_doubt"]
 
@@ -388,7 +400,7 @@ def test_a_supplied_file_that_git_holds_needs_no_copy(project: Path) -> None:
 
 def test_a_recorded_edit_not_yet_committed_is_kept(project: Path) -> None:
     # The new run records the edit as method-v002, and replaces it before any commit.
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     shutil.rmtree(project / ".utux" / "cache")
     (project / "method.md").write_text("Synthetic edit.\n- metric: r2\n", encoding="utf-8")
     run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
@@ -402,7 +414,7 @@ def test_an_edit_saved_at_a_gate_is_kept_when_commits_are_off(
     _no_commits(project, monkeypatch)
     _gate(project, "method")
     with pytest.raises(RunPausedError) as paused:
-        run_workflow(project, services(project))
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     edited = "Synthetic method, saved at the gate.\n- metric: r2\n"
     (project / "method.md").write_text(edited, encoding="utf-8")
     answer_approval(project, paused.value.approval_id, Decision.EDIT, person="jane")
@@ -442,7 +454,7 @@ def test_the_moves_are_on_disk_before_the_stage_ends(
 
     monkeypatch.setattr("os.fsync", recorded_fsync)
     monkeypatch.setattr("os.replace", recorded_replace)
-    run_workflow(project, services(project, inside_stage=mark))
+    run_workflow(project, services(project, inside_stage=mark), from_stage=Stage.METHODOLOGY)
     # `moved` is called before stage_end is appended.
     during = steps[marks["staged"] : marks["moved"]]
     file, sidecar = ("move", "code/main.py"), ("move", ".utux/meta/code-v001.json")

@@ -148,6 +148,10 @@ class ApprovalRequest(ContractDocument):
             `idea_finding` only, else null; absent before M3-08.
         question: The finding in words, and what each answer does. Kind
             `idea_finding` only, else null; absent before M3-08.
+        note: What the person should know before answering, one thing on
+            each line: the route backs since the last request, and at the
+            idea gate the question beside the chosen idea. Null when there
+            is nothing to say; absent before M3-09.
         requested_by: Who asks.
         requested_at: When the request was written.
     """
@@ -165,6 +169,7 @@ class ApprovalRequest(ContractDocument):
     execution: PlannedExecution | None
     finding: Identifier | None = None
     question: NonEmptyText | None = None
+    note: NonEmptyText | None = None
     requested_by: Actor
     requested_at: UtcTimestamp
 

@@ -60,7 +60,7 @@ def _edit_method(project: Path) -> None:
 
 def test_an_edit_before_a_run_starts_makes_the_later_artifacts_stale(project: Path) -> None:
     switch_gates_off(project)
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     _edit_method(project)
     # The experiment would run code built from the old method: refused, after recording.
     with pytest.raises(RunRefusedError, match="stale"):
@@ -79,7 +79,7 @@ def test_an_edit_before_a_run_starts_makes_the_later_artifacts_stale(project: Pa
 
 def test_a_rerun_rebuilds_new_versions_and_keeps_the_stale_ones(project: Path) -> None:
     switch_gates_off(project)
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     _edit_method(project)
     run_workflow(project, services(project, (CODE_FIXED,)), from_stage=Stage.IMPLEMENTATION)
     assert _sidecar(project, "code-v002").state is ArtifactState.VALID
@@ -89,7 +89,7 @@ def test_a_rerun_rebuilds_new_versions_and_keeps_the_stale_ones(project: Path) -
 
 def test_a_run_over_unchanged_files_marks_nothing(project: Path) -> None:
     switch_gates_off(project)
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     run_workflow(project, services(project), from_stage=Stage.EXPERIMENT)
     assert _events(project, EventType.ARTIFACT_STALE) == []
 
@@ -120,7 +120,9 @@ def test_an_edit_while_a_run_is_paused_makes_what_it_fed_stale(project: Path) ->
     text = config.read_text(encoding="utf-8")
     config.write_text(text.replace("    method: null\n", "    method: false\n"), "utf-8")
     with pytest.raises(RunPausedError) as paused:
-        run_workflow(project, services(project, (METHOD, CODE, CODE_FIXED)))
+        run_workflow(
+            project, services(project, (METHOD, CODE, CODE_FIXED)), from_stage=Stage.METHODOLOGY
+        )
     _edit_method(project)
     _approve(project, paused.value.approval_id)
     with pytest.raises(RunPausedError):

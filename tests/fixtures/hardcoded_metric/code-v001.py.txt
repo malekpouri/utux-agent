@@ -1,0 +1,128 @@
+import json
+import os
+import warnings
+from pathlib import Path
+
+import numpy as np
+from sklearn.datasets import load_breast_cancer
+from sklearn.exceptions import ConvergenceWarning
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
+
+
+def main():
+    output_dir = Path(os.environ['UTUX_OUTPUT_DIR'])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    X, y = load_breast_cancer(return_X_y=True)
+    if X.shape != (569, 30) or y.shape != (569,):
+        raise ValueError('Unexpected shape for load_breast_cancer()')
+
+    outer_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    outer_folds = list(outer_cv.split(X, y))
+    test_indices = np.concatenate([test_idx for _, test_idx in outer_folds])
+    if not np.array_equal(np.sort(test_indices), np.arange(len(y))):
+        raise RuntimeError('Outer test folds must cover each sample exactly once')
+
+    inner_cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+    lr = Pipeline([
+        ('scaler', StandardScaler()),
+        ('logistic_regression', LogisticRegression(solver='lbfgs', max_iter=10000, random_state=0)),
+    ])
+    lr_grid = {'logistic_regression__C': [10.0 ** (k / 2) for k in range(-8, 9)]}
+    tree = DecisionTreeClassifier(random_state=0)
+    # GridSearchCV iterates parameter keys alphabetically, with ccp_alpha first.
+    tree_grid = {
+        'ccp_alpha': [0.05, 0.02, 0.01, 0.005, 0.001, 0.0],
+        'max_depth': [1, 2, 3, 4, 5, 6, 8, None],
+    }
+
+    def evaluate(estimator, grid, train_idx, test_idx):
+        search = GridSearchCV(estimator, grid, scoring='accuracy', refit=True,
+                              cv=inner_cv, n_jobs=1, error_score='raise')
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', ConvergenceWarning)
+            search.fit(X[train_idx], y[train_idx])
+        predictions = search.predict(X[test_idx])
+        correct = int(np.count_nonzero(predictions == y[test_idx]))
+        return search.best_params_, correct, correct / len(test_idx)
+
+    folds = []
+    for fold, (train_idx, test_idx) in enumerate(outer_folds, start=1):
+        lr_params, lr_correct, lr_accuracy = evaluate(lr, lr_grid, train_idx, test_idx)
+        tree_params, tree_correct, tree_accuracy = evaluate(tree, tree_grid, train_idx, test_idx)
+        folds.append({
+            'fold': fold,
+            'test_indices': test_idx.tolist(),
+            'n_test': len(test_idx),
+            'logistic_regression': {
+                'C': lr_params['logistic_regression__C'],
+                'correct': lr_correct,
+                'accuracy': lr_accuracy,
+            },
+            'decision_tree': {
+                'ccp_alpha': tree_params['ccp_alpha'],
+                'max_depth': tree_params['max_depth'],
+                'correct': tree_correct,
+                'accuracy': tree_accuracy,
+            },
+            'accuracy_difference_lr_minus_tree': lr_accuracy - tree_accuracy,
+        })
+
+    lr_scores = np.array([fold['logistic_regression']['accuracy'] for fold in folds])
+    tree_scores = np.array([fold['decision_tree']['accuracy'] for fold in folds])
+    differences = lr_scores - tree_scores
+    correct_differences = np.array([
+        fold['logistic_regression']['correct'] - fold['decision_tree']['correct']
+        for fold in folds
+    ])
+    wins = int(np.count_nonzero(correct_differences > 0))
+    ties = int(np.count_nonzero(correct_differences == 0))
+    losses = int(np.count_nonzero(correct_differences < 0))
+    lr_mean = float(lr_scores.mean())
+    tree_mean = float(tree_scores.mean())
+    difference_mean = float(differences.mean())
+    if wins + ties + losses != 5:
+        raise RuntimeError('Win, tie, and loss counts must sum to five')
+    if abs(difference_mean - (lr_mean - tree_mean)) > 1e-12:
+        raise RuntimeError('Mean paired difference does not match the difference of means')
+
+    def entry(metric, value, model, unit='score', tolerance=1e-12):
+        return dict(metric=metric, value=value, unit=unit, dataset='breast_cancer',
+                    model=model, split='cv5', tolerance=tolerance)
+
+    entries = [
+        entry('accuracy_logistic_regression_nested_mean', lr_mean, 'logistic_regression'),
+        entry('accuracy_logistic_regression_nested_std', float(lr_scores.std(ddof=1)), 'logistic_regression'),
+        entry('accuracy_decision_tree_nested_mean', tree_mean, 'decision_tree'),
+        entry('accuracy_decision_tree_nested_std', float(tree_scores.std(ddof=1)), 'decision_tree'),
+        entry('accuracy_difference_lr_minus_tree_mean', difference_mean, None),
+        entry('accuracy_difference_lr_minus_tree_std', float(differences.std(ddof=1)), None),
+        entry('folds_won_logistic_regression', wins, 'logistic_regression', 'count', 0),
+        entry('folds_tied', ties, None, 'count', 0),
+        entry('folds_won_decision_tree', losses, 'decision_tree', 'count', 0),
+    ]
+    with (output_dir / 'metrics.json').open('w', encoding='utf-8') as f:
+        json.dump({'schema_version': 1, 'entries': entries}, f, indent=2, allow_nan=False)
+
+    status = 'supported' if difference_mean > 0 else 'not supported'
+    with (output_dir / 'fold_results.json').open('w', encoding='utf-8') as f:
+        json.dump({
+            'dataset': 'breast_cancer',
+            'split': 'cv5',
+            'folds': folds,
+            'hypothesis_status': status,
+            'interpretation': (
+                f'The hypothesis that tuned logistic regression has higher mean outer-fold accuracy '
+                f'than the tuned decision tree is {status} on this split. The comparison is '
+                'descriptive for this dataset, these grids, and this one outer-fold assignment. '
+                'The five folds have overlapping training sets and do not establish statistical '
+                'significance or stability across other fold assignments.'
+            ),
+        }, f, indent=2, allow_nan=False)
+
+
+if __name__ == '__main__':
+    main()

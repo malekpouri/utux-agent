@@ -21,7 +21,9 @@ asks the models, records the artifacts and routes the run.
 """
 
 import re
+import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -288,41 +290,64 @@ class Found:
     works: tuple[tuple[tuple[str, WorkMetadata], ...], ...]
 
 
+RETRY_WAIT_SECONDS = 30.0
+"""How long failed searches wait before they are made once more."""
+
+
+def _search_once(
+    source: Searcher, name: str, query: str, clock: Callable[[], str]
+) -> tuple[SearchRun, tuple[WorkMetadata, ...]]:
+    asked_at = clock()
+    reason: str | None = None
+    works: tuple[WorkMetadata, ...] = ()
+    try:
+        works = source.search(query, RESULTS_PER_SEARCH)
+    except LiteratureCallRefusedError:
+        reason = DATA_POLICY_LOCAL_ONLY
+    except LiteratureSourceError as error:
+        reason = literature_reason(error)
+    search = SearchRun(
+        source=name,
+        query=query,
+        searched_at=asked_at,
+        outcome="ok" if reason is None else "failed",
+        reason=reason,
+        results=len(works),
+    )
+    return search, works
+
+
 def run_searches(
     queries: Sequence[str],
     sources: Mapping[str, Searcher],
     clock: Callable[[], str] = _now,
+    wait: Callable[[float], None] = time.sleep,
 ) -> Found:
-    """Send every query to every source that is searched; a failure is recorded, never hidden."""
-    searches: list[SearchRun] = []
+    """Send every query to every source that is searched; a failure is recorded, never hidden.
+
+    A source already tries a call again, with waits, before it fails. The
+    searches that failed all the same are made once more after the others, and
+    the last try is the one kept; the event log has both.
+    """
+    asked = [(name, query) for query in queries for name in SEARCHED if name in sources]
+    tried = [_search_once(sources[name], name, query, clock) for name, query in asked]
+    again = [
+        index
+        for index, (search, _) in enumerate(tried)
+        if search.outcome == "failed" and search.reason != DATA_POLICY_LOCAL_ONLY
+    ]
+    if again:
+        wait(RETRY_WAIT_SECONDS)
+    for index in again:
+        name, query = asked[index]
+        tried[index] = _search_once(sources[name], name, query, clock)
+    searches = [search for search, _ in tried]
     found: list[WorkMetadata] = []
     source_of: dict[str, str] = {}
-    for query in queries:
-        for name in SEARCHED:
-            if name not in sources:
-                continue
-            asked_at = clock()
-            reason: str | None = None
-            works: tuple[WorkMetadata, ...] = ()
-            try:
-                works = sources[name].search(query, RESULTS_PER_SEARCH)
-            except LiteratureCallRefusedError:
-                reason = DATA_POLICY_LOCAL_ONLY
-            except LiteratureSourceError as error:
-                reason = literature_reason(error)
-            searches.append(
-                SearchRun(
-                    source=name,
-                    query=query,
-                    searched_at=asked_at,
-                    outcome="ok" if reason is None else "failed",
-                    reason=reason,
-                    results=len(works),
-                )
-            )
-            for work in works:
-                source_of.setdefault(work.identifier, name)
-                found.append(work)
+    for search, works in tried:
+        for work in works:
+            source_of.setdefault(work.identifier, search.source)
+            found.append(work)
     groups = [
         tuple({m.identifier: (source_of[m.identifier], m) for m in group}.values())
         for group in merge_found(found)
@@ -775,12 +800,35 @@ def _joined(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+_FAILURE_TEXT = {
+    "literature_unavailable": "service not reached or its server failed",
+    "rate_limited": "rate limit",
+    "invalid_response": "answer not usable",
+}
+"""Why a search failed, in words; another reason is shown as its code."""
+
+
+def _failed_text(failed: Sequence[SearchRun]) -> str:
+    """The failed searches by source and reason, as `arXiv 2 (rate limit; ...)`."""
+    parts = []
+    for name in dict.fromkeys(s.source for s in failed):
+        reasons = Counter(str(s.reason) for s in failed if s.source == name)
+        words = [
+            _FAILURE_TEXT.get(reason, reason) + (f", {number} times" if number > 1 else "")
+            for reason, number in reasons.items()
+        ]
+        parts.append(f"{_SHOWN.get(name, name)} {reasons.total()} ({'; '.join(words)})")
+    return ", ".join(parts)
+
+
 def _incomplete_text(search: LiteratureSearch) -> str:
     failed = [s for s in search.searches if s.outcome == "failed"]
     unread = sum(w.not_read_reason is NotRead.FETCH_FAILED for w in search.works)
     parts = []
     if failed:
-        parts.append(f"{len(failed)} of {len(search.searches)} searches failed")
+        parts.append(
+            f"{len(failed)} of {len(search.searches)} searches failed: {_failed_text(failed)}"
+        )
     if unread:
         parts.append(f"{_count(unread, 'work')} found could not be fetched")
     return " and ".join(parts)
@@ -846,8 +894,8 @@ def novelty_text(search: LiteratureSearch) -> str:
     where = f"in {names} on {on}, with {queries}"
     if search.verdict is Verdict.INCOMPLETE:
         return (
-            f"There is no novelty score: the search is incomplete ({_incomplete_text(search)}), "
-            f"so finding no close match shows nothing. Searched {where}. {basis}."
+            f"There is no novelty score: the search is incomplete. {_incomplete_text(search)}. "
+            f"So finding no close match shows nothing. Searched {where}. {basis}."
             f"{_doubts(search)}"
         )
     if search.verdict is Verdict.TOO_FEW_READ:

@@ -30,8 +30,9 @@ progress.
 - **Projects:** `utux init` creates one, `utux validate` checks every file
   contract, and an append-only event log records every action. A project
   holds a lock, and hand edits of `utux.yaml` are recorded.
-- **Runs:** methodology, implementation and experiment run with approval
-  gates (`utux run`, `utux approve`, `utux status`). Every model call is
+- **Runs:** ideation, the literature review, methodology, implementation and
+  experiment run with approval gates (`utux run`, `utux approve`,
+  `utux status`). Every model call is
   logged, counted against a budget, and refused under the data policy
   `local_only`.
 - **Sandboxed code runs:** model-written code runs only in a hardened Docker
@@ -48,7 +49,7 @@ progress.
 
 **In progress:**
 - The pilot evaluation of the verification on the gold set's `dev` split.
-- The writer and the reviewer, and the full pipeline from question to
+- The writer and the reviewer, for the full pipeline from question to
   manuscript.
 
 ## Claim support verification
@@ -60,8 +61,8 @@ A quote counts only if code finds it word for word in the stored source.
 
 ## A project's stages
 
-The specification defines six stages. Today, stages 3 to 5 run; the others
-are planned.
+The specification defines six stages. Today, stages 1 to 5 run; writing and
+review are planned.
 
 <p align="center"><img src="docs/assets/research-flow.svg" alt="Six stages from ideation to writing and review, with approval gates and route-backs"></p>
 
@@ -88,7 +89,11 @@ and budget, and `schema export` writes a JSON Schema for every file
 contract. Under `local_only`, no call goes to an external service.
 
 A first run with a real model, including the toy task through its approval
-gates, is in [A first run, with a real model](docs/toy-run.md).
+gates, is in [A first run, with a real model](docs/toy-run.md). A project with
+a question starts at ideation, and one with a hypothesis at the literature
+review, which sends search queries written from your files to OpenAlex and
+arXiv. `utux run` says so, with an estimate, before it starts, and
+`utux run my-project --from methodology` skips both stages.
 
 ## Checking a document
 

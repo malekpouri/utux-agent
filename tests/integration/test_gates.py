@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from utux.errors import ApprovalMismatchError, RunPausedError, RunRejectedError
 from utux.events.log import EventLog
 from utux.schemas.approval import ApprovalKind, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState, load_artifact_metadata
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_file
@@ -96,7 +98,7 @@ def answer(project: Path, approval_id: str, decision: str, **fields: Any) -> Non
 
 def _paused(project: Path, replies: tuple[str, ...] = (), **kwargs: Any) -> RunPausedError:
     start = kwargs.pop("start", False)
-    action = run_workflow if start else resume_workflow
+    action = partial(run_workflow, from_stage=Stage.METHODOLOGY) if start else resume_workflow
     with pytest.raises(RunPausedError) as caught:
         action(project, services(project, replies, **kwargs))
     return caught.value
@@ -192,7 +194,7 @@ def test_auto_mode_pauses_only_at_the_gates_switched_on(project: Path) -> None:
 
 def test_auto_mode_without_gates_does_not_pause(project: Path) -> None:
     _edit_config(project, "mode: guided", "mode: auto")
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert _events(project, EventType.APPROVAL_REQUESTED) == []
 
 

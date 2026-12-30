@@ -17,10 +17,13 @@ import shlex
 from pathlib import Path
 
 import pytest
+from literature_scripts import CLEAR, scripted_sources
+from test_ideation_stage import _critique, _ideas
 from typer.testing import CliRunner
 from workflow_scripts import CODE, IMAGE, METHOD, services
 
 from utux.cli import app
+from utux.core.workflow import WorkflowServices
 from utux.events.log import EventLog
 from utux.providers import profiles
 from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
@@ -43,6 +46,13 @@ def git_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def _all_stages(project: Path) -> WorkflowServices:
+    """Scripted services for stages 1 to 5, with a synthetic catalog."""
+    found = services(project, (_ideas(), _critique(), *CLEAR, METHOD, CODE))
+    found.literature = scripted_sources()
+    return found
 
 
 def _quick_start(path: Path = TOY_RUN) -> str:
@@ -97,12 +107,14 @@ def test_readme_quick_start_works_as_written(
         "run",
         "approve",
         "run",
+        "approve",
+        "run",
         "validate",
         "cost",
         "cost",
     ]
     # utux run exits 3 when it pauses for an approval and 0 when it completes.
-    expected = {4: 3, 7: 3, 9: 0}
+    expected = {4: 3, 7: 3, 9: 3, 11: 0}
     inputs = re.findall(
         r"^Write `([^`]+)`:\n\n```markdown\n(.*?)^```", section, re.MULTILINE | re.DOTALL
     )
@@ -116,7 +128,7 @@ def test_readme_quick_start_works_as_written(
         profiles, "provider_for_profile", lambda profile, *, local_base_url: provider
     )
     monkeypatch.setattr(cli, "build_image", lambda directory, *, docker="docker": IMAGE)
-    monkeypatch.setattr(cli, "services_for_run", lambda project: services(project, (METHOD, CODE)))
+    monkeypatch.setattr(cli, "services_for_run", _all_stages)
     monkeypatch.chdir(tmp_path)
 
     outputs = []
@@ -138,8 +150,12 @@ def test_readme_quick_start_works_as_written(
 
     project = tmp_path / steps[0][1]
     assert "a-000001" in outputs[4]
+    assert "First stage: ideation (entry stage: ideation)." in outputs[4]
     assert "a-000002" in outputs[7]
-    assert "finished" in outputs[9]
+    assert "a-000003" in outputs[9]
+    assert "finished" in outputs[11]
+    assert (project / "idea.md").is_file()
+    assert (project / "literature.md").is_file()
     assert "experiment_plan" not in outputs[5]
     assert (project / "results.md").is_file()
     ping = outputs[2]

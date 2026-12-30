@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,7 @@ from utux.errors import (
 from utux.events.log import EventLog
 from utux.schemas.approval import Decision
 from utux.schemas.artifact_metadata import load_artifact_metadata
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_file
@@ -103,7 +105,7 @@ def _crash_before(stage: str) -> object:
 
 
 def test_a_run_goes_through_the_four_nodes(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     # A question starts at the methodology until M3-09, so stages 1 and 2 do not run.
     assert NODES == (
         "ideation",
@@ -124,7 +126,7 @@ def test_a_run_goes_through_the_four_nodes(project: Path) -> None:
 
 
 def test_each_stage_writes_sidecars_and_ends_with_an_event(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     meta = project / ".utux" / "meta"
     method = load_artifact_metadata(meta / "method-v001.json")
     code = load_artifact_metadata(meta / "code-v001.json")
@@ -155,13 +157,20 @@ def test_each_stage_writes_sidecars_and_ends_with_an_event(project: Path) -> Non
     assert all(e.run_id == outcome.run_id for e in ends)
 
 
+def _without_the_record(started: Event) -> dict[str, object]:
+    """What run_started says of the run; what it says of its record has its own tests."""
+    record = {"record_hash", "code_commit", "code_clean"}
+    assert record <= started.data.keys()
+    return {key: value for key, value in started.data.items() if key not in record}
+
+
 def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     started = [e for e in _events(project) if e.type is EventType.RUN_STARTED]
     assert len(started) == 1
     assert started[0].event_id == outcome.run_id
     assert started[0].status is EventStatus.OK
-    assert started[0].data == {
+    assert _without_the_record(started[0]) == {
         "mode": "guided",
         "commits": True,
         "commit_check_reason": None,
@@ -173,14 +182,14 @@ def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -
 
 
 def test_each_stage_is_committed(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     subjects = _git(project, "log", "--format=%s").splitlines()
     assert subjects[:4] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[2:])]
     assert _git(project, "status", "--porcelain") == ""
 
 
 def test_the_checkpoint_is_in_utux_and_uses_the_strict_serializer(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert CHECKPOINT_FILE == ".utux/checkpoints.sqlite"
     assert (project / CHECKPOINT_FILE).is_file()
     state, serde = checkpointed_state(project, outcome.run_id)
@@ -208,7 +217,7 @@ def _leaves(value: object, key: str = "") -> list[tuple[str, object]]:
 
 
 def test_graph_state_holds_only_ids_paths_hashes_and_small_enums(project: Path) -> None:
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     state, _ = checkpointed_state(project, outcome.run_id)
     for key, value in _leaves(state):
         assert isinstance(value, str), (key, value)
@@ -231,7 +240,7 @@ def test_events_are_readable_while_the_run_is_in_progress(project: Path) -> None
             if e.type is EventType.STAGE_END
         ]
 
-    run_workflow(project, services(project, before_stage=look))
+    run_workflow(project, services(project, before_stage=look), from_stage=Stage.METHODOLOGY)
     assert seen["methodology"] == []
     assert seen["implementation"] == ["methodology"]
     assert seen["experiment"] == ["methodology", "implementation"]
@@ -251,10 +260,10 @@ def test_check_4_model_calls_executions_and_approvals_are_in_the_log_during_the_
         seen[node] = {e.type.value for e in EventLog(project / "events.jsonl")}
 
     for approval_id in ("a-000001", "a-000002"):
+        first = approval_id == "a-000001"
+        go_on = partial(run_workflow, from_stage=Stage.METHODOLOGY) if first else resume_workflow
         with pytest.raises(RunPausedError):
-            (run_workflow if approval_id == "a-000001" else resume_workflow)(
-                project, services(project, (METHOD, CODE), before_stage=look)
-            )
+            go_on(project, services(project, (METHOD, CODE), before_stage=look))
         answer_approval(project, approval_id, Decision.APPROVE, person="alex")
     resume_workflow(project, services(project, (CODE,), before_stage=look))
     assert {"model_call", "approval_requested", "approval_answered"} <= seen["implementation"]
@@ -277,11 +286,11 @@ def test_guided_mode_runs_without_commits_when_the_check_fails(
 ) -> None:
     _failing_signing(project, tmp_path)
     commits_before = _git(project, "rev-list", "--count", "HEAD")
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert outcome.commits is False
     (started,) = [e for e in _events(project) if e.type is EventType.RUN_STARTED]
     assert started.status is EventStatus.OK
-    assert started.data == {
+    assert _without_the_record(started) == {
         "mode": "guided",
         "commits": False,
         "commit_check_reason": "commit_check_failed",
@@ -299,7 +308,7 @@ def test_auto_mode_refuses_to_start_when_the_check_fails(project: Path, tmp_path
         config.read_text(encoding="utf-8").replace("mode: guided", "mode: auto"), "utf-8"
     )
     with pytest.raises(RunRefusedError, match="commit"):
-        run_workflow(project, services(project))
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     (started,) = [e for e in _events(project) if e.type is EventType.RUN_STARTED]
     assert (started.status, started.status_reason) == (EventStatus.REFUSED, "commit_check_failed")
     assert started.data["mode"] == "auto"
@@ -312,7 +321,11 @@ def test_auto_mode_refuses_to_start_when_the_check_fails(project: Path, tmp_path
 
 def test_a_resume_after_a_crash_continues_where_it_stopped(project: Path) -> None:
     with pytest.raises(SyntheticCrashError):
-        run_workflow(project, services(project, before_stage=_crash_before("experiment")))
+        run_workflow(
+            project,
+            services(project, before_stage=_crash_before("experiment")),
+            from_stage=Stage.METHODOLOGY,
+        )
     outcome = resume_workflow(project, services(project, replies=()))
     assert [r.id for r in outcome.results] == ["R0001"]
     types = [e.type for e in _events(project)]
@@ -323,7 +336,11 @@ def test_a_resume_after_a_crash_continues_where_it_stopped(project: Path) -> Non
 
 def test_an_edited_input_restarts_the_earliest_stage_that_reads_it(project: Path) -> None:
     with pytest.raises(SyntheticCrashError):
-        run_workflow(project, services(project, before_stage=_crash_before("experiment")))
+        run_workflow(
+            project,
+            services(project, before_stage=_crash_before("experiment")),
+            from_stage=Stage.METHODOLOGY,
+        )
     (project / "method.md").write_text(METHOD_MD + "\nEdited by hand.\n", encoding="utf-8")
     outcome = resume_workflow(project, services(project, replies=(CODE_AFTER_EDIT,)))
     (restart,) = [e for e in _events(project) if e.type is EventType.RUN_RESTARTED]
@@ -345,7 +362,11 @@ def test_an_edited_input_restarts_the_earliest_stage_that_reads_it(project: Path
 
 def test_an_edited_question_restarts_from_methodology(project: Path) -> None:
     with pytest.raises(SyntheticCrashError):
-        run_workflow(project, services(project, before_stage=_crash_before("experiment")))
+        run_workflow(
+            project,
+            services(project, before_stage=_crash_before("experiment")),
+            from_stage=Stage.METHODOLOGY,
+        )
     (project / "inputs" / "question.md").write_text(QUESTION + "Edited.\n", encoding="utf-8")
     resume_workflow(project, services(project, replies=(METHOD_AFTER_QUESTION_EDIT, CODE)))
     (restart,) = [e for e in _events(project) if e.type is EventType.RUN_RESTARTED]
@@ -363,7 +384,11 @@ def test_a_checkpoint_that_no_run_started_event_matches_is_refused(
 ) -> None:
     other = make_project(tmp_path / "other")
     with pytest.raises(SyntheticCrashError):
-        run_workflow(other, services(other, before_stage=_crash_before("experiment")))
+        run_workflow(
+            other,
+            services(other, before_stage=_crash_before("experiment")),
+            from_stage=Stage.METHODOLOGY,
+        )
     project = make_project(tmp_path / "p")
     shutil.copyfile(other / CHECKPOINT_FILE, project / CHECKPOINT_FILE)
     # The hand edit of the model tier is recorded first, as by any writing
@@ -381,7 +406,7 @@ def test_resume_without_a_checkpoint_is_refused(project: Path) -> None:
 
 
 def test_the_checkpoint_database_is_sqlite(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     with sqlite3.connect(project / CHECKPOINT_FILE) as connection:
         tables = {row[0] for row in connection.execute("select name from sqlite_master")}
     assert "checkpoints" in tables
@@ -407,7 +432,9 @@ def test_a_node_stopped_after_writing_its_outputs_leaves_nothing_in_place(
 ) -> None:
     with pytest.raises(SyntheticCrashError):
         run_workflow(
-            project, services(project, inside_stage=_crash_inside("methodology", "staged"))
+            project,
+            services(project, inside_stage=_crash_inside("methodology", "staged")),
+            from_stage=Stage.METHODOLOGY,
         )
     # The output and its sidecar were written, but only in the staging area.
     assert not (project / "method.md").exists()
@@ -423,6 +450,7 @@ def test_an_experiment_stopped_halfway_leaves_no_extra_run(project: Path) -> Non
         run_workflow(
             project,
             services(project, runs=2, inside_stage=_crash_inside("experiment", "staged")),
+            from_stage=Stage.METHODOLOGY,
         )
     assert not (project / "runs" / "r001").exists()
     outcome = resume_workflow(project, services(project, replies=()))
@@ -433,7 +461,11 @@ def test_an_experiment_stopped_halfway_leaves_no_extra_run(project: Path) -> Non
 
 def test_a_node_stopped_after_moving_its_outputs_makes_no_new_version(project: Path) -> None:
     with pytest.raises(SyntheticCrashError):
-        run_workflow(project, services(project, inside_stage=_crash_inside("methodology", "moved")))
+        run_workflow(
+            project,
+            services(project, inside_stage=_crash_inside("methodology", "moved")),
+            from_stage=Stage.METHODOLOGY,
+        )
     assert _versions(project) == ["method-v001"]
     # The node runs again and gets the same reply; the version is the same one.
     resume_workflow(project, services(project))
@@ -456,7 +488,7 @@ def test_an_execution_run_id_never_has_the_form_of_a_workflow_run_id(project: Pa
     from utux.errors import ContractValidationError
     from utux.schemas.run_manifest import RunManifest
 
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     manifest = json.loads((project / "runs" / "r001" / "manifest.json").read_text("utf-8"))
     assert manifest["run_id"] == "r001"
     assert outcome.run_id.startswith("e-")

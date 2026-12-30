@@ -99,7 +99,7 @@ def test_run_starts_a_run_and_reports_that_it_finished(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch)
-    code, output = _utux("run", str(project))
+    code, output = _utux("run", str(project), "--from", "methodology")
     assert code == 0, output
     (started,) = _events(project, EventType.RUN_STARTED)
     assert f"Run {started.event_id} finished" in output
@@ -113,7 +113,7 @@ def test_run_prints_the_estimate_before_each_stage_that_asks_a_model(
     """M3-03: one call at the start tier, and the bound with re-asks and escalations."""
     switch_gates_off(project)
     _script(monkeypatch)
-    code, output = _utux("run", str(project))
+    code, output = _utux("run", str(project), "--from", "methodology")
     assert code == 0, output
     lines = [line for line in output.splitlines() if line.startswith("Estimate before ")]
     assert [line.split(":")[0] for line in lines] == [
@@ -133,7 +133,7 @@ def test_run_pauses_at_a_gate_and_says_how_to_answer(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    code, output = _utux("run", str(project))
+    code, output = _utux("run", str(project), "--from", "methodology")
     # Exit status 3: paused for an approval (PR #38 review).
     assert code == 3, output
     assert "a-000001" in output
@@ -144,7 +144,7 @@ def test_check_2_through_the_cli_run_approve_run_approve_run(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    assert _utux("run", str(project))[0] == 3
+    assert _utux("run", str(project), "--from", "methodology")[0] == 3
     assert _approve(project, "a-000001", "approve")[0] == 0
     code, output = _utux("run", str(project))
     assert code == 3, output
@@ -162,7 +162,7 @@ def test_run_to_a_stage_stops_after_it_and_a_later_run_continues(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch)
-    code, output = _utux("run", str(project), "--to", "methodology")
+    code, output = _utux("run", str(project), "--to", "methodology", "--from", "methodology")
     assert code == 0, output
     assert "stopped after methodology" in output
     assert _nodes(project) == ["methodology"]
@@ -178,7 +178,7 @@ def test_run_to_a_stage_the_run_is_already_past_is_refused(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch)
-    assert _utux("run", str(project), "--to", "implementation")[0] == 0
+    assert _utux("run", str(project), "--to", "implementation", "--from", "methodology")[0] == 0
     before = (project / "events.jsonl").read_bytes()
     code, output = _utux("run", str(project), "--to", "methodology")
     assert code == 1
@@ -192,7 +192,7 @@ def test_run_from_a_stage_starts_a_new_run_there(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch, (METHOD, CODE))
-    assert _utux("run", str(project))[0] == 0
+    assert _utux("run", str(project), "--from", "methodology")[0] == 0
     # The implementer would be asked what it was asked before, and answered from
     # the cache (M3-04); cleared, so that the request reaches the provider here.
     assert _utux("cache", "clear", "--project", str(project))[0] == 0
@@ -217,7 +217,7 @@ def test_run_from_a_stage_records_a_hand_edit_of_its_input_first(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch, (METHOD, CODE))
-    assert _utux("run", str(project))[0] == 0
+    assert _utux("run", str(project), "--from", "methodology")[0] == 0
     edited = METHOD_MD + "\nEdited by hand.\n"
     (project / "method.md").write_text(edited, encoding="utf-8")
     made = _script(monkeypatch, (CODE,))
@@ -244,7 +244,7 @@ def test_run_from_a_stage_without_its_input_is_refused(
 @pytest.mark.parametrize(
     ("arguments", "words"),
     [
-        (("--from", "ideation"), ("ideation", "methodology, implementation and experiment")),
+        (("--from", "writing"), ("writing", "methodology, implementation and experiment")),
         (("--to", "writing"), ("writing", "methodology, implementation and experiment")),
         (("--from", "experiment", "--to", "implementation"), ("implementation", "experiment")),
     ],
@@ -268,7 +268,7 @@ def test_approve_writes_a_response_for_the_exact_version(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _approve(project, "a-000001", "approve")
     assert code == 0, output
     request = load_approval_request(project / "approvals" / "a-000001.request.json")
@@ -287,7 +287,7 @@ def test_approve_takes_the_person_from_the_login_name_by_default(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOGNAME", "alex")
@@ -302,7 +302,7 @@ def test_approve_refuses_a_person_id_it_cannot_record(
     project: Path, monkeypatch: pytest.MonkeyPatch, person: str
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _utux("approve", str(project), "a-000001", "approve", "--by", person)
     assert code == 1
     assert "--by" in output
@@ -313,7 +313,7 @@ def test_reject_needs_feedback_and_records_it(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _approve(project, "a-000001", "reject")
     assert code == 1
     assert "--feedback" in output
@@ -328,7 +328,7 @@ def test_edit_records_the_saved_file_as_a_new_version_by_the_person(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch, (METHOD, CODE))
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     edited = METHOD_MD + "\nEdited at the gate.\n"
     (project / "method.md").write_text(edited, encoding="utf-8")
     code, output = _approve(project, "a-000001", "edit")
@@ -348,7 +348,7 @@ def test_edit_of_an_unchanged_file_is_refused(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _approve(project, "a-000001", "edit")
     assert code == 1
     assert "approve" in output
@@ -359,7 +359,7 @@ def test_approving_a_file_that_changed_since_the_request_is_refused(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     (project / "method.md").write_text(METHOD_MD + "\nChanged.\n", encoding="utf-8")
     code, output = _approve(project, "a-000001", "approve")
     assert code == 1
@@ -369,7 +369,7 @@ def test_approving_a_file_that_changed_since_the_request_is_refused(
 
 def test_a_request_is_answered_once(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     assert _approve(project, "a-000001", "approve")[0] == 0
     first = (project / "approvals" / "a-000001.response.json").read_bytes()
     code, output = _approve(project, "a-000001", "reject", "--feedback", "Too late.")
@@ -386,7 +386,7 @@ def test_approve_refuses_an_unknown_request(project: Path) -> None:
 
 def test_approve_waits_for_the_project_lock(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     _write_lock(project, os.getpid(), socket.gethostname(), "run")
     code, output = _approve(project, "a-000001", "approve")
     assert code == 1
@@ -423,7 +423,7 @@ def test_status_shows_the_paused_stage_and_the_execution_beside_an_experiment_pl
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     _approve(project, "a-000001", "approve")
     _utux("run", str(project))
     before = (project / "events.jsonl").read_bytes()
@@ -448,7 +448,7 @@ def test_status_shows_the_paused_stage_and_the_execution_beside_an_experiment_pl
 def test_status_of_a_finished_run(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     switch_gates_off(project)
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _utux("status", str(project))
     assert code == 0, output
     assert "finished" in output
@@ -461,7 +461,7 @@ def test_status_notes_that_exit_status_137_is_often_the_memory_limit(
     switch_gates_off(project)
     killed = ScriptedRun(exit_status=137, stderr=b"synthetic: killed\n")
     _script(monkeypatch, (METHOD, CODE, CODE, CODE), [killed, killed, killed])
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _utux("status", str(project))
     assert code == 0, output
     assert "exit status 137" in output
@@ -557,7 +557,7 @@ def test_every_run_command_refuses_a_project_that_fails_validate(
     project: Path, monkeypatch: pytest.MonkeyPatch, arguments: tuple[str, ...]
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     _write_lock(project, _dead_pid(), socket.gethostname(), "run")
     with (project / "events.jsonl").open("ab") as log:
         log.write(b'{"synthetic": "not an event"}\n')
@@ -575,7 +575,7 @@ def test_a_file_edited_since_its_version_is_acted_on_and_validate_still_reports_
     # The edit is what utux run (files win) and utux approve edit record; the
     # run commands do not refuse it, but utux validate reports it as before.
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     (project / "method.md").write_text(METHOD_MD + "\nEdited.\n", encoding="utf-8")
     code, output = _utux("validate", str(project))
     assert code == 1
@@ -592,7 +592,7 @@ def test_a_file_edited_since_its_version_is_acted_on_and_validate_still_reports_
 def test_run_exits_0_when_the_run_completes(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     switch_gates_off(project)
     _script(monkeypatch)
-    assert _utux("run", str(project))[0] == 0
+    assert _utux("run", str(project), "--from", "methodology")[0] == 0
 
 
 def test_run_exits_1_on_an_error(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -606,7 +606,7 @@ def test_run_exits_3_when_it_pauses_for_an_approval(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    code, output = _utux("run", str(project))
+    code, output = _utux("run", str(project), "--from", "methodology")
     assert code == 3
     assert "Run paused" in output
 
@@ -618,7 +618,7 @@ def test_approve_prints_the_person_id_it_recorded(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     code, output = _approve(project, "a-000001", "approve")
     assert code == 0, output
     assert "Recorded you as human:alex" in output
@@ -637,7 +637,7 @@ def test_one_log_repair_recovers_a_stale_lock_and_an_incomplete_last_line(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _script(monkeypatch)
-    _utux("run", str(project))
+    _utux("run", str(project), "--from", "methodology")
     pid = _dead_pid()
     _write_lock(project, pid, socket.gethostname(), "run")
     _cut_last_line(project)
@@ -695,7 +695,7 @@ def test_status_shows_the_trace_beside_the_error(
 ) -> None:
     switch_gates_off(project)
     _script(monkeypatch, (Raw("methodologist", "not json"), Raw("methodologist", "not json")))
-    assert _utux("run", str(project))[0] == 1
+    assert _utux("run", str(project), "--from", "methodology")[0] == 1
     code, output = _utux("status", str(project))
     assert code == 0, output
     calls = _events(project, EventType.MODEL_CALL)
@@ -709,7 +709,7 @@ def test_a_project_from_before_traces_continues_with_utux_run(
     # the error event, written before the trace key, has empty data.
     switch_gates_off(project)
     _script(monkeypatch, (Raw("methodologist", "not json"), Raw("methodologist", "not json")))
-    assert _utux("run", str(project))[0] == 1
+    assert _utux("run", str(project), "--from", "methodology")[0] == 1
     (run,) = _events(project, EventType.RUN_STARTED)
     EventLog(project / "events.jsonl").append(
         NewEvent(

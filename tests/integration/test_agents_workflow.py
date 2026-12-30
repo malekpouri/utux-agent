@@ -28,6 +28,7 @@ from utux.core.workflow import resume_workflow, run_workflow
 from utux.errors import AgentOutputError, RunPausedError
 from utux.events.log import EventLog
 from utux.schemas.approval import ApprovalKind, load_approval_request
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
@@ -71,11 +72,11 @@ def _edit_config(project: Path, old: str, new: str) -> None:
 
 def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
     switch_gates_off(project)
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     calls = _events(project, EventType.MODEL_CALL)
     assert [e.prompt_version for e in calls] == [
         "methodologist@5",
-        "implementer@4",
+        "implementer@5",
         "analyst@5",
     ]
 
@@ -83,7 +84,7 @@ def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
 def test_the_methodologist_reads_the_inputs_and_writes_numbered_steps(project: Path) -> None:
     switch_gates_off(project)
     run_services = services(project)
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (request,) = _provider(run_services).of("methodologist")
     assert QUESTION.strip() in request.messages[-1].content
     assert "100 points" in request.messages[-1].content
@@ -98,7 +99,7 @@ def test_each_role_uses_its_configured_tier(project: Path) -> None:
         "  tiers:\n    standard: scripted/standard-model\n    strong: scripted/strong-model\n",
     )
     _edit_config(project, "  roles: {}\n", "  roles:\n    methodologist: strong\n")
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     models = [e.model for e in _events(project, EventType.MODEL_CALL)]
     assert models == ["scripted/strong-model", "scripted/standard-model", "scripted/standard-model"]
     assert all(e.escalated_from is None for e in _events(project, EventType.MODEL_CALL))
@@ -107,7 +108,7 @@ def test_each_role_uses_its_configured_tier(project: Path) -> None:
 def test_the_code_is_told_where_to_write_its_metrics(project: Path) -> None:
     switch_gates_off(project)
     run_services = services(project)
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (step,) = run_services.executor.steps  # type: ignore[attr-defined]
     assert step.environment == {"UTUX_OUTPUT_DIR": step.output_directory}
     (request,) = _provider(run_services).of("implementer")
@@ -120,7 +121,7 @@ def test_the_code_is_told_where_to_write_its_metrics(project: Path) -> None:
 def test_an_invalid_reply_is_retried_once_with_its_problems(project: Path) -> None:
     switch_gates_off(project)
     run_services = services(project, (Raw("methodologist", "not json"), METHOD, CODE))
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     _, second = _provider(run_services).of("methodologist")
     assert "not valid" in second.messages[-1].content
     calls = [
@@ -136,7 +137,7 @@ def test_a_second_invalid_reply_fails_the_stage_and_writes_nothing(project: Path
     switch_gates_off(project)
     bad = Raw("methodologist", json.dumps({"steps": []}))
     with pytest.raises(AgentOutputError, match="methodologist"):
-        run_workflow(project, services(project, (bad, bad)))
+        run_workflow(project, services(project, (bad, bad)), from_stage=Stage.METHODOLOGY)
     (error,) = _events(project, EventType.ERROR)
     assert (error.status, error.status_reason) == (EventStatus.ERROR, "invalid_structured_output")
     assert error.stage is not None
@@ -148,13 +149,15 @@ def test_an_analysis_with_a_bare_number_is_retried_and_then_refused(project: Pat
     switch_gates_off(project)
     bare = Raw("analyst", json.dumps({"text": "The line fits with r2 0.97."}))
     with pytest.raises(AgentOutputError, match="analyst"):
-        run_workflow(project, services(project, (METHOD, CODE, bare, bare)))
+        run_workflow(
+            project, services(project, (METHOD, CODE, bare, bare)), from_stage=Stage.METHODOLOGY
+        )
     assert not (project / "results.md").exists()
 
 
 def test_results_md_holds_numbers_only_with_their_result_ids(project: Path) -> None:
     switch_gates_off(project)
-    outcome = run_workflow(project, services(project))
+    outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     (record,) = outcome.results
     text = (project / "results.md").read_text(encoding="utf-8")
     # Finding 9 of M1-16: no dimensionless unit, the value to its tolerance.
@@ -193,7 +196,7 @@ def test_a_rejection_reruns_the_stage_with_the_feedback_as_input(project: Path) 
     second = plan("Fit a line and count the rows", ("r2",))
     run_services = services(project, (METHOD, second, CODE))
     with pytest.raises(RunPausedError) as first:
-        run_workflow(project, run_services)
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     _answer(project, first.value.approval_id, "reject", FEEDBACK)
     with pytest.raises(RunPausedError) as again:
         resume_workflow(project, run_services)
@@ -218,6 +221,7 @@ def test_a_rejection_reruns_the_stage_with_the_feedback_as_input(project: Path) 
         "finding": "rejected_at_gate",
         "attempt": 1,
         "cap": 2,
+        "evidence": f"{first.value.approval_id} was rejected with the feedback: {FEEDBACK}",
     }
 
 
@@ -225,7 +229,7 @@ def test_rejections_beyond_the_retry_cap_pause_with_retry_limit(project: Path) -
     _edit_config(project, "  retry_cap: 2\n", "  retry_cap: 1\n")
     run_services = services(project, (METHOD, METHOD, METHOD))
     with pytest.raises(RunPausedError) as first:
-        run_workflow(project, run_services)
+        run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     _answer(project, first.value.approval_id, "reject", FEEDBACK)
     with pytest.raises(RunPausedError) as second:
         resume_workflow(project, run_services)
@@ -254,7 +258,7 @@ def _fenced(reply: object) -> str:
 def test_an_answer_in_one_code_fence_is_taken(project: Path) -> None:
     switch_gates_off(project)
     run_services = services(project, (Raw("methodologist", _fenced(METHOD)), CODE))
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     assert len(_provider(run_services).of("methodologist")) == 1
     assert (project / "method.md").read_text(encoding="utf-8") == METHOD_MD
     assert not (project / ".utux" / "traces").exists()
@@ -273,7 +277,7 @@ def test_a_fence_with_more_around_it_is_invalid_and_its_text_is_kept(
 ) -> None:
     switch_gates_off(project)
     run_services = services(project, (Raw("methodologist", answer), METHOD, CODE))
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     calls = [
         e
         for e in _events(project, EventType.MODEL_CALL)
@@ -288,7 +292,7 @@ def test_a_stage_that_fails_names_the_trace_of_its_last_answer(project: Path) ->
     switch_gates_off(project)
     first, second = Raw("methodologist", "not json"), Raw("methodologist", "still not json")
     with pytest.raises(AgentOutputError):
-        run_workflow(project, services(project, (first, second)))
+        run_workflow(project, services(project, (first, second)), from_stage=Stage.METHODOLOGY)
     calls = _events(project, EventType.MODEL_CALL)
     (error,) = _events(project, EventType.ERROR)
     assert error.data == {"trace": f".utux/traces/{calls[1].event_id}.txt"}
@@ -303,7 +307,7 @@ def test_the_retry_of_an_analysis_names_the_refused_word_and_sentence(project: P
     switch_gates_off(project)
     bad = Raw("analyst", json.dumps({"text": "The fit is three times better: [R0001]."}))
     run_services = services(project, (METHOD, CODE, bad))
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     _, retry = _provider(run_services).of("analyst")
     asked = retry.messages[-1].content
     assert "'three'" in asked

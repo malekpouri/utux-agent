@@ -1,10 +1,9 @@
 """The workflow graph of stages 1 to 5 (milestones M1 and M3).
 
 Six nodes run in order: `ideation`, `literature`, `methodology`,
-`implementation`, `experiment` and `analysis`. Until M3-09 `utux run` starts at
-the methodology at the earliest. The analysis belongs to stage 5, experiment and analysis
-(specification, section 4), so its events and sidecars name the stage
-`experiment`. Each node writes its outputs with sidecars, between a
+`implementation`, `experiment` and `analysis`. The analysis belongs to stage 5,
+experiment and analysis (specification, section 4), so its events and sidecars
+name the stage `experiment`. Each node writes its outputs with sidecars, between a
 `stage_start` and a `stage_end` event, and the stage is then committed
 (ADR-0010).
 
@@ -17,19 +16,21 @@ texts are in the files, and the checkpoints are written with
 On resume, the files win: the input hashes each finished node recorded are
 compared with the files, and the run restarts at the earliest node whose
 inputs changed, recorded as a `run_restarted` event. A checkpoint that no
-`run_started` event of the project's log matches is refused.
+`run_started` event of the project's log matches is refused, and so is one
+that cannot be read or that waits at a step this version does not have. A run
+is finished only when its check said so, never because no next step is found.
 
 LangGraph is used only in `utux.core`; this module is the one place that
 builds the graph.
 """
 
-import ast
 import math
 import os
 import platform
 import re
 import shutil
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
@@ -52,7 +53,6 @@ from utux.core.agents import (
     Prompt,
     check_analysis_text,
     check_results,
-    decimals_for_tolerance,
     load_prompt,
     render_method,
     render_results,
@@ -60,6 +60,19 @@ from utux.core.agents import (
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
 from utux.core.entry import DATA_FILE, HYPOTHESIS_FILE, RunStart, plan_start
+from utux.core.findings import (
+    FINDINGS as FINDINGS,
+)
+from utux.core.findings import (
+    HARDCODED_METRIC,
+    METRIC_MISSING,
+    NO_FINDING,
+    REJECTED_AT_GATE,
+    RUN_FAILED,
+    one_line,
+    route_text,
+    written_literals,
+)
 from utux.core.ideation import (
     Critique,
     Ideas,
@@ -93,6 +106,7 @@ from utux.core.literature import (
     judgement_of,
     limit_text,
     match_reason,
+    nearest,
     novelty_text,
     render_bibliography,
     render_literature,
@@ -104,6 +118,7 @@ from utux.errors import (
     AnswerRejectedError,
     ApprovalMismatchError,
     BudgetExhaustedError,
+    CheckpointDataError,
     CheckpointMismatchError,
     ExecutorError,
     ExecutorUnavailableError,
@@ -171,7 +186,7 @@ from utux.schemas.project_config import (
     load_project_config,
 )
 from utux.schemas.result_record import ResultRecord
-from utux.schemas.roles import ROLE_TIERS, escalated_tier
+from utux.schemas.roles import PIPELINE_TIERS, ROLE_TIERS, escalated_tier
 from utux.schemas.run_manifest import (
     Container,
     GitState,
@@ -179,6 +194,7 @@ from utux.schemas.run_manifest import (
     RunManifest,
     load_run_manifest,
 )
+from utux.schemas.run_record import RUN_RECORDS_DIRECTORY, CodeState, RoleModel, RunRecord
 from utux.schemas.source_record import Concern
 from utux.sources.cache import ContentCache
 from utux.sources.calls import LoggedLiteratureSource
@@ -199,6 +215,7 @@ from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE, TRA
 from utux.workspace.model_cache import ModelCache
 from utux.workspace.model_calls import LoggedModelCaller
 from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
+from utux.workspace.source_tree import code_state, source_tree
 from utux.workspace.unrecorded import KeptFile, is_unrecorded, keep_unrecorded
 from utux.workspace.writer import writing_command
 
@@ -247,6 +264,13 @@ class WorkflowServices:
             with each unrecorded file the run is going to replace.
         file_kept_shown: Called with the copy of an unrecorded file, before
             a stage replaces the file.
+        early_shown: Called before a run that starts at stage 1 or 2, with
+            where its searches go and the estimate of these stages.
+        record_shown: Called with the record of a run once it has started.
+        route_shown: Called with a route back in words when it happens;
+            `utux run` prints it.
+        wait: Waits this many seconds, before failed searches are made once
+            more; tests pass one that does not.
         novelty_shown: Called with what the literature search showed, in
             words, once stage 2 has written its files;
         estimate_shown: Called with the estimate before a stage that asks a
@@ -275,6 +299,10 @@ class WorkflowServices:
     start_shown: Callable[[RunStart], None] | None = None
     replacing_shown: Callable[["ReplacedFile"], None] | None = None
     file_kept_shown: Callable[[KeptFile], None] | None = None
+    early_shown: Callable[["EarlyStages"], None] | None = None
+    record_shown: Callable[[RunRecord], None] | None = None
+    route_shown: Callable[[str], None] | None = None
+    wait: Callable[[float], None] = time.sleep
     novelty_shown: Callable[[str], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
     literature: Mapping[str, LiteratureSource] = field(default_factory=dict)
@@ -617,12 +645,34 @@ def _with_finding(context: _Context, state: RunState, node: str, inputs: str) ->
             f"novel. Propose ideas that these works do not cover:\n\n{match_reason(search)}"
         )
     if finding != NO_FINDING:
-        return (
+        back = _routes_to(context, STAGE_OF[node])
+        evidence = back[-1].data.get("evidence") if back else None
+        asked = (
             inputs
             + "\n\nThe previous attempt was sent back to this stage with the finding: "
             + f"{finding}."
         )
+        if evidence is not None:
+            asked += f"\n\nThe evidence: {evidence}."
+        code = context.project / "code" / "main.py"
+        # A person may have removed it since; the method is enough to write it again.
+        if node == "implementation" and code.is_file():
+            previous = code.read_text(encoding="utf-8")
+            asked += f"\n\nThe code of the previous attempt:\n\n{previous}"
+        return asked
     return inputs
+
+
+def _routes_to(context: _Context, stage: Stage) -> list[Event]:
+    """This run's route backs to a stage that were made, in order."""
+    return [
+        event
+        for event in context.log
+        if event.type is EventType.ROUTE_BACK
+        and event.run_id == context.run_id
+        and event.status is EventStatus.OK
+        and event.data.get("to_stage") == stage.value
+    ]
 
 
 _ROLES_OF = {
@@ -671,6 +721,63 @@ class StageEstimate:
     upper_usd: Decimal | None
     unknown_models: tuple[str, ...]
     remaining_usd: Decimal
+
+
+@dataclass(frozen=True)
+class EarlyStages:
+    """What a run that starts at stage 1 or 2 does there, before it starts (M3-09).
+
+    `searched` and `resolved` name the sources that get the search queries and
+    those asked only about the works found; both are empty when the run stops
+    before the review, or the data policy allows no search (`local_only`).
+    The numbers are as in `StageEstimate`, over every role of `stages`, for
+    one pass: a route back to ideation adds another.
+    """
+
+    stages: tuple[Stage, ...]
+    searched: tuple[str, ...]
+    resolved: tuple[str, ...]
+    local_only: bool
+    calls: int
+    upper_calls: int
+    usd: Decimal | None
+    upper_usd: Decimal | None
+    unknown_models: tuple[str, ...]
+
+
+def _early_stages(context: _Context, first: Stage, to_stage: Stage | None) -> EarlyStages | None:
+    """What the run does in stages 1 and 2, or None when it starts after them."""
+    last = Stage.IDEATION if to_stage is Stage.IDEATION else Stage.LITERATURE
+    nodes = [
+        node
+        for node in ("ideation", "literature")
+        if RUN_STAGES.index(first) <= RUN_STAGES.index(STAGE_OF[node]) <= RUN_STAGES.index(last)
+    ]
+    if not nodes:
+        return None
+    estimates = [
+        _estimate(context, node, role, calls)
+        for node in nodes
+        for role, calls in _expected_calls(context, node)
+        # The idea of this run is then a generated one, which stage 1 checks.
+        if not (node == "literature" and role == "idea_critic" and "ideation" in nodes)
+    ]
+    review = "literature" in nodes
+    searching = review and _may_search(context)
+    sources = context.services.literature
+    known = [e.usd for e in estimates if e.usd is not None]
+    bounds = [e.upper_usd for e in estimates if e.upper_usd is not None]
+    return EarlyStages(
+        stages=tuple(STAGE_OF[node] for node in nodes),
+        searched=tuple(n for n in SEARCHED if n in sources) if searching else (),
+        resolved=tuple(sorted(set(sources) - set(SEARCHED))) if searching else (),
+        local_only=review and not searching,
+        calls=sum(e.calls for e in estimates),
+        upper_calls=sum(e.upper_calls for e in estimates),
+        usd=sum(known, Decimal(0)) if len(known) == len(estimates) else None,
+        upper_usd=sum(bounds, Decimal(0)) if len(bounds) == len(estimates) else None,
+        unknown_models=tuple(sorted({m for e in estimates for m in e.unknown_models})),
+    )
 
 
 def _mean_costs(context: _Context) -> dict[str, Decimal]:
@@ -766,12 +873,8 @@ def _check_routes(context: _Context, stage: Stage) -> list[str]:
     """
     return [
         str(event.data.get("finding"))
-        for event in context.log
-        if event.type is EventType.ROUTE_BACK
-        and event.run_id == context.run_id
-        and event.status is EventStatus.OK
-        and event.data.get("to_stage") == stage.value
-        and event.data.get("finding") != REJECTED_AT_GATE
+        for event in _routes_to(context, stage)
+        if event.data.get("finding") != REJECTED_AT_GATE
     ]
 
 
@@ -1333,7 +1436,7 @@ def _literature(
         queries = _ask(
             context, "literature", "query_writer", asked, Queries, check=check_queries
         ).queries
-        found = run_searches(queries, sources)
+        found = run_searches(queries, sources, wait=context.services.wait)
         searches = found.searches
         if all(s.outcome == "failed" for s in searches):
             _log_error(context, Stage.LITERATURE, SEARCH_FAILED)
@@ -1460,7 +1563,9 @@ def _novelty(context: _Context) -> Callable[[RunState], RunState]:
         generated = search.idea_path == IDEA_FILE and not idea.created_by.startswith("human:")
         finding = search.verdict.value
         if generated and search.verdict is Novelty.CLOSE_SAME_DATA:
-            _route_back(context, Stage.LITERATURE, Stage.IDEATION, finding)
+            close = [work for work, judged in nearest(search) if judged.close]
+            evidence = "; ".join(f"{work.title} ({work.source_id})" for work in close)
+            _route_back(context, Stage.LITERATURE, Stage.IDEATION, finding, evidence)
             return {
                 "stages": {},
                 "novelty_route": "ideation",
@@ -1817,7 +1922,7 @@ def _node(context: _Context, node: str) -> Callable[[RunState], RunState]:
             check_method((context.project / "method.md").read_text(encoding="utf-8"))
         if node in GATE_BEFORE:
             gate, path = GATE_BEFORE[node]
-            # A run that starts without an idea has none to approve (until M3-09).
+            # A run started after stage 1, with --from, may have no idea to approve.
             wanted = gate is not Gate.IDEA or _current_idea(context.project) == path
             if wanted and context.config.oversight.gate_enabled(gate):
                 _pass_gate(context, gate, path)
@@ -1878,20 +1983,7 @@ DEFAULT_RETRY_CAP = 2
 """The default of `workflow.retry_cap`: how many times a run may be routed
 back to one stage before it pauses."""
 
-RUN_FAILED = "run_failed"
-METRIC_MISSING = "metric_missing"
-NO_FINDING = "none"
-REJECTED_AT_GATE = "rejected_at_gate"
-HARDCODED_METRIC = "hardcoded_metric"
 END_ROUTE = "end"
-FINDINGS = (
-    RUN_FAILED,
-    HARDCODED_METRIC,
-    METRIC_MISSING,
-    REJECTED_AT_GATE,
-    Novelty.CLOSE_SAME_DATA.value,
-    NO_FINDING,
-)
 ROUTES = (*NODES, END_ROUTE)
 
 _ROUTE_FOR = {
@@ -1938,52 +2030,31 @@ def check_method(method: str) -> None:
         )
 
 
-def _finding(context: _Context, state: RunState) -> str:
+def _finding(context: _Context, state: RunState) -> tuple[str, str]:
+    """What the check after the analysis found, and the evidence for it."""
     project = context.project
     run = state.get("experiment_run", "")
     manifest = load_run_manifest(project / "runs" / run / "manifest.json")
-    if manifest.exit_status != 0 or manifest.stopped_by is not None:
-        return RUN_FAILED
+    if manifest.stopped_by is not None:
+        return RUN_FAILED, f"run {run} was stopped by its {manifest.stopped_by.value} limit"
+    if manifest.exit_status != 0:
+        return RUN_FAILED, f"run {run} ended with exit status {manifest.exit_status}"
     records = _read_records(project, state.get("results", []))
     code = (project / "code" / "main.py").read_text(encoding="utf-8")
-    if any(hard_coded(code, record.value, record.tolerance) for record in records):
-        return HARDCODED_METRIC
+    written = [
+        f"{record.metric} ({record.id}) is {record.value!r}, and " + ", ".join(map(str, literals))
+        for record in records
+        if (literals := written_literals(code, record.value))
+    ]
+    if written:
+        return HARDCODED_METRIC, "; ".join(written)
     method = (project / "method.md").read_text(encoding="utf-8")
-    if named_metrics(method) - {record.metric for record in records}:
-        return METRIC_MISSING
-    return NO_FINDING
-
-
-def hard_coded(code: str, value: float, tolerance: float) -> bool:
-    """Whether a metric's value appears as a numeric literal in the code.
-
-    The value and every int or float literal are rounded to the decimals the
-    tolerance implies before they are compared. The code is parsed, never
-    run; code that does not parse has no literals to compare. This is a
-    heuristic that catches only the plain case of a value written into the
-    code; the reviewer (M3) and the negative control (M4) are the stronger
-    checks.
-    """
-    try:
-        tree = ast.parse(code)
-    except SyntaxError:
-        return False
-    decimals = decimals_for_tolerance(tolerance)
-
-    def rounded(number: float) -> float:
-        return number if decimals is None else round(number, decimals)
-
-    target = rounded(value)
-    for node in ast.walk(tree):
-        literal = node.value if isinstance(node, ast.Constant) else None
-        # bool is an int, but True and False are not numbers written into code.
-        if (
-            isinstance(literal, int | float)
-            and not isinstance(literal, bool)
-            and rounded(float(literal)) == target
-        ):
-            return True
-    return False
+    missing = sorted(named_metrics(method) - {record.metric for record in records})
+    if missing:
+        return METRIC_MISSING, (
+            f"method.md names {', '.join(missing)}, and run {run} reported no such metric"
+        )
+    return NO_FINDING, ""
 
 
 def _routes_so_far(context: _Context, to_stage: str) -> tuple[int, int]:
@@ -2010,7 +2081,9 @@ def _routes_so_far(context: _Context, to_stage: str) -> tuple[int, int]:
     return routes, raises
 
 
-def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: str) -> None:
+def _route_back(
+    context: _Context, from_stage: Stage, to_stage: Stage, finding: str, evidence: str
+) -> None:
     """Record a route back to a stage, within its retry cap, or pause the run."""
     routes, raises = _routes_so_far(context, to_stage.value)
     attempt, cap = routes + 1, context.config.workflow.retry_cap + raises
@@ -2029,9 +2102,12 @@ def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: 
                 "finding": finding,
                 "attempt": attempt,
                 "cap": cap,
+                "evidence": one_line(evidence),
             },
         )
     )
+    if not refused and context.services.route_shown is not None:
+        context.services.route_shown(route_text(event.data, refused=False))
     if refused:
         _ask_for_approval(
             context, from_stage, kind=ApprovalKind.RETRY_LIMIT, refused_event_id=event.event_id
@@ -2040,11 +2116,11 @@ def _route_back(context: _Context, from_stage: Stage, to_stage: Stage, finding: 
 
 def _check(context: _Context) -> Callable[[RunState], RunState]:
     def run_check(state: RunState) -> RunState:
-        finding = _finding(context, state)
+        finding, evidence = _finding(context, state)
         if finding == NO_FINDING:
             return {"route_to": END_ROUTE, "finding": NO_FINDING}
         to = _ROUTE_FOR[finding]
-        _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding)
+        _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding, evidence)
         return {"route_to": to, "finding": finding}
 
     return run_check
@@ -2136,6 +2212,7 @@ def _ask_for_approval(
         execution=execution,
         finding=finding,
         question=question,
+        note=_note(context, gate),
         requested_by=SYSTEM_ACTOR,
         requested_at=_timestamp(),
     )
@@ -2155,14 +2232,60 @@ def _ask_for_approval(
             artifacts=() if artifact is None else (artifact.artifact_id,),
         )
     )
-    raise _paused(approval_id, question=question)
+    raise _paused(approval_id, question=question, note=request.note)
 
 
-def _paused(approval_id: str, detail: str = "", question: str | None = None) -> RunPausedError:
+def _note(context: _Context, gate: Gate | None) -> str | None:
+    """What a person should know before answering: route backs, and the idea beside the question.
+
+    The route backs are those since the last request, so that each is told once;
+    one about the budget does not count, since it says nothing of the files.
+    """
+    routes: list[str] = []
+    for event in context.log:
+        if event.run_id != context.run_id:
+            continue
+        if event.type is EventType.ROUTE_BACK:
+            routes.append(route_text(event.data, refused=event.status is EventStatus.REFUSED))
+        elif (
+            event.type is EventType.APPROVAL_REQUESTED
+            and event.data.get("kind") != ApprovalKind.BUDGET_EXHAUSTED.value
+        ):
+            routes.clear()
+    lines = routes + (_idea_beside_question(context.project) if gate is Gate.IDEA else [])
+    return "\n".join(lines) or None
+
+
+_CHOSEN_IDEA = re.compile(r"^## Chosen idea: (.+)$", flags=re.MULTILINE)
+
+
+def _idea_beside_question(project: Path) -> list[str]:
+    """The person's question and the chosen idea's title, so that a changed question is seen."""
+    lines = []
+    question = project / "inputs" / "question.md"
+    if question.is_file():
+        text = question.read_text(encoding="utf-8")
+        said = " ".join(line for line in text.splitlines() if not line.startswith("#"))
+        if said.strip():
+            lines.append(f"Your question: {one_line(said)}")
+    # An idea a person supplied may have no such line; the gate then names only the file.
+    chosen = _CHOSEN_IDEA.search((project / IDEA_FILE).read_text(encoding="utf-8"))
+    if chosen is not None:
+        lines.append(f"The chosen idea: {one_line(chosen.group(1))}")
+    return lines
+
+
+def _paused(
+    approval_id: str,
+    detail: str = "",
+    question: str | None = None,
+    note: str | None = None,
+) -> RunPausedError:
     path = f"{APPROVALS_DIRECTORY}/{approval_id}.request.json"
+    more = "".join(f".\n\n{text.removesuffix('.')}" for text in (note, question) if text)
     return RunPausedError(
         f"the run waits for an answer to {approval_id} ({path}){detail}; answer it, then run "
-        "utux run again" + ("" if question is None else f".\n\n{question}"),
+        f"utux run again{more}",
         approval_id,
     )
 
@@ -2190,7 +2313,7 @@ def _pass_gate(context: _Context, gate: Gate, path: str) -> None:
         decision = answered.get(approval_id)
         if decision is None:
             if request.artifact_id == current.artifact_id:
-                raise _paused(approval_id)
+                raise _paused(approval_id, note=request.note)
             break
         if decision == Decision.REJECT.value:
             # A rejected version is never approved, even if the stage gave the
@@ -2259,7 +2382,7 @@ def _pass_idea_finding(context: _Context, path: str, finding: str, text: str) ->
         if decision == Decision.APPROVE.value:
             return
         if decision is None and request.approval_id in mine:
-            raise _paused(request.approval_id, question=request.question)
+            raise _paused(request.approval_id, question=request.question, note=request.note)
     _ask_for_approval(
         context,
         Stage.LITERATURE,
@@ -2470,12 +2593,14 @@ def _outcome(
 
 # Where a run starts and stops (utux run --from and --to)
 
-RUN_STAGES = (Stage.METHODOLOGY, Stage.IMPLEMENTATION, Stage.EXPERIMENT)
-"""The stages `utux run` has, in order. Ideation (M3-07) and the literature review
-(M3-08) join them in M3-09; until then only `run_workflow` starts at them."""
-
-_EARLY_STAGES = (Stage.IDEATION, Stage.LITERATURE)
-_ALL_RUN_STAGES = (*_EARLY_STAGES, *RUN_STAGES)
+RUN_STAGES = (
+    Stage.IDEATION,
+    Stage.LITERATURE,
+    Stage.METHODOLOGY,
+    Stage.IMPLEMENTATION,
+    Stage.EXPERIMENT,
+)
+"""The stages `utux run` has, in order. Writing joins them with M3-10 to M3-14."""
 
 _FIRST_NODE = {
     Stage.IDEATION: "ideation",
@@ -2506,7 +2631,7 @@ def run_stage(name: str, option: str) -> Stage:
     """The stage a `--from` or `--to` option names.
 
     Raises:
-        RunRefusedError: It is not a stage a run has in M1.
+        RunRefusedError: It is not a stage a run has.
     """
     names = ", ".join(s.value for s in RUN_STAGES[:-1]) + f" and {RUN_STAGES[-1].value}"
     try:
@@ -2523,9 +2648,9 @@ def run_stage(name: str, option: str) -> Stage:
 
 def _check_stages(from_stage: Stage, to_stage: Stage | None) -> None:
     for stage, option in ((from_stage, "--from"), (to_stage, "--to")):
-        if stage is not None and stage not in _EARLY_STAGES:
+        if stage is not None:
             run_stage(stage.value, option)
-    order = _ALL_RUN_STAGES
+    order = RUN_STAGES
     if to_stage is not None and order.index(to_stage) < order.index(from_stage):
         raise RunRefusedError(
             f"--to {to_stage.value} comes before --from {from_stage.value}; a run goes "
@@ -2580,11 +2705,14 @@ def _check_literature(
     person: str | None,
 ) -> None:
     """Refuse a run with the literature review that has no idea or no source to search."""
-    if start.first_stage not in _EARLY_STAGES:
+    if start.first_stage not in (Stage.IDEATION, Stage.LITERATURE):
         return
-    if person is not None and not staleness.is_person_id(person):
+    # Only a hypothesis is recorded under the id, which may be the login name.
+    records = (project / HYPOTHESIS_FILE).is_file()
+    if records and person is not None and not staleness.is_person_id(person):
         raise RunRefusedError(
-            f"{person!r} is not an id: use lower-case letters, digits, '.', '_' and '-'"
+            f"{HYPOTHESIS_FILE} cannot be recorded as made by {person!r}: give your own id of "
+            "lower-case letters, digits, _, . and -, with --by"
         )
     if to_stage is Stage.IDEATION:
         return
@@ -2654,6 +2782,70 @@ def _record_supplied(project: Path, start: RunStart) -> None:
         if file.replaces is not None:
             # What was built from the replaced version is stale (ADR-0026).
             mark_stale(project, file.replaces)
+
+
+def _run_record(
+    project_config: ProjectConfig, services: WorkflowServices, run_id: str, code: CodeState
+) -> RunRecord:
+    """What the run is going to run with."""
+    models = models_for(project_config)
+    names = {p.name.partition("@")[0] for p in services.prompts.glob("*@*.md")}
+    return RunRecord(
+        schema_version=RunRecord.SCHEMA_VERSION,
+        run_id=run_id,
+        code=code,
+        profile=project_config.profile,
+        provider=services.provider.name,
+        image_digest=services.image_digest,
+        prompts={n: load_prompt(services.prompts, n).version for n in sorted(names)},
+        roles={
+            role: RoleModel(tier=tier, model=models.tiers.get(tier))
+            for role in PIPELINE_TIERS
+            for tier in (models.roles.get(role, PIPELINE_TIERS[role]),)
+        },
+        tiers=models.tiers,
+        output_limits={
+            model: output_limit(model, models.output_limits)
+            for model in sorted(set(models.tiers.values()))
+        },
+    )
+
+
+def _start_recorded(
+    project: Path,
+    services: WorkflowServices,
+    config: ProjectConfig,
+    log: EventLog,
+    data: dict[str, Scalar],
+) -> str:
+    """Write the run's record and the `run_started` event that names it; the run's id.
+
+    The record comes first, so that an event never names a missing file.
+    """
+    code = code_state(source_tree())
+    written: list[RunRecord] = []
+
+    def start(run_id: str) -> NewEvent:
+        record = _run_record(config, services, run_id, code)
+        path = project / RUN_RECORDS_DIRECTORY / f"{run_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, record.to_json())
+        written.append(record)
+        return NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.RUN_STARTED,
+            status=EventStatus.OK,
+            data={**data, "record_hash": hash_file(path), **_code_data(code)},
+        )
+
+    run_id = log.append_with(start).event_id
+    if services.record_shown is not None:
+        services.record_shown(written[0])
+    return run_id
+
+
+def _code_data(code: CodeState) -> dict[str, Scalar]:
+    return {"code_commit": code.commit, "code_clean": code.tree_clean}
 
 
 def run_workflow(
@@ -2732,17 +2924,19 @@ def run_workflow(
             )
         if services.start_shown is not None:
             services.start_shown(planned)
+        if services.early_shown is not None:
+            # Before the run has an id, and before any call.
+            early = _early_stages(
+                _context(project, services, "", check.ok), planned.first_stage, to_stage
+            )
+            if early is not None:
+                services.early_shown(early)
         _record_supplied(project, planned)
-        if planned.first_stage in _EARLY_STAGES:
+        if planned.first_stage in (Stage.IDEATION, Stage.LITERATURE):
             _record_hypothesis(
                 project, EDITED_BY if supplied_by is None else f"human:{supplied_by}"
             )
-        started = log.append(
-            NewEvent(
-                actor=SYSTEM_ACTOR, type=EventType.RUN_STARTED, status=EventStatus.OK, data=data
-            )
-        )
-        run_id = started.event_id
+        run_id = _start_recorded(project, services, config, log, data)
         if planned.supplied and check.ok:
             # Kept in git first, since a stage of the run may replace them.
             commit_stage(project, f"utux: supplied files ({run_id})")
@@ -2761,9 +2955,54 @@ def run_workflow(
         return _outcome(project, run_id, check.ok, final, finished)
 
 
+@contextmanager
+def _readable() -> Iterator[None]:
+    """Report a checkpoint database that cannot be read, as a typed error."""
+    try:
+        yield
+    except (sqlite3.DatabaseError, CheckpointDataError, KeyError, ValueError) as error:
+        detail = " ".join(str(error).split())
+        raise CheckpointMismatchError(
+            f"{CHECKPOINT_FILE} cannot be read ({type(error).__name__}: {detail}), so its run "
+            "cannot be resumed. Move the file aside to start a new run"
+        ) from error
+
+
+def _next_node(
+    project: Path, app: Any, started: Event, state: RunState, snapshot: Any
+) -> str | None:
+    """The node an unfinished run continues at, or None when the run is finished.
+
+    LangGraph names no next step in three cases: the run ended; it stopped
+    after its first checkpoint, before its first step; or it waits at a step
+    that this graph does not have. Only the first is a finished run.
+
+    Raises:
+        RunRefusedError: The run waits at a step this version does not have.
+    """
+    known = {*NODES, NOVELTY_NODE, CHECK_NODE}
+    if snapshot.next and snapshot.next[0] in known:
+        return str(snapshot.next[0])
+    if not snapshot.next:
+        # Before the check existed (M1-12), a run ended with its analysis.
+        ended = state.get("route_to", END_ROUTE if "analysis" in state.get("stages", {}) else None)
+        if ended == END_ROUTE:
+            return None
+        if (snapshot.metadata or {}).get("source") == "input":
+            # Before M3-06 every run started at the methodology.
+            first = Stage(str(started.data.get("first_stage", Stage.METHODOLOGY.value)))
+            _enter(app, started.event_id, _FIRST_NODE[first], {"stages": {}, "results": []})
+            return _FIRST_NODE[first]
+    raise RunRefusedError(
+        f"run {started.event_id} was left unfinished by another version of utux, at a step this "
+        "version does not have. Continue it with that version, or start a new run with: "
+        f"utux run {project} --from STAGE"
+    )
+
+
 def checkpointed_state(project: Path, run_id: str) -> tuple[dict[str, Any], Any]:
     """The checkpointed state of a run, and the serializer that read it."""
-    with _saver(project) as saver:
+    with _readable(), _saver(project) as saver:
         checkpoint = saver.get_tuple(_thread(run_id))
         if checkpoint is None:
             raise NoRunToResumeError(f"there is no checkpoint of run {run_id}")
@@ -2771,7 +3010,7 @@ def checkpointed_state(project: Path, run_id: str) -> tuple[dict[str, Any], Any]
 
 
 def _threads(project: Path) -> list[str]:
-    with closing(sqlite3.connect(project / CHECKPOINT_FILE)) as connection:
+    with _readable(), closing(sqlite3.connect(project / CHECKPOINT_FILE)) as connection:
         rows = connection.execute("select distinct thread_id from checkpoints").fetchall()
     return [str(row[0]) for row in rows]
 
@@ -2791,10 +3030,11 @@ def resume_workflow(
 
     Raises:
         NoRunToResumeError: There is no checkpoint, or the run is finished.
-        RunRefusedError: `to_stage` is not a stage of a run, or the run is
-            past it. Nothing is written.
+        RunRefusedError: `to_stage` is not a stage of a run, the run is
+            past it, or the run waits at a step of another version of utux.
+            Nothing is written.
         CheckpointMismatchError: No `run_started` event matches the
-            checkpoint. Nothing is written.
+            checkpoint, or it cannot be read. Nothing is written.
         ProjectLockedError: Another command holds the project lock, or a
             crashed run left it behind.
     """
@@ -2824,11 +3064,13 @@ def resume_workflow(
         context = _context(project, services, run_id, commits)
         with _saver(project) as saver:
             app = _graph(context, saver)
-            snapshot = app.get_state(_thread(run_id))
-            if not snapshot.next:
+            with _readable():
+                snapshot = app.get_state(_thread(run_id))
+            state: RunState = snapshot.values
+            upcoming = _next_node(project, app, started[run_id], state, snapshot)
+            if upcoming is None:
                 raise NoRunToResumeError(f"run {run_id} is finished; there is nothing to resume")
             last = None if to_stage is None else _LAST_NODE[to_stage]
-            upcoming = snapshot.next[0]
             # The finding of stage 2 belongs to it, until the run goes on.
             at_node = "literature" if upcoming == NOVELTY_NODE else upcoming
             if last is not None and (
@@ -2845,9 +3087,10 @@ def resume_workflow(
                     type=EventType.RUN_RESUMED,
                     status=EventStatus.OK,
                     run_id=run_id,
+                    # Another version than the one that started it, perhaps.
+                    data=_code_data(code_state(source_tree())),
                 )
             )
-            state: RunState = snapshot.values
             # Answers first, so that an edit at a gate is recorded as the
             # person's version, not as an edit outside utux.
             _apply_answers(context)
@@ -2861,7 +3104,15 @@ def resume_workflow(
             if rejection is not None:
                 approval_id, node, from_stage = rejection
                 position = next_position = NODES.index(node)
-                _route_back(context, from_stage, STAGE_OF[node], REJECTED_AT_GATE)
+                answer = _response(project, approval_id)
+                feedback = None if answer is None else answer.feedback
+                _route_back(
+                    context,
+                    from_stage,
+                    STAGE_OF[node],
+                    REJECTED_AT_GATE,
+                    f"{approval_id} was rejected with the feedback: {feedback}",
+                )
                 kept = {n: state["stages"][n] for n in NODES[:position] if n in state["stages"]}
                 _enter(
                     app,

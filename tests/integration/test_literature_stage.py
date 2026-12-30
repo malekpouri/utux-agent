@@ -1,7 +1,7 @@
 """M3-08: stage 2 in the graph: search, novelty, and what happens to an idea.
 
-Until M3-09 `utux run` starts at the methodology, so these runs start through
-the library. The models are scripted by prompt, the literature sources are
+These runs start through the library; `test_run_from_ideation.py` runs all
+five stages with `utux run`. The models are scripted by prompt, the literature sources are
 synthetic catalogs, nothing reaches the network and nothing is executed.
 """
 
@@ -39,6 +39,7 @@ from utux.core.workflow import (
 from utux.errors import (
     AgentOutputError,
     IdeaNotFeasibleError,
+    LiteratureRateLimitError,
     LiteratureSearchError,
     LiteratureUnavailableError,
     RunPausedError,
@@ -46,7 +47,7 @@ from utux.errors import (
     SourceStoreError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import RetractionStatus
+from utux.interfaces.literature_source import RetractionStatus, WorkMetadata
 from utux.schemas.approval import ApprovalKind, ApprovalRequest, Decision, load_approval_request
 from utux.schemas.artifact_metadata import ArtifactState
 from utux.schemas.common import Stage
@@ -404,6 +405,52 @@ def test_a_source_that_is_down_makes_the_result_incomplete(project: Path) -> Non
     assert "No close match was found" not in text
 
 
+class _Failing(ScriptedLiteratureSource):
+    """A source whose first searches fail, each with the next error."""
+
+    def __init__(self, *errors: Exception) -> None:
+        super().__init__(WORKS, name="arxiv")
+        self.errors = list(errors)
+
+    def search(self, query: str, limit: int) -> tuple[WorkMetadata, ...]:
+        if self.errors:
+            raise self.errors.pop(0)
+        return super().search(query, limit)
+
+
+def test_a_failed_search_is_made_once_more_after_the_others(project: Path) -> None:
+    waits: list[float] = []
+    found = services(project, (_ideas(), _critique(), *CLEAR))
+    found.literature = scripted_sources(arxiv=_Failing(LiteratureRateLimitError("synthetic")))
+    found.wait = waits.append
+    run_workflow(project, found, from_stage=Stage.IDEATION, to_stage=Stage.LITERATURE)
+    search = _search(project)
+    assert [(s.source, s.outcome) for s in search.searches] == [("openalex", "ok"), ("arxiv", "ok")]
+    assert search.verdict is not Verdict.INCOMPLETE
+    assert waits == [30.0]
+    # Both tries are in the log.
+    calls = [
+        (e.data["source"], e.status_reason)
+        for e in _events(project, EventType.LITERATURE_CALL)
+        if e.data["operation"] == "search"
+    ]
+    assert calls == [("openalex", None), ("arxiv", "rate_limited"), ("arxiv", None)]
+
+
+def test_a_search_that_fails_twice_is_named_with_its_source_and_reason(project: Path) -> None:
+    failing = _Failing(LiteratureRateLimitError("synthetic"), LiteratureRateLimitError("synthetic"))
+    _run(
+        project,
+        _ideas(),
+        _critique(),
+        *CLEAR,
+        start=Stage.IDEATION,
+        to=Stage.LITERATURE,
+        sources=scripted_sources(arxiv=failing),
+    )
+    assert "1 of 2 searches failed: arXiv 1 (rate limit)" in _literature(project)
+
+
 def test_when_every_search_fails_the_stage_fails_and_resuming_tries_again(project: Path) -> None:
     down = scripted_sources(
         openalex=ScriptedLiteratureSource((), every_call=DOWN, name="openalex"),
@@ -620,6 +667,7 @@ def test_a_generated_idea_that_is_not_novel_goes_back_to_stage_1(project: Path, 
         "finding": "close_match_same_data",
         "attempt": 1,
         "cap": 2,
+        "evidence": "A line fits table number 1 (doi:10.0000/w1)",
     }
     second = _provider(found).of("ideator")[1].messages[-1].content
     # The reason, with the passage that shows it.
@@ -944,9 +992,3 @@ def test_validate_checks_the_search_file_and_what_a_source_was_found_from(projec
     (project / ".utux" / "meta" / "search-v001.json").unlink()
     codes = {(p.field, p.code) for p in validate_project(project).problems}
     assert ("found_from", "unknown_reference") in codes
-
-
-def test_the_command_line_does_not_start_at_the_literature_review_yet(project: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(project), "--from", "literature"])
-    assert result.exit_code == 1
-    assert "methodology, implementation and experiment" in result.output

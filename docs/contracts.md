@@ -200,6 +200,7 @@ other kinds (codes `required_for_kind` and `not_allowed_for_kind`):
 | `refused_event_id` | event id; kinds `budget_exhausted` and `retry_limit` only | The event of the refused call. `utux validate` checks that it is in `events.jsonl` (`unknown_reference`) |
 | `finding` | code; kind `idea_finding` only | What stage 2 found, such as `close_match_same_data`, `narrower_data` or `not_feasible`. It may be absent from a request written before M3-08 |
 | `question` | text; kind `idea_finding` only | The finding in words, and what each answer does. As `finding`, it may be absent |
+| `note` | text or null | What to know before answering, one thing on each line: the route backs since the last request, with their evidence, and at the idea gate the question beside the chosen idea's title. It may be absent from a request written before M3-09 |
 | `requested_by` | actor | Who asks |
 | `requested_at` | UTC timestamp | When the request was written |
 
@@ -332,6 +333,7 @@ metrics.schema.json             annotation_pool.schema.json
 annotation_batch.schema.json    extraction_work.schema.json
 labelling_work.schema.json      adjudication.schema.json
 reference_claims.schema.json    literature_search.schema.json
+run_record.schema.json
 ```
 
 The directory is created if it does not exist. Existing schema files are

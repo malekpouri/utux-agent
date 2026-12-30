@@ -30,6 +30,7 @@
   },
   "finding": null,
   "question": null,
+  "note": null,
   "requested_by": "agent:methodologist",
   "requested_at": "2026-11-15T10:05:00Z"
 }

@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from literature_scripts import CLEAR, scripted_sources
+from test_ideation_stage import _critique, _ideas
+from test_literature_stage import _critic
 from typer.testing import CliRunner
 from workflow_scripts import (
     CODE,
@@ -29,7 +32,7 @@ from workflow_scripts import (
 from utux.cli import app
 from utux.core.approvals import answer_approval
 from utux.core.entry import RunStart
-from utux.core.workflow import resume_workflow, run_or_resume, run_workflow
+from utux.core.workflow import WorkflowServices, resume_workflow, run_or_resume, run_workflow
 from utux.errors import MethodFormatError, RunPausedError, RunRefusedError
 from utux.events.log import EventLog
 from utux.schemas.approval import Decision, load_approval_request
@@ -96,6 +99,13 @@ def _has_sidecar(project: Path, artifact_id: str) -> bool:
     return (project / ".utux" / "meta" / f"{artifact_id}.json").exists()
 
 
+def _all_stages(project: Path) -> WorkflowServices:
+    """Scripted services with the answers of stages 1 and 2 too."""
+    found = services(project, (_ideas(), _critique(), _critic(), *CLEAR, METHOD, CODE))
+    found.literature = scripted_sources()
+    return found
+
+
 def _asked(run_services: Any, role: str) -> str:
     provider = run_services.provider
     assert isinstance(provider, RoleScriptedProvider)
@@ -121,17 +131,16 @@ def test_the_inputs_decide_the_entry_stage(
     project: Path, files: tuple[str, ...], entry: str
 ) -> None:
     _write(project, *(f"inputs/{name}.md" for name in files))
-    run_workflow(project, services(project))
-    # Until M3-09 the first stage that exists is the methodology.
-    assert _started(project) == (entry, "methodology")
-    assert _nodes(project)[0] == "methodology"
+    run_workflow(project, _all_stages(project))
+    assert _started(project) == (entry, entry)
+    assert _nodes(project)[0] == entry
 
 
 def test_other_input_files_stay_context_but_decide_nothing(project: Path) -> None:
     _write(project, "inputs/hypothesis.md", "inputs/notes.md")
-    run_services = services(project)
+    run_services = _all_stages(project)
     run_workflow(project, run_services)
-    assert _started(project) == ("literature", "methodology")
+    assert _started(project) == ("literature", "literature")
     assert "Synthetic text of inputs/notes.md." in _asked(run_services, "methodologist")
 
 
@@ -173,7 +182,7 @@ def test_an_explicit_from_wins_and_both_stages_are_recorded(project: Path) -> No
 @pytest.mark.parametrize(
     ("files", "entry", "first"),
     [
-        (("idea.md",), "literature", "methodology"),
+        (("idea.md",), "literature", "literature"),
         (("literature.md",), "methodology", "methodology"),
         (("method.md",), "implementation", "implementation"),
         (("method.md", "code/main.py"), "experiment", "experiment"),
@@ -185,7 +194,7 @@ def test_a_supplied_file_starts_the_run_after_its_stage(
     project: Path, files: tuple[str, ...], entry: str, first: str
 ) -> None:
     _write(project, *files)
-    run_workflow(project, services(project), supplied_by="jane")
+    run_workflow(project, _all_stages(project), supplied_by="jane")
     assert _started(project) == (entry, first)
     assert _nodes(project)[0] == first
     names = {"code/main.py": "code"}
@@ -207,10 +216,13 @@ def test_latest_means_stage_order_not_file_time(project: Path) -> None:
 
 def test_a_supplied_idea_reaches_the_methodologist_and_is_an_input(project: Path) -> None:
     _write(project, "idea.md")
-    run_services = services(project)
+    run_services = _all_stages(project)
     run_workflow(project, run_services, supplied_by="jane")
     assert "Synthetic text of idea.md." in _asked(run_services, "methodologist")
-    assert _sidecar(project, "method-v001").input_artifacts == ("idea-v001",)
+    assert _sidecar(project, "method-v001").input_artifacts == (
+        "idea-v001",
+        "literature-v001",
+    )
 
 
 def test_code_supplied_without_the_method_is_refused(project: Path) -> None:
@@ -258,9 +270,11 @@ def test_supplied_code_passes_the_experiment_plan_gate(project: Path) -> None:
 
 
 def test_supplied_code_passes_the_checks_after_the_analysis(project: Path) -> None:
-    # The scripted run reports r2 0.97, which this code writes as a literal.
+    # The scripted run reports r2 0.97, which this code gives as the value.
     _write(project, "method.md", "code/main.py")
-    (project / "code" / "main.py").write_text("r2 = 0.97\n", encoding="utf-8")
+    (project / "code" / "main.py").write_text(
+        "row = {'metric': 'r2', 'value': 0.97}\n", encoding="utf-8"
+    )
     run_workflow(project, services(project, (CODE,), runs=2), supplied_by="jane")
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert route.data["finding"] == "hardcoded_metric"
@@ -268,7 +282,7 @@ def test_supplied_code_passes_the_checks_after_the_analysis(project: Path) -> No
 
 def test_a_file_with_a_sidecar_follows_the_edit_rule(project: Path) -> None:
     _write(project, "inputs/question.md")
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     (project / "method.md").write_text(METHOD_MD + "\nSynthetic edit.\n", encoding="utf-8")
     run_workflow(project, services(project), from_stage=Stage.IMPLEMENTATION, supplied_by="jane")
     assert _sidecar(project, "method-v002").created_by == "human:unknown"
@@ -304,7 +318,7 @@ def _crash_before_the_code_sidecar(project: Path, monkeypatch: pytest.MonkeyPatc
     with monkeypatch.context() as patch:
         patch.setattr("utux.core.workflow.os.replace", dying)
         with pytest.raises(_CrashError):
-            run_workflow(project, services(project))
+            run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert (project / "code" / "main.py").is_file()
     assert not _has_sidecar(project, "code-v001")
 
@@ -357,7 +371,10 @@ def test_a_run_that_writes_the_file_again_goes_ahead(
 def test_a_file_beside_an_unfinished_run_is_the_persons(project: Path) -> None:
     # The implementation never started, so it cannot have written the file.
     _write(project, "inputs/question.md")
-    assert not run_workflow(project, services(project), to_stage=Stage.METHODOLOGY).finished
+    first = run_workflow(
+        project, services(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.METHODOLOGY
+    )
+    assert not first.finished
     _write(project, "code/main.py")
     run_workflow(project, services(project), from_stage=Stage.EXPERIMENT, supplied_by="jane")
     assert _sidecar(project, "code-v001").created_by == "human:jane"
@@ -451,7 +468,7 @@ def _pause_at_the_method_gate(project: Path) -> None:
     config.write_text(text.replace("    method: false\n", "    method: null\n"), encoding="utf-8")
     _write(project, "inputs/question.md")
     with pytest.raises(RunPausedError):
-        run_workflow(project, services(project))
+        run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
 
 
 def test_a_resumed_run_keeps_a_file_it_replaces(project: Path) -> None:
@@ -525,7 +542,7 @@ def test_an_edit_not_yet_recorded_is_kept_too(project: Path) -> None:
 
 def test_two_files_kept_in_one_run_do_not_replace_each_other(project: Path) -> None:
     _write(project, "inputs/question.md")
-    literal = "r2 = 0.97\n"  # routed back once, so the stage writes twice
+    literal = "row = {'value': 0.97}\n"  # routed back once, so the stage writes twice
     edits = iter(("synthetic = 'first'\n", "synthetic = 'second'\n"))
 
     def edit(node: str) -> None:
@@ -533,7 +550,8 @@ def test_two_files_kept_in_one_run_do_not_replace_each_other(project: Path) -> N
             _write(project, "code/main.py")
             (project / "code" / "main.py").write_text(next(edits), encoding="utf-8")
 
-    run_workflow(project, services(project, (METHOD, literal, CODE), runs=2, before_stage=edit))
+    twice = services(project, (METHOD, literal, CODE), runs=2, before_stage=edit)
+    run_workflow(project, twice, from_stage=Stage.METHODOLOGY)
     paths = [str(e.data["kept_path"]) for e in _events(project, EventType.FILE_KEPT)]
     assert [(project / p).read_text(encoding="utf-8") for p in paths] == [
         "synthetic = 'first'\n",
@@ -544,9 +562,11 @@ def test_two_files_kept_in_one_run_do_not_replace_each_other(project: Path) -> N
 def test_a_recorded_file_is_replaced_without_a_copy(project: Path) -> None:
     # The records of a run are added to results.jsonl, which has no sidecar.
     _write(project, "inputs/question.md")
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     shutil.rmtree(project / ".utux" / "cache")
-    run_workflow(project, services(project, (METHOD, "synthetic = 2\n")))
+    run_workflow(
+        project, services(project, (METHOD, "synthetic = 2\n")), from_stage=Stage.METHODOLOGY
+    )
     assert _events(project, EventType.FILE_KEPT) == []
 
 
@@ -597,10 +617,10 @@ def test_utux_run_names_the_first_stage_and_what_is_not_run(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write(project, "inputs/hypothesis.md")
-    code, output = _cli(monkeypatch, str(project))
+    code, output = _cli(monkeypatch, str(project), "--from", "methodology")
     assert code == 0, output
     assert "First stage: methodology (entry stage: literature)." in output
-    assert "Not run: literature (not part of utux run yet): novelty is not tested." in output
+    assert "Not run: literature: novelty is not tested." in output
     assert "Not run: ideation" not in output
     # Shown before the run starts, so before its first estimate.
     assert output.index("First stage:") < output.index("Estimate before")
@@ -610,10 +630,10 @@ def test_utux_run_names_both_stages_not_run_for_a_question(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (project / "inputs" / "question.md").write_text(QUESTION, encoding="utf-8")
-    _, output = _cli(monkeypatch, str(project))
+    _, output = _cli(monkeypatch, str(project), "--from", "methodology")
     assert "First stage: methodology (entry stage: ideation)." in output
-    assert "Not run: ideation (not part of utux run yet): " in output
-    assert "Not run: literature (not part of utux run yet): novelty is not tested." in output
+    assert "Not run: ideation: " in output
+    assert "Not run: literature: novelty is not tested." in output
 
 
 def test_utux_run_lists_the_files_it_records_with_the_id(

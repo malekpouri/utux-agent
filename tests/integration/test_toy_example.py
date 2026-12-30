@@ -13,8 +13,8 @@ import shutil
 from pathlib import Path
 
 import pytest
+from test_readme_quick_start import _all_stages
 from typer.testing import CliRunner
-from workflow_scripts import CODE, METHOD, services
 
 from utux.cli import app
 from utux.workspace.validation import validate_project
@@ -80,7 +80,7 @@ def test_the_commands_of_the_readme_work_as_written(
     lines = [line for block in _blocks(section, "bash") for line in block.splitlines() if line]
     assert lines[0] == "BUDGET_USD=CHOOSE_A_BUDGET"
 
-    monkeypatch.setattr(cli, "services_for_run", lambda project: services(project, (METHOD, CODE)))
+    monkeypatch.setattr(cli, "services_for_run", _all_stages)
     repo = tmp_path / "repo"
     repo.mkdir()
     monkeypatch.chdir(repo)
@@ -120,6 +120,8 @@ def test_the_commands_of_the_readme_work_as_written(
     assert steps == [
         "init",
         "validate",
+        "run",
+        "approve",
         "run",
         "approve",
         "run",
