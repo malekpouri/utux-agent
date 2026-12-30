@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "artifact_id": "method-v001",
+  "path": "method.md",
+  "stage": "methodology",
+  "created_by": "agent:methodologist",
+  "created_at": "2026-12-30T04:59:37Z",
+  "input_artifacts": [],
+  "content_hash": "sha256:fdb476ad95f780168041cd33dcfafc3d515eb5d877c5d5852f7e0753a5a78067",
+  "state": "valid"
+}

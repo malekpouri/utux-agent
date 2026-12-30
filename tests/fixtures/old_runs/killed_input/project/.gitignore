@@ -1,0 +1,16 @@
+# Written by utux init.
+.DS_Store
+__pycache__/
+*.pyc
+.utux/checkpoints.sqlite*
+.utux/lock
+.utux/staging/
+.utux/cache/
+.utux/unrecorded/
+.*.tmp
+inputs/**
+!inputs/**/
+!inputs/**/*.md
+!inputs/.gitkeep
+runs/*/outputs/
+.utux/traces/

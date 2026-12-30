@@ -1,7 +1,7 @@
 """M3-08: stage 2 in the graph: search, novelty, and what happens to an idea.
 
-Until M3-09 `utux run` starts at the methodology, so these runs start through
-the library. The models are scripted by prompt, the literature sources are
+These runs start through the library; `test_run_from_ideation.py` runs all
+five stages with `utux run`. The models are scripted by prompt, the literature sources are
 synthetic catalogs, nothing reaches the network and nothing is executed.
 """
 
@@ -944,9 +944,3 @@ def test_validate_checks_the_search_file_and_what_a_source_was_found_from(projec
     (project / ".utux" / "meta" / "search-v001.json").unlink()
     codes = {(p.field, p.code) for p in validate_project(project).problems}
     assert ("found_from", "unknown_reference") in codes
-
-
-def test_the_command_line_does_not_start_at_the_literature_review_yet(project: Path) -> None:
-    result = CliRunner().invoke(app, ["run", str(project), "--from", "literature"])
-    assert result.exit_code == 1
-    assert "methodology, implementation and experiment" in result.output

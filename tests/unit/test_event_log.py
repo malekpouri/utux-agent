@@ -306,7 +306,7 @@ def test_existing_lines_are_never_rewritten(tmp_path: Path) -> None:
 
 def test_event_log_has_no_way_to_remove_or_change_events() -> None:
     public = {name for name in vars(EventLog) if not name.startswith("_")}
-    assert public == {"append", "path"}
+    assert public == {"append", "append_with", "path"}
 
 
 # Reading

@@ -109,7 +109,7 @@ def test_every_role_asks_for_at_most_its_models_limit(project: Path) -> None:
 
 def test_a_cut_off_answer_is_asked_once_more_with_its_own_reason(project: Path) -> None:
     run_services = services(project, (Raw("methodologist", '{"steps": [', CUT), METHOD, CODE))
-    assert run_workflow(project, run_services).finished
+    assert run_workflow(project, run_services, from_stage=Stage.METHODOLOGY).finished
     first, second = _calls(project, "methodologist")
     assert (first.retry_reason, second.retry_reason) == (None, "output_limit_reached")
     # As after an invalid answer, the same tier.
@@ -124,7 +124,7 @@ def test_a_cut_off_answer_is_asked_once_more_with_its_own_reason(project: Path) 
 def test_a_second_cut_off_answer_fails_the_stage_and_names_the_setting(project: Path) -> None:
     cut = Raw("methodologist", "", CUT)
     with pytest.raises(AgentOutputError) as caught:
-        run_workflow(project, services(project, (cut, cut)))
+        run_workflow(project, services(project, (cut, cut)), from_stage=Stage.METHODOLOGY)
     message = str(caught.value)
     assert "cut off by the output limit" in message
     assert "9000" in message
@@ -136,7 +136,7 @@ def test_a_second_cut_off_answer_fails_the_stage_and_names_the_setting(project: 
 
 def test_an_answer_that_was_cut_off_is_not_used_even_if_it_is_valid(project: Path) -> None:
     valid = Raw("methodologist", json.dumps(METHOD), CUT)
-    run_workflow(project, services(project, (valid, METHOD, CODE)))
+    run_workflow(project, services(project, (valid, METHOD, CODE)), from_stage=Stage.METHODOLOGY)
     assert [e.retry_reason for e in _calls(project, "methodologist")] == [
         None,
         "output_limit_reached",
@@ -151,7 +151,7 @@ def test_a_cut_off_and_an_invalid_answer_are_two_failures_named_by_the_last(
     if not cut_first:
         replies.reverse()
     with pytest.raises(AgentOutputError):
-        run_workflow(project, services(project, tuple(replies)))
+        run_workflow(project, services(project, tuple(replies)), from_stage=Stage.METHODOLOGY)
     reasons = ["output_limit_reached", "invalid_structured_output"]
     first, last = reasons if cut_first else reversed(reasons)
     assert [e.retry_reason for e in _calls(project, "methodologist")] == [None, first]

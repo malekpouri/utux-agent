@@ -15,6 +15,7 @@ from utux.core.workflow import resume_workflow, run_workflow
 from utux.errors import RunPausedError
 from utux.events.log import EventLog
 from utux.schemas.artifact_metadata import ArtifactState, load_artifact_metadata
+from utux.schemas.common import Stage
 from utux.schemas.event import EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.hashing import hash_file
@@ -50,7 +51,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (meta / f"{name}.json").write_text(json.dumps(sidecar), encoding="utf-8")
     # guided mode: the run pauses at the method gate, a-000001 on method.md.
     with pytest.raises(RunPausedError):
-        run_workflow(project, services(project, (METHOD, CODE)))
+        run_workflow(project, services(project, (METHOD, CODE)), from_stage=Stage.METHODOLOGY)
     return project
 
 

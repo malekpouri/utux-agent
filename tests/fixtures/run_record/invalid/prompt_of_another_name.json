@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "run_id": "e-000004",
+  "code": {
+    "utux_version": "0.0.1",
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "tree_clean": false,
+    "changed_files": [
+      "packs/generic/image/digest.txt"
+    ]
+  },
+  "profile": "default",
+  "provider": "synthetic",
+  "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "prompts": {
+    "idea_critic": "idea_critic@1",
+    "ideator": "analyst@1"
+  },
+  "roles": {
+    "idea_critic": {
+      "tier": "strong",
+      "model": "synthetic/strong-model"
+    },
+    "ideator": {
+      "tier": "standard",
+      "model": "synthetic/standard-model"
+    }
+  },
+  "tiers": {
+    "standard": "synthetic/standard-model",
+    "strong": "synthetic/strong-model"
+  },
+  "output_limits": {
+    "synthetic/standard-model": 25000,
+    "synthetic/strong-model": 4096
+  }
+}

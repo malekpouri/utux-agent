@@ -1,0 +1,42 @@
+schema_version: 1
+profile: default
+domain_pack: generic
+data_policy: local_only
+local_server:
+  base_url: http://localhost:11434/v1
+budget:
+  total_usd: 5.0
+  per_stage_usd: {}
+  allow_unknown_cost: false
+oversight:
+  mode: guided
+  gates:
+    idea: null
+    method: false
+    experiment_plan: false
+    final_manuscript: null
+verification:
+  enabled: true
+  audit_share: 0.05
+ai_disclosure:
+  draft: true
+resources:
+  cpus: null
+  memory_mb: null
+  gpus: null
+  wall_clock_seconds: null
+  disk_mb: null
+  max_processes: null
+  output_mb: null
+models:
+  tiers:
+    standard: scripted/standard-model
+  roles: {}
+  families: {}
+  output_limits: {}
+workflow:
+  retry_cap: 2
+literature:
+  contact_email: null
+mcp:
+  binaries: {}

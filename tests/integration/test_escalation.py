@@ -27,6 +27,7 @@ from utux.core.workflow import StageEstimate, run_workflow
 from utux.errors import AgentOutputError
 from utux.events.log import EventLog
 from utux.executors.scripted import ScriptedRun
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
@@ -67,14 +68,14 @@ def _calls(project: Path, actor: str) -> list[Event]:
 
 
 def test_the_methodologist_starts_at_strong(project: Path) -> None:
-    run_workflow(project, services(project))
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert [e.model for e in _calls(project, "methodologist")] == [STRONG]
     assert [e.model for e in _calls(project, "implementer")] == [STANDARD]
     assert [e.model for e in _calls(project, "analyst")] == [STANDARD]
 
 
 def test_a_rejected_answer_is_asked_again_one_tier_up(project: Path) -> None:
-    run_workflow(project, services(project, (METHOD, CODE, BARE)))
+    run_workflow(project, services(project, (METHOD, CODE, BARE)), from_stage=Stage.METHODOLOGY)
     calls = _calls(project, "analyst")
     assert [e.model for e in calls] == [STANDARD, STRONG]
     assert [e.escalated_from for e in calls] == [None, "standard"]
@@ -84,7 +85,9 @@ def test_a_rejected_answer_is_asked_again_one_tier_up(project: Path) -> None:
 
 def test_at_strong_the_rejection_stands(project: Path) -> None:
     with pytest.raises(AgentOutputError, match="analyst"):
-        run_workflow(project, services(project, (METHOD, CODE, BARE, BARE)))
+        run_workflow(
+            project, services(project, (METHOD, CODE, BARE, BARE)), from_stage=Stage.METHODOLOGY
+        )
     assert [e.model for e in _calls(project, "analyst")] == [STANDARD, STRONG]
     (error,) = [e for e in EventLog(project / "events.jsonl") if e.type is EventType.ERROR]
     assert (error.status, error.status_reason) == (EventStatus.ERROR, "number_without_reference")
@@ -92,7 +95,11 @@ def test_at_strong_the_rejection_stands(project: Path) -> None:
 
 
 def test_an_answer_that_is_not_valid_is_asked_again_at_the_same_tier(project: Path) -> None:
-    run_workflow(project, services(project, (METHOD, CODE, Raw("analyst", "not json"))))
+    run_workflow(
+        project,
+        services(project, (METHOD, CODE, Raw("analyst", "not json"))),
+        from_stage=Stage.METHODOLOGY,
+    )
     calls = _calls(project, "analyst")
     assert [e.model for e in calls] == [STANDARD, STANDARD]
     assert [e.escalated_from for e in calls] == [None, None]
@@ -101,7 +108,11 @@ def test_an_answer_that_is_not_valid_is_asked_again_at_the_same_tier(project: Pa
 
 def test_a_route_back_from_the_check_reruns_the_stage_one_tier_up(project: Path) -> None:
     fixed = "print('synthetic experiment, fixed')\n"
-    run_workflow(project, services(project, (METHOD, CODE, fixed), executions=[FAILED, PASSED]))
+    run_workflow(
+        project,
+        services(project, (METHOD, CODE, fixed), executions=[FAILED, PASSED]),
+        from_stage=Stage.METHODOLOGY,
+    )
     calls = _calls(project, "implementer")
     assert [e.model for e in calls] == [STANDARD, STRONG]
     assert [e.escalated_from for e in calls] == [None, "standard"]
@@ -111,7 +122,7 @@ def test_a_route_back_from_the_check_reruns_the_stage_one_tier_up(project: Path)
 def test_estimates_before_each_stage_count_the_escalations(project: Path) -> None:
     shown: list[StageEstimate] = []
     run_services = dataclasses.replace(services(project), estimate_shown=shown.append)
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     # One call each; the upper bound asks twice at every tier from the start to strong.
     assert [(e.stage.value, e.role, e.model, e.calls, e.upper_calls) for e in shown] == [
         ("methodology", "methodologist", STRONG, 1, 2),

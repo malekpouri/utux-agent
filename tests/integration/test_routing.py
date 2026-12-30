@@ -35,6 +35,7 @@ from utux.errors import MethodFormatError, RunPausedError, RunRejectedError
 from utux.events.log import EventLog
 from utux.executors.scripted import ScriptedRun
 from utux.schemas.approval import ApprovalKind, load_approval_request
+from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
 from utux.workspace.project import init_project
@@ -98,14 +99,14 @@ def _answer(project: Path, approval_id: str, decision: str) -> None:
 def test_a_passing_run_is_not_routed_back(project: Path) -> None:
     switch_gates_off(project)
     services, _ = _services(project, (METHOD, CODE), [PASSED])
-    run_workflow(project, services)
+    run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     assert _events(project, EventType.ROUTE_BACK) == []
 
 
 def test_a_failed_run_routes_back_to_implementation_with_the_finding(project: Path) -> None:
     switch_gates_off(project)
     services, provider = _services(project, (METHOD, CODE, CODE_FIXED), [FAILED, PASSED])
-    outcome = run_workflow(project, services)
+    outcome = run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert route.status is EventStatus.OK
     assert route.run_id == outcome.run_id
@@ -127,7 +128,7 @@ def test_a_missing_metric_routes_back_to_methodology(project: Path) -> None:
     switch_gates_off(project)
     replies = (METHOD_NAMING_ACCURACY, CODE, METHOD_NAMING_R2, CODE)
     services, provider = _services(project, replies, [PASSED, PASSED])
-    outcome = run_workflow(project, services)
+    outcome = run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert (route.data["to_stage"], route.data["finding"]) == ("methodology", "metric_missing")
     assert "metric_missing" in provider.of("methodologist")[1].messages[-1].content
@@ -142,7 +143,7 @@ def test_check_3_the_retry_cap_stops_the_loop_and_pauses(project: Path) -> None:
     replies = (METHOD,) + (CODE,) * (DEFAULT_RETRY_CAP + 1)
     services, _ = _services(project, replies, [FAILED] * (DEFAULT_RETRY_CAP + 1))
     with pytest.raises(RunPausedError) as caught:
-        run_workflow(project, services)
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     routes = _events(project, EventType.ROUTE_BACK)
     assert [(e.status, e.data["attempt"]) for e in routes] == [
         *[(EventStatus.OK, n) for n in range(1, DEFAULT_RETRY_CAP + 1)],
@@ -165,7 +166,7 @@ def test_approving_the_retry_limit_allows_one_more_route_back(project: Path) -> 
     replies = (METHOD,) + (CODE,) * (DEFAULT_RETRY_CAP + 1)
     services, _ = _services(project, replies, [FAILED] * (DEFAULT_RETRY_CAP + 1))
     with pytest.raises(RunPausedError) as caught:
-        run_workflow(project, services)
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     _answer(project, caught.value.approval_id, "approve")
     services, _ = _services(project, (CODE_FIXED,), [PASSED])
     outcome = resume_workflow(project, services)
@@ -183,7 +184,7 @@ def test_rejecting_the_retry_limit_stops_the_run(project: Path) -> None:
     replies = (METHOD,) + (CODE,) * (DEFAULT_RETRY_CAP + 1)
     services, _ = _services(project, replies, [FAILED] * (DEFAULT_RETRY_CAP + 1))
     with pytest.raises(RunPausedError) as caught:
-        run_workflow(project, services)
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     _answer(project, caught.value.approval_id, "reject")
     services, _ = _services(project, (), [])
     with pytest.raises(RunRejectedError):
@@ -209,7 +210,7 @@ def _plan_approved(project: Path) -> str:
     _edit_config(project, "    method: null\n", "    method: false\n")
     services, _ = _services(project, (METHOD, CODE), [PASSED])
     with pytest.raises(RunPausedError) as first:
-        run_workflow(project, services)
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     _answer(project, first.value.approval_id, "approve")
     return first.value.approval_id
 
@@ -272,7 +273,7 @@ def test_the_retry_cap_comes_from_utux_yaml(project: Path) -> None:
     _edit_config(project, "  retry_cap: 2\n", "  retry_cap: 1\n")
     services, _ = _services(project, (METHOD, CODE, CODE), [FAILED, FAILED])
     with pytest.raises(RunPausedError):
-        run_workflow(project, services)
+        run_workflow(project, services, from_stage=Stage.METHODOLOGY)
     routes = _events(project, EventType.ROUTE_BACK)
     assert [(e.status, e.data["attempt"], e.data["cap"]) for e in routes] == [
         (EventStatus.OK, 1, 1),
@@ -307,7 +308,7 @@ def test_a_method_without_a_valid_metric_line_stops_at_the_method_gate(
     first, _ = _services(project, (METHOD, CODE), [PASSED])
     first.before_stage = stop
     with pytest.raises(RuntimeError):
-        run_workflow(project, first)
+        run_workflow(project, first, from_stage=Stage.METHODOLOGY)
     (project / "method.md").write_text(method, encoding="utf-8")
     again, _ = _services(project, (CODE,), [PASSED])
     with pytest.raises(MethodFormatError, match="metric"):
@@ -331,7 +332,7 @@ def test_a_metric_value_hard_coded_in_the_code_routes_back_to_implementation(
     # The scripted metrics report r2 = 0.97 with tolerance 0.005: two decimals.
     hard_coded = "import json, os\nr2 = 0.97\nprint(json.dumps({'r2': r2}))\n"
     run_services, provider = _services(project, (METHOD, hard_coded, CODE_FIXED), [PASSED, PASSED])
-    outcome = run_workflow(project, run_services)
+    outcome = run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert (route.data["to_stage"], route.data["finding"]) == ("implementation", "hardcoded_metric")
     assert "hardcoded_metric" in provider.of("implementer")[1].messages[-1].content
@@ -342,7 +343,7 @@ def test_a_value_within_the_rounding_counts_as_hard_coded(project: Path) -> None
     switch_gates_off(project)
     hard_coded = "r2 = 0.9704\n"
     run_services, _ = _services(project, (METHOD, hard_coded, CODE_FIXED), [PASSED, PASSED])
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     (route,) = _events(project, EventType.ROUTE_BACK)
     assert route.data["finding"] == "hardcoded_metric"
 
@@ -351,5 +352,5 @@ def test_a_computed_value_is_not_a_finding(project: Path) -> None:
     switch_gates_off(project)
     computed = "import json\nresiduals = [0.01, 0.02]\nr2 = 1 - sum(residuals)\n"
     run_services, _ = _services(project, (METHOD, computed), [PASSED])
-    run_workflow(project, run_services)
+    run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
     assert _events(project, EventType.ROUTE_BACK) == []
