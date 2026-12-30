@@ -153,6 +153,12 @@ class NotRead(StrEnum):
     NO_ABSTRACT = "no_abstract"
     NOT_FOUND = "not_found"
     FETCH_FAILED = "fetch_failed"
+    RETRACTED = "retracted"
+    RETRACTION_NOTICE = "retraction_notice"
+
+
+LEFT_OUT = (NotRead.RETRACTED, NotRead.RETRACTION_NOTICE)
+"""Works that are left out whatever their text says: nothing about them is judged."""
 
 
 class FoundWork(ContractPart):
@@ -166,7 +172,8 @@ class FoundWork(ContractPart):
         not_read_reason: Why it was not read; null when it was.
         judgement: What it shares with the idea; null when it was not read.
         may_be_close: Whether the title of a work not read suggests a close
-            match; null for a work read or without a title.
+            match; null for a work read, without a title, or left out
+            because it is retracted or a retraction notice.
     """
 
     identifiers: Annotated[tuple[NonEmptyText, ...], Field(min_length=1)]
@@ -187,7 +194,7 @@ class FoundWork(ContractPart):
             )
         if not read and self.judgement is not None:
             problems.append(field_problem("not_allowed_unread", "must be null", "judgement"))
-        by_title = not read and self.title is not None
+        by_title = not read and self.title is not None and self.not_read_reason not in LEFT_OUT
         if by_title and self.may_be_close is None:
             problems.append(
                 field_problem("required_when_unread", "its title is judged", "may_be_close")

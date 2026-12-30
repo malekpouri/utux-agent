@@ -31,7 +31,12 @@ from utux.errors import (
     ToolOutputTooLargeError,
     ToolProviderError,
 )
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata, check_search
+from utux.interfaces.literature_source import (
+    FetchedSource,
+    RetractionStatus,
+    WorkMetadata,
+    check_search,
+)
 from utux.interfaces.tool_provider import JsonValue, ToolProvider
 from utux.schemas.claim_ledger import CheckedText
 from utux.schemas.source_record import Author, SourceVersion
@@ -192,6 +197,12 @@ def _text(value: object) -> str | None:
     return " ".join(value.split()) if isinstance(value, str) and value.strip() else None
 
 
+def _retraction(value: object) -> RetractionStatus:
+    if value is True:
+        return RetractionStatus.RETRACTED
+    return RetractionStatus.NOT_RETRACTED if value is False else RetractionStatus.NOT_KNOWN
+
+
 def _metadata(row: Mapping[str, object], asked: str | None) -> WorkMetadata:
     pmid = row.get(PMID)
     if not isinstance(pmid, str | int) or not str(pmid).isdigit():
@@ -214,4 +225,5 @@ def _metadata(row: Mapping[str, object], asked: str | None) -> WorkMetadata:
         year=int(year.group(1)) if year else None,
         venue=_text(row.get(JOURNAL)),
         url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        retraction=_retraction(row.get(RETRACTED)),
     )

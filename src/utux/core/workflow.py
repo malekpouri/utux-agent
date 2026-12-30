@@ -151,6 +151,7 @@ from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
 from utux.schemas.literature_search import (
     CLOSE_MATCHES,
+    LEFT_OUT,
     SEARCH_FILE,
     Feasibility,
     FoundWork,
@@ -1341,7 +1342,7 @@ def _literature(
         names: dict[int, str] = {}
         for index, (group, entry) in enumerate(zip(found.works, entries, strict=True)):
             title = group[0][1].title
-            if isinstance(entry, NotRead) and title is not None:
+            if isinstance(entry, NotRead) and entry not in LEFT_OUT and title is not None:
                 names[index] = f"U{len(names) + 1}"
                 year = group[0][1].year
                 unread[names[index]] = " ".join(title.split()) + (f" ({year})" if year else "")

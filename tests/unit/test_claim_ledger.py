@@ -364,12 +364,13 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     numeric = {"value_mismatch", "context_mismatch", "inconsistent_number", "unknown_record"}
     # ADR-0026 (M3-05): evidence that is a result of a stale run.
     # M3-06: evidence that rests on a file in doubt.
-    stale = {"stale_evidence", "evidence_in_doubt"}
+    # M3-08: a retracted work (ADR-0016, amended).
+    stale = {"stale_evidence", "evidence_in_doubt", "retracted_source"}
     expected = (
         {flag.value for flag in ScopeFlag} | listed | {"degraded_source_text"} | numeric | stale
     )
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 22
+    assert len(Reason) == 23
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:

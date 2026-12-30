@@ -61,7 +61,7 @@ from utux.errors import (
     VerifyInputError,
 )
 from utux.events.log import EventLog
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata
+from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
     ClaimKind,
@@ -87,6 +87,7 @@ from utux.verification.document import UnitScan, text_units
 from utux.verification.existence import (
     ROUTES,
     BibliographyCheck,
+    ExistenceResult,
     check_bibliography,
     record_bibliography_check,
 )
@@ -216,6 +217,17 @@ class Bibliography:
     failed: frozenset[str] = frozenset()
     not_fetched: tuple[str, ...] = ()
     metadata_only: tuple[str, ...] = ()
+
+    @property
+    def retracted(self) -> tuple[ExistenceResult, ...]:
+        """The references to retracted works that exist as cited."""
+        results = self.check.results if self.check is not None else ()
+        return tuple(r for r in results if r.exists and r.retraction is RetractionStatus.RETRACTED)
+
+    @property
+    def retracted_sources(self) -> frozenset[str]:
+        """The source ids of the retracted works cited."""
+        return frozenset(self.citations[r.key] for r in self.retracted)
 
 
 def _read_bibliography(path: Path, name: str) -> tuple[BibEntry, ...]:
@@ -602,6 +614,11 @@ class VerifyResult:
     disabled: bool = False
 
     @property
+    def retracted(self) -> tuple[ExistenceResult, ...]:
+        """The retracted works the bibliography cites."""
+        return self.bibliography.retracted
+
+    @property
     def blocked(self) -> bool:
         """Whether a number does not match its record: the manuscript is blocked (spec 8)."""
         return any(
@@ -634,6 +651,17 @@ def _quote(project: Path, evidence: SourceEvidence) -> str:
     return f'"{quote}" ({evidence.checked_text.value}, characters {start} to {end})'
 
 
+_RETRACTION_SHOWN: Mapping[RetractionStatus, str] = {
+    RetractionStatus.RETRACTED: (
+        ", but the work is retracted; its claims are unverified (retracted_source) until a person "
+        "accepts them with utux review"
+    ),
+    RetractionStatus.RETRACTION_NOTICE: "; it is a retraction notice",
+    RetractionStatus.NOT_RETRACTED: "",
+    RetractionStatus.NOT_KNOWN: "; retraction status not known",
+}
+
+
 def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> str:
     """`verification.md`: what was checked, the verdicts, and the limits of the check."""
     ledger = read_ledger(project)
@@ -660,6 +688,9 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
         lines += [f"- {line}" for line in result.run.summary_lines()]
     lines.append("- Claims: " + ", ".join(f"{s.value}: {n}" for s, n in result.counts.items()))
     lines.append(f"- Waiting for human review: {len(result.waiting)}")
+    if result.retracted:
+        names = ", ".join(f"`{r.key}`" for r in result.retracted)
+        lines.append(f"- Retracted works cited: {names}")
     if result.blocked:
         lines.append("- A number does not match its result record: the text is blocked.")
     lines.append("")
@@ -670,7 +701,7 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
             if existence.incomplete:
                 state = "kept, not checked: existence_check_incomplete; its claims are unverified"
             elif existence.exists:
-                state = f"exists ({existence.resolved_by})"
+                state = f"exists ({existence.resolved_by}){_RETRACTION_SHOWN[existence.retraction]}"
             else:
                 codes = " ".join(r.value for r in existence.reasons)
                 state = f"removed: {codes}; its claims are unverified"
@@ -851,6 +882,7 @@ def _verify(
             bibliography.citations,
             caller,
             failed_references=bibliography.failed,
+            retracted_sources=bibliography.retracted_sources,
             clock=clock,
         )
     records = _read_records(project)

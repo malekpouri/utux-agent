@@ -901,6 +901,8 @@ def verify(
     shown = [f"{n} {status.value}" for status, n in result.counts.items() if n]
     typer.echo(f"Claims: {', '.join(shown) or 'none'}")
     typer.echo(f"Waiting for human review: {len(result.waiting)}")
+    if result.retracted:
+        typer.echo(f"Retracted works cited: {', '.join(r.key for r in result.retracted)}")
     if result.blocked:
         typer.echo("A number does not match its result record: the text is blocked.")
     typer.echo(f"Wrote {directory / verifying.REPORT_FILE}.")

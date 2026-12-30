@@ -7,6 +7,9 @@ It resolves arXiv ids only, `arxiv:<id>`, and its text is the abstract,
 from the entry's `summary`, with runs of whitespace made one space. Each
 author's name is kept whole, as for OpenAlex.
 
+The API has no field for a withdrawn paper, so `retraction` is always
+`not_known` (API user manual and withdrawal page, read on 2026-12-29).
+
 A feed that holds a document type or an entity declaration is refused
 before it is parsed, so that no entity is ever expanded.
 """

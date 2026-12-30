@@ -22,7 +22,13 @@ from pathlib import Path
 
 from utux.errors import ClaimReviewError
 from utux.events.log import EventLog
-from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus, Confidence, HumanReview
+from utux.schemas.claim_ledger import (
+    STATUSES_THAT_REST_ON_EVIDENCE,
+    ClaimLedgerEntry,
+    ClaimStatus,
+    Confidence,
+    HumanReview,
+)
 from utux.schemas.event import HUMAN_REVIEW, EventStatus, EventType, NewEvent
 from utux.verification.support import read_ledger, write_ledger
 from utux.workspace.layout import EVENT_LOG_FILE
@@ -48,8 +54,8 @@ def review_claim(
     """Record a person's verdict on a claim, under the project lock.
 
     Raises:
-        ClaimReviewError: The claim is not in the ledger, or the person's id
-            is not a valid id.
+        ClaimReviewError: The claim is not in the ledger, the person's id is
+            not a valid id, or the decision needs evidence and there is none.
         ProjectLockedError: Another command holds the project lock.
     """
     person = person.strip().lower()
@@ -64,6 +70,11 @@ def review_claim(
         entry = ledger.get(claim_id)
         if entry is None:
             raise ClaimReviewError(f"there is no claim {claim_id} in the claim ledger")
+        if decision in STATUSES_THAT_REST_ON_EVIDENCE and not entry.evidence:
+            raise ClaimReviewError(
+                f"{claim_id} has no evidence in the ledger, so it cannot be {decision.value}; "
+                "decide unverified or insufficient_evidence, or cite a source with a text"
+            )
         if entry.human is not None:
             machine_status = entry.human.machine_status
             machine_confidence = entry.human.machine_confidence

@@ -156,6 +156,8 @@ class Reason(StrEnum):
     # A file in doubt (M3-06): the evidence rests on a file an interrupted
     # stage may have written.
     EVIDENCE_IN_DOUBT = "evidence_in_doubt"
+    # A retracted work (M3-08, ADR-0016): only a person may accept the claim.
+    RETRACTED_SOURCE = "retracted_source"
 
 
 class CheckedText(StrEnum):
@@ -190,7 +192,7 @@ def _problem(code: str, reason: str, *loc: str | int) -> InitErrorDetails:
 _CHECK_REQUIRED = "must not be null for a claim whose status is not unverified"
 
 # The statuses that say something about evidence, and so need an entry.
-_STATUSES_THAT_REST_ON_EVIDENCE = frozenset(
+STATUSES_THAT_REST_ON_EVIDENCE = frozenset(
     {ClaimStatus.VERIFIED, ClaimStatus.PARTIALLY_SUPPORTED, ClaimStatus.CONTRADICTED}
 )
 
@@ -493,7 +495,7 @@ class ClaimLedgerEntry(ContractDocument):
                     "input": None,
                 }
             )
-        if self.status in _STATUSES_THAT_REST_ON_EVIDENCE and not self.evidence:
+        if self.status in STATUSES_THAT_REST_ON_EVIDENCE and not self.evidence:
             errors.append(
                 _problem(
                     "evidence_required",

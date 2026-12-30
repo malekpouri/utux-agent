@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 from test_citation_existence import DOI, _reference, _Source, _sources, _work
-from test_support_check import ALL, SOURCE, _Caller, _events, _ledger
+from test_support_check import ALL, S1, S2, S3, S4, S5, SOURCE, _Caller, _events, _ledger
 from test_verify import _clock, document, project
 from test_verify import _sources as _services
 from test_verify import _work as _fetched
 
-from utux.errors import LiteratureUnavailableError
+from utux.errors import ClaimReviewError, LiteratureUnavailableError
 from utux.events.log import EventLog
 from utux.interfaces.literature_source import FetchedSource, RetractionStatus
 from utux.schemas.claim_ledger import ClaimStatus, Confidence, Reason
@@ -29,6 +29,13 @@ __all__ = ["document", "project"]
 
 RETRACTED = RetractionStatus.RETRACTED
 NOT_KNOWN = RetractionStatus.NOT_KNOWN
+CONTRADICTS = [
+    S1,
+    S2,
+    {"labels": [S3["labels"][0] | {"label": "contradicts"}]},
+    S4,
+    {"sources": [S5["sources"][0] | {"label": "contradicts"}]},  # type: ignore[operator]
+]
 
 
 # The existence check
@@ -102,17 +109,19 @@ def _report(project: Path) -> str:
     return (project / REPORT_FILE).read_text(encoding="utf-8")
 
 
-def test_a_claim_on_a_retracted_work_is_unverified_without_a_model_call(
+def test_a_claim_on_a_retracted_work_is_unverified_with_its_evidence_for_a_person(
     project: Path, document: tuple[Path, Path]
 ) -> None:
     result, calls = _verify(project, document, RETRACTED)
     (entry,) = _ledger(project)
     assert (entry.status, entry.confidence) == (ClaimStatus.UNVERIFIED, Confidence.LOW)
     assert entry.reasons == (Reason.RETRACTED_SOURCE,)
-    # S1 only, and the estimate counts no other call.
-    assert calls == 1
-    assert result.estimate is not None
-    assert result.estimate.calls == 1
+    # The steps run as for any claim, so that the person sees the quote; the
+    # text supports the claim, and still only a person can accept it.
+    assert calls == 5
+    assert [e.evidence_type for e in entry.evidence] == ["source"]
+    assert entry.needs_human
+    assert [e.id for e in result.waiting] == ["C001"]
     assert [r.key for r in result.retracted] == ["doe2020"]
     report = _report(project)
     assert "Retracted works cited: `doe2020`" in report
@@ -149,6 +158,49 @@ def test_a_person_may_accept_the_claim_and_the_next_check_keeps_that(
     assert entry.human is not None
     assert (entry.human.reviewer, entry.human.note) == ("human:jane", note)
     assert entry.reasons == (Reason.RETRACTED_SOURCE,)
+
+
+def test_a_retracted_work_without_a_text_can_still_be_accepted_by_a_person(
+    project: Path, document: tuple[Path, Path]
+) -> None:
+    # Many services give no abstract of a retracted work, so there is no quote.
+    paper, bib = document
+    work = _as(RETRACTED).model_copy(
+        update={"text": None, "checked_text": None, "extraction_method": None}
+    )
+    verify_project(
+        project, _Caller(ALL[:1]), _services(work), document=paper, bib=bib, clock=_clock
+    )
+    (entry,) = _ledger(project)
+    assert (entry.status, entry.needs_human) == (ClaimStatus.UNVERIFIED, True)
+    assert Reason.RETRACTED_SOURCE in entry.reasons
+    review_claim(project, "C001", ClaimStatus.VERIFIED, note=None, person="jane")
+    (entry,) = _ledger(project)
+    assert (entry.status, entry.confidence) == (ClaimStatus.VERIFIED, Confidence.LOW)
+    assert [e.evidence_type for e in entry.evidence] == ["unchecked_source"]
+
+
+def test_a_claim_without_any_evidence_is_refused_with_a_clear_message(
+    project: Path, document: tuple[Path, Path]
+) -> None:
+    # Its reference does not exist, so the ledger holds no evidence entry.
+    paper, bib = document
+    verify_project(project, _Caller(ALL[:1]), _services(), document=paper, bib=bib, clock=_clock)
+    (entry,) = _ledger(project)
+    with pytest.raises(ClaimReviewError, match="no evidence"):
+        review_claim(project, "C001", ClaimStatus.VERIFIED, note=None, person="jane")
+    assert _ledger(project) == [entry]
+
+
+def test_a_contradicting_retracted_work_leaves_the_claim_unverified_too(
+    project: Path, document: tuple[Path, Path]
+) -> None:
+    paper, bib = document
+    services = _services(_as(RETRACTED))
+    verify_project(project, _Caller(CONTRADICTS), services, document=paper, bib=bib, clock=_clock)
+    (entry,) = _ledger(project)
+    assert entry.status is ClaimStatus.UNVERIFIED
+    assert Reason.RETRACTED_SOURCE in entry.reasons
 
 
 def test_a_claim_is_checked_again_when_the_retraction_was_an_error(

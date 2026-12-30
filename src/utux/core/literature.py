@@ -36,9 +36,10 @@ from utux.errors import (
     LiteratureNotFoundError,
     LiteratureSourceError,
 )
-from utux.interfaces.literature_source import FetchedSource, WorkMetadata
+from utux.interfaces.literature_source import FetchedSource, RetractionStatus, WorkMetadata
 from utux.schemas.literature_search import (
     CLOSE_MATCHES,
+    LEFT_OUT,
     MIN_WORKS_READ,
     Feasibility,
     FoundWork,
@@ -333,10 +334,40 @@ class Fetched:
     not_read: NotRead | None
 
 
+def left_out(
+    group: Sequence[tuple[str, WorkMetadata]], sources: Mapping[str, Searcher]
+) -> NotRead | None:
+    """Whether a work is retracted or a retraction notice, and so not read.
+
+    What the search said counts first. For a DOI Crossref is asked too, as
+    each service knows retractions the other lacks. When it does not answer,
+    what the search said stands.
+    """
+    statuses = {work.retraction for _, work in group}
+    crossref = sources.get("crossref")
+    if crossref is not None and not statuses & _TAKEN_BACK.keys():
+        for _, work in group:
+            if work.identifier.startswith("doi:"):
+                try:
+                    statuses.add(crossref.resolve(work.identifier).retraction)
+                except LiteratureSourceError:
+                    continue
+    return next((reason for status, reason in _TAKEN_BACK.items() if status in statuses), None)
+
+
+_TAKEN_BACK = {
+    RetractionStatus.RETRACTED: NotRead.RETRACTED,
+    RetractionStatus.RETRACTION_NOTICE: NotRead.RETRACTION_NOTICE,
+}
+
+
 def fetch_work(
     group: Sequence[tuple[str, WorkMetadata]], sources: Mapping[str, Searcher]
 ) -> Fetched:
     """Fetch a work through each identifier it was found by, until one gives its text."""
+    gone = left_out(group, sources)
+    if gone is not None:
+        return Fetched(None, None, gone)
     reasons: set[NotRead] = set()
     for name, work in group:
         try:
@@ -347,6 +378,8 @@ def fetch_work(
         except LiteratureSourceError:
             reasons.add(NotRead.FETCH_FAILED)
             continue
+        if fetched.metadata.retraction in _TAKEN_BACK:
+            return Fetched(None, None, _TAKEN_BACK[fetched.metadata.retraction])
         if fetched.text is not None:
             return Fetched(name, fetched, None)
         reasons.add(NotRead.NO_ABSTRACT)
@@ -651,7 +684,8 @@ class Citable:
     key: str
     entry: str | None
     status: str
-    """`exists`, the failed rules, `existence_check_incomplete`, or `no_reference`."""
+    """`exists`, the failed rules, `existence_check_incomplete`, `no_reference`, or
+    `retracted` or `retraction_notice`."""
 
     @property
     def exists(self) -> bool:
@@ -692,6 +726,9 @@ def citable(
             status = "no_reference"
         elif result.incomplete:
             status = str(result.incomplete_reason)
+        elif result.exists and result.retraction in _TAKEN_BACK:
+            # Crossref answered only now: the work is not cited.
+            status = result.retraction.value
         else:
             status = "exists" if result.exists else " ".join(r.value for r in result.reasons)
         found.append(Citable(work, key, entries[key], status))
@@ -772,7 +809,8 @@ def novelty_text(search: LiteratureSearch) -> str:
             "refuses searches on external sources. Whether close work exists is not known."
         )
     read = sum(w.source_id is not None for w in search.works)
-    unread = len(search.works) - read
+    gone = sum(w.not_read_reason in LEFT_OUT for w in search.works)
+    unread = len(search.works) - read - gone
     names = _joined([_SHOWN.get(n, n) for n in dict.fromkeys(s.source for s in search.searches)])
     dates = sorted({s.searched_at[:10] for s in search.searches})
     on = dates[0] if len(dates) == 1 else f"{dates[0]} to {dates[-1]}"
@@ -790,6 +828,11 @@ def novelty_text(search: LiteratureSearch) -> str:
         basis += f"; for {unsettled} of them the abstract settles neither question nor approach"
     if unread:
         basis += f"; {unread} more {'was' if unread == 1 else 'were'} found but not read"
+    if gone:
+        basis += (
+            f"; {gone} retracted {'work' if gone == 1 else 'works'} or retraction "
+            f"{'notice was' if gone == 1 else 'notices were'} left out"
+        )
     where = f"in {names} on {on}, with {queries}"
     if search.verdict is Verdict.INCOMPLETE:
         return (
