@@ -15,16 +15,18 @@ that is exactly one fenced code block is read from inside the fence
 - The analyst returns a text that refers to every number by its result id,
   `[R0001]`, and contains no other digit and no number word (`NUMBER_WORDS`,
   and `per cent`), apart from zero to ten that state no amount, as in "the
-  two models"; `render_results` puts each record's value, rounded to the
-  decimals its tolerance implies, and its unit, unless the unit is
+  two models"; `render_results` puts each record's value, rounded as
+  `utux.core.relations` says, and its unit, unless the unit is
   dimensionless such as `score`, before its reference, and `check_results`
-  checks the finished `results.md` again.
+  checks the finished `results.md` again. The analyst also says what was
+  done, and proposes the relations that answer the project's question (M3-10);
+  code writes the answer and its scope from the records.
   The check catches digits and these words; it is not a proof that no number
   was written, for example as "a dozen" or in another language.
 """
 
-import math
 import re
+from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
@@ -32,6 +34,15 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from utux.core.relations import (
+    Related,
+    RelationProposal,
+    relate,
+    scope_text,
+    shown_values,
+    split_folds,
+    value_text,
+)
 from utux.errors import AgentOutputError, AnswerRejectedError, PromptError
 from utux.schemas.result_record import ResultRecord
 
@@ -234,9 +245,24 @@ class CodeOutput(_Output):
 
 
 class AnalysisOutput(_Output):
-    """The analyst's answer: the results text, with numbers by result id."""
+    """The analyst's answer on a run.
 
+    Attributes:
+        done: What was done, in words, without any number written as digits.
+        text: The findings, with numbers by result id.
+        answer: The relations between records that answer the project's
+            question; code decides what each one says (`utux.core.relations`).
+    """
+
+    done: Text
     text: Text
+    answer: Annotated[tuple[RelationProposal, ...], Field(max_length=4)]
+
+
+class RelationsOutput(_Output):
+    """The analyst's proposals of what follows from the records (M3-10)."""
+
+    relations: Annotated[tuple[RelationProposal, ...], Field(max_length=10)]
 
 
 def render_method(plan: MethodPlan) -> str:
@@ -284,53 +310,104 @@ def check_analysis_text(text: str, record_ids: set[str]) -> None:
         )
 
 
-DIMENSIONLESS_UNITS = frozenset({"score", "ratio", "fraction", "dimensionless", "1"})
-"""Units that are not shown after a value in `results.md`."""
+FOLD_COUNT_MISMATCH = "fold_count_mismatch"
+_FOLDS_NAMED = re.compile(
+    r"\b(" + "|".join(NUMBER_WORDS[:11]) + r")\s+((?:[a-z-]+\s+){0,2})folds\b", flags=re.IGNORECASE
+)
 
 
-def decimals_for_tolerance(tolerance: float) -> int | None:
-    """The decimals a tolerance implies: 0.0001 gives four, 0.005 two.
+def check_relations(proposals: Iterable[RelationProposal], record_ids: Set[str]) -> None:
+    """Refuse a proposal that names a record the run does not have.
 
-    Rounding to them errs by at most the tolerance. None for a tolerance of
-    zero, which asks for the exact value.
+    Raises:
+        AnswerRejectedError: An unknown record.
     """
-    if tolerance <= 0:
-        return None
-    return max(0, math.ceil(-math.log10(2 * tolerance) - 1e-9))
+    unknown = sorted({i for p in proposals for i in p.records} - record_ids)
+    if unknown:
+        raise AnswerRejectedError(
+            UNKNOWN_REFERENCE,
+            f"a relation names {', '.join(unknown)}, not a record of the run",
+        )
 
 
-def shown_value(record: ResultRecord) -> str:
-    """A record's value as `results.md` shows it: to the decimals of its tolerance.
+def check_done(text: str, records: Sequence[ResultRecord]) -> None:
+    """Refuse an account of what was done that writes a number out or miscounts the folds.
 
-    The record itself keeps the full value (finding 9 of M1-16).
+    A count of folds, other than inner folds, must be that of the records'
+    split, such as cv5.
+
+    Raises:
+        AnswerRejectedError: As above.
     """
-    decimals = decimals_for_tolerance(record.tolerance)
-    return repr(record.value) if decimals is None else f"{record.value:.{decimals}f}"
+    check_analysis_text(text, set())
+    counts = {n for r in records if (n := split_folds(r.split)) is not None}
+    for found in _FOLDS_NAMED.finditer(text):
+        named = NUMBER_WORDS.index(found.group(1).lower())
+        if counts and "inner" not in found.group(2).lower() and named not in counts:
+            raise AnswerRejectedError(
+                FOLD_COUNT_MISMATCH,
+                f"it says {found.group(0)!r}, and the records are of "
+                f"{', '.join(str(n) for n in sorted(counts))} folds",
+            )
 
 
-def _value(record: ResultRecord) -> str:
-    unit = "" if record.unit in DIMENSIONLESS_UNITS else f" {record.unit}"
-    return f"{shown_value(record)}{unit} [{record.id}]"
+NO_ANSWER = (
+    "No relation between the records was stated as an answer; the findings above stand alone."
+)
+"""What `results.md` says when no proposed relation holds."""
+DONE_HEADING = "What was done"
+SCOPE_HEADING = "Scope"
 
 
 def render_results(output: AnalysisOutput, records: list[ResultRecord]) -> str:
-    """Write `results.md`: each reference preceded by its record's value and unit."""
+    """Write `results.md`: what was done, the findings, the answer and its scope.
+
+    Each reference is preceded by its record's value and unit. The answer
+    and the scope are written by code from the records.
+    """
     by_id = {record.id: record for record in records}
-    body = _REFERENCE.sub(lambda found: _value(by_id[found.group(1)]), output.text)
-    return f"# Results\n\n{body.strip()}\n"
+    shown = shown_values(records)
+    body = _REFERENCE.sub(lambda found: value_text(by_id[found.group(1)], shown), output.text)
+    related = [relate(p, records, shown) for p in output.answer]
+    answers = list(dict.fromkeys(r.sentence for r in related if isinstance(r, Related)))
+    parts = [
+        "# Results",
+        f"## {DONE_HEADING}",
+        output.done.strip(),
+        "## Findings",
+        body.strip(),
+        "## Answer to the question",
+        *(answers or [NO_ANSWER]),
+    ]
+    if records:
+        parts += [f"## {SCOPE_HEADING}", scope_text(records)]
+    return "\n\n".join(parts) + "\n"
 
 
 def check_results(text: str, records: list[ResultRecord]) -> None:
     """Refuse a `results.md` that holds a number without its result record.
 
     Every number must stand as `<value> <unit> [<id>]` with the value and
-    unit of that record; once those are taken out, no digit may remain
-    apart from the heading.
+    unit of that record; once those and the records' own names, such as the
+    split cv5, are taken out, no digit may remain.
 
     Raises:
         AgentOutputError: A number without its record.
     """
-    refusal = _refusal(text, _masked(text, [_value(record) for record in records]))
+    shown = shown_values(records)
+    masked = _masked(text, [value_text(record, shown) for record in records])
+    names = {
+        form
+        for r in records
+        for name in (r.dataset, r.model, r.split, r.metric, r.run_id)
+        if name is not None
+        for form in (name, " ".join(re.split(r"[_\s]+", name)))
+    }
+    for name in sorted(names, key=len, reverse=True):
+        masked = re.sub(
+            rf"(?<!\w){re.escape(name)}(?!\w)", lambda found: "#" * len(found.group(0)), masked
+        )
+    refusal = _refusal(text, masked)
     if refusal is not None:
         raise AgentOutputError(
             f"results.md holds a number without its result record: {refusal}. Every "

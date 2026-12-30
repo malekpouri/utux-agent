@@ -51,7 +51,10 @@ from utux.core.agents import (
     CodeOutput,
     MethodPlan,
     Prompt,
+    RelationsOutput,
     check_analysis_text,
+    check_done,
+    check_relations,
     check_results,
     load_prompt,
     render_method,
@@ -59,7 +62,7 @@ from utux.core.agents import (
     unwrap_code_fence,
 )
 from utux.core.checkpoints import StrictCheckpointSerializer
-from utux.core.entry import DATA_FILE, HYPOTHESIS_FILE, RunStart, plan_start
+from utux.core.entry import DATA_FILE, HYPOTHESIS_FILE, QUESTION_FILE, RunStart, plan_start
 from utux.core.findings import (
     FINDINGS as FINDINGS,
 )
@@ -113,6 +116,18 @@ from utux.core.literature import (
     run_searches,
     work_text,
 )
+from utux.core.project_claims import (
+    CONCLUSIONS_FILE,
+    RESULTS_TEXT,
+    ScopeChecker,
+    build_limits,
+    check_derived_claims,
+    claims_text,
+    drop_gone,
+    execution_of_results,
+    render_conclusions,
+)
+from utux.core.relations import Refused, Related, relate, shown_values
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -120,12 +135,14 @@ from utux.errors import (
     BudgetExhaustedError,
     CheckpointDataError,
     CheckpointMismatchError,
+    ClaimCheckError,
     ExecutorError,
     ExecutorUnavailableError,
     IdeaNotFeasibleError,
     ImageMismatchError,
     LiteratureSearchError,
     MethodFormatError,
+    ModelCallRefusedError,
     ModelProviderConfigError,
     NoRunToResumeError,
     OutputLimitError,
@@ -161,6 +178,7 @@ from utux.schemas.approval import (
     load_approval_response,
 )
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
+from utux.schemas.claim_limits import LIMITS_FILE
 from utux.schemas.common import Scalar, Stage, Tier
 from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
@@ -200,12 +218,39 @@ from utux.sources.cache import ContentCache
 from utux.sources.calls import LoggedLiteratureSource
 from utux.sources.passages import split_passages
 from utux.sources.store import SOURCES_DIRECTORY, read_source, record_for, write_source
-from utux.verification.claims import OUTPUT_LIMIT_REACHED, complete_text, output_limit
+from utux.verification.bibtex import parse_bibtex
+from utux.verification.claims import (
+    OUTPUT_LIMIT_REACHED,
+    TextUnit,
+    citation_keys,
+    complete_text,
+    output_limit,
+)
+from utux.verification.document import text_units
 from utux.verification.existence import (
     BibliographyCheck,
     Reference,
     check_bibliography,
     record_bibliography_check,
+)
+from utux.verification.numeric import NumericCheck, check_numbers
+from utux.verification.support import (
+    VerificationRun,
+    read_ledger,
+    resolve_routing,
+    verify_units,
+)
+from utux.verification.verify import (
+    REPORT_FILE,
+    Bibliography,
+    VerifyResult,
+    check_result_claims,
+    claim_counts,
+    estimate_cost,
+    gather_sources,
+    read_records,
+    render_report,
+    waiting_for_review,
 )
 from utux.workspace import staleness
 from utux.workspace.atomic import atomic_write_text, sync, sync_directories
@@ -219,7 +264,18 @@ from utux.workspace.source_tree import code_state, source_tree
 from utux.workspace.unrecorded import KeptFile, is_unrecorded, keep_unrecorded
 from utux.workspace.writer import writing_command
 
-NODES = ("ideation", "literature", "methodology", "implementation", "experiment", "analysis")
+LEDGER_NODE = "ledger"
+"""The claims of the project and their checks, before anything is written (M3-10)."""
+
+NODES = (
+    "ideation",
+    "literature",
+    "methodology",
+    "implementation",
+    "experiment",
+    "analysis",
+    LEDGER_NODE,
+)
 """The nodes of the graph that run a stage, in order."""
 
 NOVELTY_NODE = "novelty"
@@ -236,6 +292,7 @@ STAGE_OF = {
     "implementation": Stage.IMPLEMENTATION,
     "experiment": Stage.EXPERIMENT,
     "analysis": Stage.EXPERIMENT,
+    LEDGER_NODE: Stage.WRITING,
 }
 
 SYSTEM_ACTOR = "system:utux"
@@ -271,6 +328,8 @@ class WorkflowServices:
             `utux run` prints it.
         wait: Waits this many seconds, before failed searches are made once
             more; tests pass one that does not.
+        claims_shown: Called with the claims of the project in words, once
+            the ledger step has checked them.
         novelty_shown: Called with what the literature search showed, in
             words, once stage 2 has written its files;
         estimate_shown: Called with the estimate before a stage that asks a
@@ -304,6 +363,7 @@ class WorkflowServices:
     route_shown: Callable[[str], None] | None = None
     wait: Callable[[float], None] = time.sleep
     novelty_shown: Callable[[str], None] | None = None
+    claims_shown: Callable[[list[str]], None] | None = None
     estimate_shown: Callable[["StageEstimate"], None] | None = None
     literature: Mapping[str, LiteratureSource] = field(default_factory=dict)
     literature_cache: ContentCache | None = None
@@ -597,6 +657,8 @@ def _current_inputs(project: Path, node: str, state: RunState) -> dict[str, str 
         paths = ["method.md"]
     elif node == "experiment":
         paths = ["code/main.py"]
+    elif node == LEDGER_NODE:
+        paths = _ledger_files(project)
     else:
         run = state.get("experiment_run")
         paths = [] if run is None else [f"runs/{run}/manifest.json"]
@@ -681,6 +743,7 @@ _ROLES_OF = {
     "methodology": ("methodologist",),
     "implementation": ("implementer",),
     "analysis": ("analyst",),
+    LEDGER_NODE: ("analyst",),
 }
 """The roles a node asks, in order. In the ideation, the critic is asked about
 each valid answer of the ideator."""
@@ -689,6 +752,9 @@ each valid answer of the ideator."""
 def _expected_calls(context: _Context, node: str) -> list[tuple[str, int]]:
     """The roles a node is going to ask, each with the most valid answers it needs."""
     roles = _ROLES_OF.get(node, ())
+    if node == LEDGER_NODE:
+        # One record has no relation to propose.
+        return [("analyst", 1)] if len(_current_records(context.project)) > 1 else []
     if node != "literature":
         return [(role, 1) for role in roles]
     calls = [("idea_critic", 1)] if _current_idea(context.project) == HYPOTHESIS_FILE else []
@@ -1834,26 +1900,26 @@ def _analysis(
     manifest = f"runs/{run}/manifest.json"
     inputs = {manifest: hash_file(project / manifest)}
     records = _read_records(project, state.get("results", []))
-    listing = "\n".join(
-        f"- {r.id}: {r.metric} on {r.dataset}"
-        + (f", split {r.split}" if r.split else "")
-        + (f", model {r.model}" if r.model else "")
-        + f": {r.value!r} {r.unit}"
-        for r in records
-    )
     asked = (
-        f"The result records of run {run}:\n\n{listing}"
+        f"The result records of run {run}:\n\n{_listing(records)}"
         if records
         else f"Run {run} has no result records."
     )
+    asked += "\n\n" + _texts(project, [*_asked_files(project), "method.md", "code/main.py"])
     ids = {r.id for r in records}
+
+    def check(answer: AnalysisOutput) -> None:
+        check_done(answer.done, records)
+        check_analysis_text(answer.text, ids)
+        check_relations(answer.answer, ids)
+
     output = _ask(
         context,
         "analysis",
         "analyst",
         asked,
         AnalysisOutput,
-        check=lambda answer: check_analysis_text(answer.text, ids),
+        check=check,
     )
     text = render_results(output, records)
     # Checked again as written: no number in results.md without its record.
@@ -1876,6 +1942,285 @@ def _analysis(
     }, {}
 
 
+def _listing(records: Sequence[ResultRecord]) -> str:
+    return "\n".join(
+        f"- {r.id}: {r.metric} on {r.dataset}"
+        + (f", split {r.split}" if r.split else "")
+        + (f", model {r.model}" if r.model else "")
+        + f": {r.value!r} {r.unit}"
+        for r in records
+    )
+
+
+def _asked_files(project: Path) -> list[str]:
+    """The files that hold what the project asks, as the person or stage 1 wrote it."""
+    found = [f for f in (QUESTION_FILE, HYPOTHESIS_FILE) if (project / f).is_file()]
+    if not found and (project / IDEA_FILE).is_file():
+        found = [IDEA_FILE]
+    return found
+
+
+# The ledger step (M3-10)
+
+
+def _ledger_files(project: Path) -> list[str]:
+    paths = (RESULTS_TEXT, LITERATURE_FILE, REFERENCES_FILE, SEARCH_FILE)
+    return [p for p in paths if (project / p).is_file()]
+
+
+def _current_records(project: Path) -> list[ResultRecord]:
+    """The records of the execution that `results.md` was built from."""
+    run = execution_of_results(project)
+    if run is None or not (project / RESULTS_FILE).is_file():
+        return []
+    return [r for r in read_records(project) if r.run_id == run]
+
+
+class _ClaimCaller:
+    """The run's caller as the verification steps use it: calls of the writing stage.
+
+    The support check ends quietly when a call is refused; the refusal is
+    kept, so that the run can pause for the budget.
+    """
+
+    def __init__(self, context: _Context) -> None:
+        self._context = context
+        self.refused: ModelCallRefusedError | None = None
+
+    def call(
+        self,
+        request: ModelRequest,
+        *,
+        actor: str,
+        prompt_version: str | None,
+        run_id: str | None = None,
+        retry_reason: str | None = None,
+    ) -> ModelResponse:
+        try:
+            return self._context.caller.call(
+                request,
+                actor=actor,
+                prompt_version=prompt_version,
+                stage=Stage.WRITING,
+                run_id=self._context.run_id,
+                retry_reason=retry_reason,
+            )
+        except ModelCallRefusedError as error:
+            self.refused = error
+            raise
+
+
+def _relations(
+    context: _Context, records: Sequence[ResultRecord]
+) -> tuple[list[Related], list[Refused]]:
+    """The relations the analyst proposes, as code decides them, each sentence once."""
+    if len(records) < 2:
+        return [], []
+    ids = {r.id for r in records}
+    output = _ask(
+        context,
+        LEDGER_NODE,
+        "analyst",
+        f"The result records of run {records[0].run_id}:\n\n{_listing(records)}\n\n"
+        + _texts(context.project, _asked_files(context.project)),
+        RelationsOutput,
+        check=lambda answer: check_relations(answer.relations, ids),
+        prompt_name="analyst_relations",
+    )
+    shown = shown_values(records)
+    decided = [relate(p, records, shown) for p in output.relations]
+    related = {r.sentence: r for r in decided if isinstance(r, Related)}
+    refused = {r.records: r for r in decided if isinstance(r, Refused)}
+    return list(related.values()), list(refused.values())
+
+
+def _show_check_estimate(context: _Context, units: Sequence[TextUnit]) -> None:
+    """Log and show what the support check of the literature statements is expected to cost."""
+    routing = resolve_routing(context.config)
+    claims = sum(len({key for key, _, _ in citation_keys(u.text)}) for u in units)
+    found = estimate_cost(context.project, routing, units=len(units), claims=claims)
+    context.log.append(
+        NewEvent(
+            actor=SYSTEM_ACTOR,
+            type=EventType.COST_ESTIMATE,
+            status=EventStatus.OK,
+            run_id=context.run_id,
+            stage=Stage.WRITING,
+            data={
+                "command": "run",
+                "calls": found.calls,
+                "estimated_cost_usd": None if found.usd is None else float(found.usd),
+                "upper_calls": found.upper_calls,
+                "upper_cost_usd": None if found.upper_usd is None else float(found.upper_usd),
+                "remaining_usd": float(found.remaining_usd),
+                "unknown_models": " ".join(found.unknown_models) or None,
+            },
+        )
+    )
+    if context.services.estimate_shown is not None:
+        context.services.estimate_shown(
+            StageEstimate(
+                stage=Stage.WRITING,
+                role="support check",
+                model=", ".join(sorted(found.per_model)),
+                calls=found.calls,
+                upper_calls=found.upper_calls,
+                usd=found.usd,
+                upper_usd=found.upper_usd,
+                unknown_models=found.unknown_models,
+                remaining_usd=found.remaining_usd,
+            )
+        )
+
+
+def _ledger(context: _Context, state: RunState, staging: _Staging) -> tuple[StageRecord, RunState]:
+    """Enter the project's claims in the ledger and check them, before any writing."""
+    try:
+        return _ledger_step(context, staging)
+    except BudgetExhaustedError as error:
+        _pause_for_budget(context, LEDGER_NODE, error)
+
+
+def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, RunState]:
+    project, log = context.project, context.log
+    checked_at = _timestamp()
+    inputs = {path: hash_file(project / path) for path in _ledger_files(project)}
+    # The results of code that was replaced back no claim (ADR-0026, M3-10).
+    staleness.mark_replaced(project, "code/main.py")
+    records = _current_records(project)
+    limits = build_limits(project, records)
+    caller = _ClaimCaller(context)
+    enabled = context.config.verification.enabled
+    checker = ScopeChecker(project, context.config, caller, limits)
+    every = read_records(project) if (project / RESULTS_FILE).is_file() else []
+    results = (project / RESULTS_TEXT).read_text(encoding="utf-8")
+    numeric = check_numbers(results, RESULTS_TEXT, every)
+    wrong = [f for f in numeric.findings if f.code == "value_mismatch"]
+
+    def report(
+        run: VerificationRun | None = None,
+        bibliography: Bibliography | None = None,
+        checks: tuple[NumericCheck, ...] = (numeric,),
+    ) -> None:
+        ledger = read_ledger(project)
+        result = VerifyResult(
+            document=" and ".join(p for p in (LITERATURE_FILE, RESULTS_TEXT) if p in inputs),
+            run=run,
+            numeric=checks,
+            estimate=None,
+            bibliography=bibliography or Bibliography(),
+            counts=claim_counts(ledger),
+            waiting=waiting_for_review(ledger),
+            scans=(),
+            disabled=not enabled,
+            command="utux run",
+        )
+        text = render_report(project, result, checked_at=checked_at)
+        atomic_write_text(project / REPORT_FILE, text)
+
+    if enabled:
+        check_result_claims(
+            project,
+            RESULTS_TEXT,
+            results,
+            numeric,
+            every,
+            log,
+            checked_at,
+            None if wrong else checker.of_result,
+        )
+        if wrong:
+            report()
+            first = wrong[0]
+            raise ClaimCheckError(
+                f"{RESULTS_TEXT} says {first.found} for {first.record_id}, and its record has "
+                f"{first.expected}. Nothing is written from it: correct {RESULTS_TEXT} and "
+                "continue the run, or run the experiment stage again"
+            )
+    related, refused = _relations(context, records)
+    conclusions = render_conclusions(related, refused, limits)
+    run: VerificationRun | None = None
+    bibliography: Bibliography | None = None
+    checks: tuple[NumericCheck, ...] = (numeric,)
+    if enabled:
+        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every)
+        checks = (numeric, drawn)
+        own = check_result_claims(
+            project,
+            CONCLUSIONS_FILE,
+            conclusions,
+            drawn,
+            every,
+            log,
+            checked_at,
+            checker.of_record,
+        )
+        check_derived_claims(
+            project,
+            results_text=results,
+            conclusions=conclusions,
+            related=related,
+            result_claims=own,
+            checker=checker,
+            log=log,
+            checked_at=checked_at,
+        )
+        run, bibliography = _check_statements(context, caller)
+    report(run, bibliography, checks)
+    if context.services.claims_shown is not None:
+        context.services.claims_shown(claims_text(read_ledger(project)) if enabled else [])
+    atomic_write_text(staging.path(LIMITS_FILE), limits.to_json())
+    atomic_write_text(staging.path(CONCLUSIONS_FILE), conclusions)
+    built_from = tuple(i for path in inputs for i in _current_id(project, path))
+    artifacts = [
+        _record_artifact(project, staging, name, path, Stage.WRITING, SYSTEM_ACTOR, built_from)
+        for name, path in (("limits", LIMITS_FILE), ("conclusions", CONCLUSIONS_FILE))
+    ]
+    outputs = {p: hash_file(staging.path(p)) for p in (LIMITS_FILE, CONCLUSIONS_FILE)}
+    record: StageRecord = {"inputs": inputs, "outputs": outputs, "artifacts": artifacts}
+    return record, {"route_to": END_ROUTE}
+
+
+def _check_statements(
+    context: _Context, caller: _ClaimCaller
+) -> tuple[VerificationRun | None, Bibliography | None]:
+    """Check the cited statements of `literature.md` and `results.md` against their works."""
+    project = context.project
+    units = [
+        unit
+        for path in (LITERATURE_FILE, RESULTS_TEXT)
+        if (project / path).is_file()
+        for unit in text_units(
+            (project / path).read_text(encoding="utf-8"), path, cited_only=True
+        ).units
+    ]
+    if not units:
+        drop_gone(project, ())
+        return None, None
+    _show_check_estimate(context, units)
+    references = project / REFERENCES_FILE
+    entries = (
+        parse_bibtex(references.read_text(encoding="utf-8"), REFERENCES_FILE)
+        if references.is_file()
+        else ()
+    )
+    bibliography = gather_sources(project, entries, context.services.literature, log=context.log)
+    run = verify_units(
+        project,
+        units,
+        bibliography.citations,
+        caller,
+        failed_references=bibliography.failed,
+        retracted_sources=bibliography.retracted_sources,
+    )
+    if isinstance(caller.refused, BudgetExhaustedError):
+        # The claims checked so far are in the ledger, and are not checked again.
+        raise caller.refused
+    if not run.units_not_checked and run.stopped_by is None:
+        drop_gone(project, run.claims)
+    return run, bibliography
+
+
 _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, RunState]]] = {
     "ideation": _ideation,
     "literature": _literature,
@@ -1883,6 +2228,7 @@ _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, R
     "implementation": _implementation,
     "experiment": _experiment,
     "analysis": _analysis,
+    LEDGER_NODE: _ledger,
 }
 
 
@@ -2118,7 +2464,7 @@ def _check(context: _Context) -> Callable[[RunState], RunState]:
     def run_check(state: RunState) -> RunState:
         finding, evidence = _finding(context, state)
         if finding == NO_FINDING:
-            return {"route_to": END_ROUTE, "finding": NO_FINDING}
+            return {"route_to": LEDGER_NODE, "finding": NO_FINDING}
         to = _ROUTE_FOR[finding]
         _route_back(context, Stage.EXPERIMENT, STAGE_OF[to], finding, evidence)
         return {"route_to": to, "finding": finding}
@@ -2542,9 +2888,10 @@ def _graph(context: _Context, saver: SqliteSaver) -> Any:
     for node in NODES:
         graph.add_node(node, _node(context, node))  # type: ignore[call-overload]
     graph.add_edge(START, NODES[0])
+    graph.add_edge(LEDGER_NODE, END)
     graph.add_node(NOVELTY_NODE, _novelty(context))  # type: ignore[call-overload]
     for node in NODES[1:]:
-        if node != "methodology":
+        if node not in ("methodology", LEDGER_NODE):
             graph.add_edge(NODES[NODES.index(node) - 1], node)
     graph.add_edge("literature", NOVELTY_NODE)
     graph.add_conditional_edges(
@@ -2553,11 +2900,11 @@ def _graph(context: _Context, saver: SqliteSaver) -> Any:
         {"ideation": "ideation", "methodology": "methodology"},
     )
     graph.add_node(CHECK_NODE, _check(context))  # type: ignore[call-overload]
-    graph.add_edge(NODES[-1], CHECK_NODE)
+    graph.add_edge("analysis", CHECK_NODE)
     graph.add_conditional_edges(
         CHECK_NODE,
         lambda state: state["route_to"],
-        {"implementation": "implementation", "methodology": "methodology", END_ROUTE: END},
+        {n: n for n in ("implementation", "methodology", LEDGER_NODE)},
     )
     return graph.compile(checkpointer=saver)
 
@@ -2568,6 +2915,8 @@ def _enter(app: Any, run_id: str, node: str, updates: RunState) -> None:
     before = NODES[position - 1] if position else START
     if node == "methodology":
         before, updates = NOVELTY_NODE, {**updates, "novelty_route": node}
+    if node == LEDGER_NODE:
+        before, updates = CHECK_NODE, {**updates, "route_to": node}
     app.update_state(_thread(run_id), updates, as_node=before)
 
 
@@ -2582,6 +2931,12 @@ def _context(project: Path, services: WorkflowServices, run_id: str, commits: bo
         log, services.provider, config.data_policy, config.budget, cache=ModelCache(project)
     )
     return _Context(project, services, config, log, caller, run_id, commits)
+
+
+def _initial(project: Path, first: Stage) -> RunState:
+    """The state a run starts with; one that starts at the writing has its results already."""
+    records = _current_records(project) if first is Stage.WRITING else []
+    return {"stages": {}, "results": [r.id for r in records]}
 
 
 def _outcome(
@@ -2599,8 +2954,9 @@ RUN_STAGES = (
     Stage.METHODOLOGY,
     Stage.IMPLEMENTATION,
     Stage.EXPERIMENT,
+    Stage.WRITING,
 )
-"""The stages `utux run` has, in order. Writing joins them with M3-10 to M3-14."""
+"""The stages `utux run` has, in order. Writing has the claim ledger; M3-12 to M3-14 add to it."""
 
 _FIRST_NODE = {
     Stage.IDEATION: "ideation",
@@ -2608,6 +2964,7 @@ _FIRST_NODE = {
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
     Stage.EXPERIMENT: "experiment",
+    Stage.WRITING: LEDGER_NODE,
 }
 # The node after which a run stops for --to; None runs to the end, check included.
 _LAST_NODE: dict[Stage, str | None] = {
@@ -2615,7 +2972,8 @@ _LAST_NODE: dict[Stage, str | None] = {
     Stage.LITERATURE: "literature",
     Stage.METHODOLOGY: "methodology",
     Stage.IMPLEMENTATION: "implementation",
-    Stage.EXPERIMENT: None,
+    Stage.EXPERIMENT: "analysis",
+    Stage.WRITING: None,
 }
 # The files a node reads that an earlier node of the run would have made.
 _FROM_INPUTS: dict[str, tuple[str, ...]] = {
@@ -2624,6 +2982,7 @@ _FROM_INPUTS: dict[str, tuple[str, ...]] = {
     "methodology": (),
     "implementation": ("method.md",),
     "experiment": ("method.md", "code/main.py"),
+    LEDGER_NODE: ("results.md",),
 }
 
 
@@ -2662,15 +3021,21 @@ def _interrupt(to_stage: Stage | None) -> dict[str, list[str]]:
     """Where `--to` stops the run; after stage 2, once its finding is acted on."""
     if to_stage is Stage.LITERATURE:
         return {"interrupt_before": ["methodology"]}
+    if to_stage is Stage.EXPERIMENT:
+        # Once the check after the analysis is acted on.
+        return {"interrupt_before": [LEDGER_NODE]}
     last = None if to_stage is None else _LAST_NODE[to_stage]
     return {} if last is None else {"interrupt_after": [last]}
 
 
 def _check_from_inputs(project: Path, node: str, supplied: Set[str]) -> None:
     """Refuse to start at a node whose inputs have no usable version, recorded or supplied."""
+    doubts = {d.path: d for d in staleness.files_in_doubt(project)}
     for path in _FROM_INPUTS[node]:
         if path in supplied:
             continue
+        if node == LEDGER_NODE and path in doubts:
+            raise RunRefusedError(f"{doubts[path]}; {doubts[path].remedy(project)}")
         current = current_artifact(project, path)
         if current is None or not (project / path).is_file():
             raise RunRefusedError(
@@ -2724,6 +3089,21 @@ def _check_literature(
         )
 
 
+def _check_verifiers(project: Path, start: RunStart, to_stage: Stage | None) -> None:
+    """Refuse a run whose statements could not be checked at its end, before it costs anything.
+
+    Raises:
+        AssessorConfigError: S3 and S5 share a family (ADR-0021).
+        ModelProviderConfigError: A step of the support check has no model.
+    """
+    config = load_project_config(project / CONFIG_FILE)
+    if not config.verification.enabled or to_stage not in (None, Stage.WRITING):
+        return
+    early = start.first_stage in (Stage.IDEATION, Stage.LITERATURE)
+    if early or (project / LITERATURE_FILE).is_file():
+        resolve_routing(config)
+
+
 def _plan_start(
     project: Path,
     services: WorkflowServices,
@@ -2742,6 +3122,7 @@ def _plan_start(
     )
     _check_stages(start.first_stage, to_stage)
     _check_literature(project, services, start, to_stage, person)
+    _check_verifiers(project, start, to_stage)
     node = _FIRST_NODE[start.first_stage]
     _check_from_inputs(project, node, {f.path for f in start.supplied})
     if node == "experiment":
@@ -2895,6 +3276,9 @@ def run_workflow(
         # Files win (ADR-0026): what changed by hand is a new version, and what
         # was built from the old one is stale. Then the inputs are checked again.
         staleness.detect_edits(project)
+        if from_stage is Stage.WRITING:
+            # So that results of code that was replaced are refused below.
+            staleness.mark_replaced(project, "code/main.py")
         planned = _plan_start(project, services, from_stage, to_stage, supplied, supplied_by)
         start = _FIRST_NODE[planned.first_stage]
         config = load_project_config(project / CONFIG_FILE)
@@ -2943,7 +3327,7 @@ def run_workflow(
         context = _context(project, services, run_id, check.ok)
         with _saver(project) as saver:
             app = _graph(context, saver)
-            initial: RunState = {"stages": {}, "results": []}
+            initial = _initial(project, planned.first_stage)
             interrupt = _interrupt(to_stage)
             if start == NODES[0]:
                 final = app.invoke(initial, _thread(run_id), **interrupt, durability="sync")
@@ -2991,7 +3375,7 @@ def _next_node(
         if (snapshot.metadata or {}).get("source") == "input":
             # Before M3-06 every run started at the methodology.
             first = Stage(str(started.data.get("first_stage", Stage.METHODOLOGY.value)))
-            _enter(app, started.event_id, _FIRST_NODE[first], {"stages": {}, "results": []})
+            _enter(app, started.event_id, _FIRST_NODE[first], _initial(project, first))
             return _FIRST_NODE[first]
     raise RunRefusedError(
         f"run {started.event_id} was left unfinished by another version of utux, at a step this "
@@ -3073,10 +3457,10 @@ def resume_workflow(
             last = None if to_stage is None else _LAST_NODE[to_stage]
             # The finding of stage 2 belongs to it, until the run goes on.
             at_node = "literature" if upcoming == NOVELTY_NODE else upcoming
-            if last is not None and (
-                upcoming == CHECK_NODE or NODES.index(at_node) > NODES.index(last)
-            ):
-                at = Stage.EXPERIMENT if upcoming == CHECK_NODE else STAGE_OF[at_node]
+            # The check after the analysis belongs to the experiment in the same way.
+            at_node = "analysis" if upcoming == CHECK_NODE else at_node
+            if last is not None and NODES.index(at_node) > NODES.index(last):
+                at = STAGE_OF[at_node]
                 raise RunRefusedError(
                     f"run {run_id} is at the {at.value} stage, past --to {to_stage}; continue "
                     "it without --to, or start a new run with --from"
@@ -3100,7 +3484,7 @@ def resume_workflow(
             rejection = _rejection(context)
             restart = None if rejection is not None else _restart_point(project, state)
             following = "methodology" if upcoming == NOVELTY_NODE else upcoming
-            next_position = len(NODES) if upcoming == CHECK_NODE else NODES.index(following)
+            next_position = NODES.index(LEDGER_NODE if upcoming == CHECK_NODE else following)
             if rejection is not None:
                 approval_id, node, from_stage = rejection
                 position = next_position = NODES.index(node)

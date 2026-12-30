@@ -309,6 +309,11 @@ def _sentences(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Every sentence of a text, as the check cuts them; a heading is one."""
+    return _sentences(text)
+
+
 def sentence_span(text: str, position: int) -> tuple[int, int]:
     """The span of the sentence, table row or caption that holds `position`.
 
@@ -412,6 +417,11 @@ def _metrics_in(text: str) -> list[str]:
             found.append(name)
             remaining = re.sub(pattern, " ", remaining)
     return found
+
+
+def known_metrics(text: str) -> tuple[str, ...]:
+    """The metrics of the fixed list that a text names, such as a record's metric."""
+    return tuple(_metrics_in(text))
 
 
 def _names_in(sentence: str, names: Iterable[str]) -> list[str]:

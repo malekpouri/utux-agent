@@ -20,6 +20,7 @@ from utux.core.workflow import (
     APPROVALS_DIRECTORY,
     CHECKPOINT_FILE,
     END_ROUTE,
+    LEDGER_NODE,
     checkpointed_state,
     current_artifact,
 )
@@ -32,7 +33,7 @@ from utux.schemas.approval import (
     load_approval_request,
 )
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
-from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus
+from utux.schemas.claim_ledger import CLAIM_STATUS_ORDER, ClaimLedgerEntry, ClaimStatus
 from utux.schemas.common import LimitKind, Stage
 from utux.schemas.event import Event, EventStatus, EventType, event_number
 from utux.schemas.literature_search import SEARCH_FILE, load_literature_search
@@ -206,14 +207,24 @@ def _last_execution(project: Path) -> LastExecution | None:
     return LastExecution(manifest.run_id, manifest.exit_status, manifest.stopped_by)
 
 
-def _finished(project: Path, run_id: str) -> bool:
+def _route(project: Path, run_id: str) -> object:
+    """Where the check after the analysis sent the run, or None before it."""
     if not (project / CHECKPOINT_FILE).is_file():
-        return False
+        return None
     try:
         values, _ = checkpointed_state(project, run_id)
     except NoRunToResumeError:
-        return False
-    return bool(values.get("route_to") == END_ROUTE)
+        return None
+    return values.get("route_to")
+
+
+def _finished(project: Path, run_id: str) -> bool:
+    return _route(project, run_id) == END_ROUTE
+
+
+def _passed(project: Path, run_id: str) -> bool:
+    """Whether the check after the analysis found nothing, so that the run went on or ended."""
+    return _route(project, run_id) in (LEDGER_NODE, END_ROUTE)
 
 
 def _route_backs(own: list[Event], finished: bool) -> tuple[str, ...]:
@@ -326,18 +337,8 @@ def _run(
         node_finished=node_finished,
         last_error=last_error,
         last_error_trace=None if trace is None else str(trace),
-        route_backs=_route_backs(own, state is RunState.FINISHED),
+        route_backs=_route_backs(own, _passed(project, run.event_id)),
     )
-
-
-CLAIM_STATUS_ORDER = (
-    ClaimStatus.VERIFIED,
-    ClaimStatus.PARTIALLY_SUPPORTED,
-    ClaimStatus.CONTRADICTED,
-    ClaimStatus.INSUFFICIENT_EVIDENCE,
-    ClaimStatus.UNVERIFIED,
-)
-"""The claim statuses in the order of RFC-001, for counts."""
 
 
 def project_status(project: Path) -> ProjectStatus:

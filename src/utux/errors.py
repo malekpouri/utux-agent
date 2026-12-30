@@ -479,6 +479,10 @@ class CostEstimateError(ModelCallRefusedError):
     """
 
 
+class ClaimCheckError(UtuxError):
+    """A number of the project's results contradicts its record, so a run stops (M3-10)."""
+
+
 class ClaimReviewError(UtuxError):
     """A human review could not be recorded, for example for a claim not in the ledger."""
 

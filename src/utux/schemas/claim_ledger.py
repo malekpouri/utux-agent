@@ -64,6 +64,16 @@ class ClaimStatus(StrEnum):
     UNVERIFIED = "unverified"
 
 
+CLAIM_STATUS_ORDER = (
+    ClaimStatus.VERIFIED,
+    ClaimStatus.PARTIALLY_SUPPORTED,
+    ClaimStatus.CONTRADICTED,
+    ClaimStatus.INSUFFICIENT_EVIDENCE,
+    ClaimStatus.UNVERIFIED,
+)
+"""The claim statuses in the order of RFC-001, for counts."""
+
+
 class Confidence(StrEnum):
     """Ordinal confidence level, set by rule and not reported by a model."""
 
@@ -158,6 +168,13 @@ class Reason(StrEnum):
     EVIDENCE_IN_DOUBT = "evidence_in_doubt"
     # A retracted work (M3-08, ADR-0016): only a person may accept the claim.
     RETRACTED_SOURCE = "retracted_source"
+    # The project's own claims (M3-10): one that goes beyond the limits, or
+    # could not be checked against them; a derived claim one of whose parents
+    # is not verified; and a conclusion that no checked relation backs.
+    OUTSIDE_SCOPE = "outside_scope"
+    SCOPE_NOT_CHECKED = "scope_not_checked"
+    PARENT_NOT_VERIFIED = "parent_not_verified"
+    NO_RELATION = "no_relation"
 
 
 class CheckedText(StrEnum):
@@ -384,6 +401,32 @@ It is `source`, `unchecked_source`, `result_record` or `claim`.
 """
 
 
+class RelationKind(StrEnum):
+    """What code found between the result records of a derived claim (M3-10)."""
+
+    GREATER = "greater"
+    NO_DIFFERENCE = "no_difference"
+    DIFFERENCE = "difference"
+    ALL = "all"
+    NONE = "none"
+
+
+class ClaimRelation(ContractPart):
+    """The relation a derived claim states, as code computed it from the records.
+
+    Attributes:
+        kind: `greater`: the first record's value is greater than the
+            second's, beyond their tolerances. `no_difference`: it is not
+            beyond them. `difference`: the third is the first minus the
+            second. `all` and `none`: the first count is all, or none, of
+            what the counts cover.
+        records: The ids of the result records, in that order.
+    """
+
+    kind: RelationKind
+    records: Annotated[tuple[ResultId, ...], Field(min_length=2)]
+
+
 class HumanReview(ContractPart):
     """The decision of a person who reviewed the claim.
 
@@ -462,6 +505,8 @@ class ClaimLedgerEntry(ContractDocument):
             is `unverified`.
         human: The human review with the machine verdict it replaced, or
             null.
+        relation: The relation between result records that a derived claim
+            states, or null. May be left out.
     """
 
     SCHEMA_VERSION: ClassVar[int] = 1
@@ -482,11 +527,18 @@ class ClaimLedgerEntry(ContractDocument):
     claim_hash: Sha256Hash
     checked_at: UtcTimestamp | None
     human: HumanReview | None
+    relation: ClaimRelation | None = None
 
     @model_validator(mode="after")
     def _fields_agree(self) -> Self:
         # One problem per offending value, on the field the user must change.
         errors: list[InitErrorDetails] = []
+        if self.relation is not None and self.type is not ClaimType.DERIVED:
+            errors.append(
+                _problem(
+                    "relation_requires_derived", "only a derived claim has a relation", "relation"
+                )
+            )
         if self.confidence is not Confidence.LOW and self.status is not ClaimStatus.VERIFIED:
             errors.append(
                 {

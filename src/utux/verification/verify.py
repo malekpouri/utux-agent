@@ -51,7 +51,6 @@ from pathlib import Path
 from typing import Protocol
 
 from utux.budget.accounting import project_cost_report, remaining, shown_usd, usd
-from utux.core.status import CLAIM_STATUS_ORDER
 from utux.errors import (
     CostEstimateError,
     LiteratureNotFoundError,
@@ -67,8 +66,11 @@ from utux.interfaces.literature_source import (
     WorkMetadata,
     concerns_text,
 )
+from utux.interfaces.tool_provider import JsonValue
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
+    CLAIM_STATUS_ORDER,
+    ClaimEvidence,
     ClaimKind,
     ClaimLedgerEntry,
     ClaimStatus,
@@ -101,6 +103,7 @@ from utux.verification.numeric import NumericCheck, check_numbers, sentence_span
 from utux.verification.record import (
     ACTOR,
     TRACE_DIRECTORY,
+    TraceCall,
     TraceInputs,
     VerificationTrace,
     claim_hash,
@@ -404,7 +407,8 @@ def _check_estimate(log: EventLog, estimate: CostEstimate, config: ProjectConfig
 # Numbers into the ledger -------------------------------------------------------------------
 
 
-def _read_records(project: Path) -> list[ResultRecord]:
+def read_records(project: Path) -> list[ResultRecord]:
+    """Every result record of the project, in order; empty when there is none."""
     path = project / RESULTS_FILE
     if not path.is_file():
         return []
@@ -415,15 +419,38 @@ def _read_records(project: Path) -> list[ResultRecord]:
     ]
 
 
-def _next_number(names: Sequence[str], pattern: str) -> int:
+def next_number(names: Sequence[str], pattern: str) -> int:
+    """One more than the greatest number that a pattern reads from the names."""
     found = [int(m.group(1)) for n in names if (m := re.match(pattern, n))]
     return max(found, default=0) + 1
 
 
-def _next_check(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> int:
+def next_check(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> int:
+    """The number of the next check of a claim, after those of the ledger and the traces."""
     traces = [p.stem for p in (project / TRACE_DIRECTORY).glob("C*/k-*.json")]
     checks = [e.check_id for e in ledger.values() if e.check_id] + traces
-    return _next_number(checks, r"^k-(\d+)$")
+    return next_number(checks, r"^k-(\d+)$")
+
+
+@dataclass(frozen=True)
+class ClaimVerdictParts:
+    """What a check of a result claim found, to compare with an earlier one."""
+
+    status: ClaimStatus
+    reasons: tuple[Reason, ...]
+    evidence: tuple[ResultRecordEvidence, ...]
+
+
+@dataclass(frozen=True)
+class ScopeFinding:
+    """How a claim goes beyond what the results are about, and how that was found.
+
+    `steps` and `calls` go into the claim's trace.
+    """
+
+    reasons: tuple[Reason, ...] = ()
+    calls: tuple[TraceCall, ...] = ()
+    steps: Mapping[str, JsonValue] = field(default_factory=dict)
 
 
 def _numeric_trace(
@@ -434,11 +461,13 @@ def _numeric_trace(
     record_id: str,
     number: str,
     record: ResultRecord | None,
+    scope: ScopeFinding,
 ) -> str:
     """Write the trace of one numeric verdict and return its path (M2 exit criterion 3).
 
-    The trace holds no model call: its input is the result record, hashed as
-    its line in `results.jsonl`, and its step is the rule's outcome.
+    Its input is the result record, hashed as its line in `results.jsonl`,
+    and its step is the rule's outcome. It holds a model call only when the
+    ledger step checked the claim's scope (M3-10).
     """
     trace = VerificationTrace(
         schema_version=VerificationTrace.SCHEMA_VERSION,
@@ -456,21 +485,45 @@ def _numeric_trace(
             prompt_versions={},
             models={},
         ),
-        calls=(),
+        calls=scope.calls,
         steps={
+            **scope.steps,
             "numeric": {
                 "record_id": record_id,
                 "number": number,
                 "outcome": entry.status.value,
                 "findings": [r.value for r in entry.reasons],
-            }
+            },
         },
         audit_sample=False,
     )
     return write_trace(project, trace)
 
 
-def _numeric_ledger(
+SCOPE_REASONS = frozenset({Reason.OUTSIDE_SCOPE, Reason.SCOPE_NOT_CHECKED})
+
+
+def _kept(old: ClaimLedgerEntry, new: ClaimVerdictParts, scoped: bool) -> bool:
+    """Whether an earlier verdict on the same claim stands.
+
+    It does when the machine would say the same again; a person's review of
+    it then stands too. A check that does not look at the scope does not
+    lift what the ledger step found about it (M3-10).
+    """
+    if old.trace is None or old.evidence != new.evidence:
+        return False
+    machine = old.status if old.human is None else old.human.machine_status
+    if (machine, old.reasons) == (new.status, new.reasons):
+        return True
+    return (
+        not scoped
+        and new.status is ClaimStatus.VERIFIED
+        and bool(SCOPE_REASONS & set(old.reasons))
+        and set(old.reasons) <= SCOPE_REASONS
+    )
+
+
+def check_result_claims(
     project: Path,
     file: str,
     text: str,
@@ -478,12 +531,15 @@ def _numeric_ledger(
     records: Sequence[ResultRecord],
     log: EventLog,
     checked_at: str,
+    scope: Callable[[str, str], ScopeFinding] | None = None,
 ) -> list[ClaimLedgerEntry]:
     """Write the result claims of a file's marked numbers; return those of this file.
 
     Each new verdict gets its trace in `verification/`; an unchanged claim
-    with a trace is kept as it is, and one without (from before traces) is
-    checked again.
+    with a trace is kept as it is, with a person's review of it, and one
+    without (from before traces) is checked again. `scope` says, for a
+    sentence and the id of its record, how the claim goes beyond what the
+    results are about; a claim that does is `unverified` and waits for a person.
     """
     by_id = {r.id: r for r in records}
     # A record whose source file's current version is stale backs no verified
@@ -497,8 +553,8 @@ def _numeric_ledger(
         for e in ledger.values()
         if e.type is ClaimType.RESULT and e.span.file == file
     }
-    next_claim = _next_number(list(ledger), r"^C(\d+)$")
-    next_check = _next_check(project, ledger)
+    next_claim = next_number(list(ledger), r"^C(\d+)$")
+    check_number = next_check(project, ledger)
     by_start: dict[int, list[str]] = {}
     for finding in check.findings:
         if finding.code in _ERROR_CODES or finding.code == "unknown_record":
@@ -520,6 +576,7 @@ def _numeric_ledger(
         seen[(*span, record_id)] += 1
         hashed = claim_hash(claim_text, [record_id, number, str(occurrence)])
         codes = by_start.get(start, [])
+        found = ScopeFinding()
         if "unknown_record" in codes:
             status, reasons, evidence = ClaimStatus.UNVERIFIED, [Reason.UNKNOWN_RECORD], []
         elif by_id[record_id].source in stale_sources | doubtful_sources:
@@ -535,17 +592,16 @@ def _numeric_ledger(
             reasons = list(dict.fromkeys(_ERROR_CODES[c] for c in codes if c in _ERROR_CODES))
             evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
         else:
-            status, reasons = ClaimStatus.VERIFIED, []
+            if scope is not None:
+                found = scope(claim_text, record_id)
+            reasons = list(found.reasons)
+            status = ClaimStatus.UNVERIFIED if reasons else ClaimStatus.VERIFIED
             evidence = [ResultRecordEvidence(evidence_type="result_record", id=record_id)]
         confidence = Confidence.HIGH if status is ClaimStatus.VERIFIED else Confidence.LOW
         place = Span(file=file, start=offset, end=offset + len(claim_text))
         old = previous.pop(hashed, None)
-        if (
-            old is not None
-            and old.human is None
-            and old.trace is not None
-            and (old.status, old.reasons, old.evidence) == (status, tuple(reasons), tuple(evidence))
-        ):
+        verdict = ClaimVerdictParts(status, tuple(reasons), tuple(evidence))
+        if old is not None and _kept(old, verdict, scope is not None):
             kept = old.model_copy(update={"span": place})
             ledger[kept.id] = kept
             entries.append(kept)
@@ -553,8 +609,8 @@ def _numeric_ledger(
         claim_id = old.id if old is not None else f"C{next_claim:03d}"
         if old is None:
             next_claim += 1
-        check_id = f"k-{next_check:06d}"
-        next_check += 1
+        check_id = f"k-{check_number:06d}"
+        check_number += 1
         entry = ClaimLedgerEntry(
             schema_version=ClaimLedgerEntry.SCHEMA_VERSION,
             id=claim_id,
@@ -564,7 +620,7 @@ def _numeric_ledger(
             span=place,
             status=status,
             confidence=confidence,
-            needs_human=False,
+            needs_human=bool(SCOPE_REASONS & set(reasons)),
             reasons=tuple(reasons),
             evidence=tuple(evidence),
             verified_by=(NUMERIC_VERSION,),
@@ -575,7 +631,7 @@ def _numeric_ledger(
             human=None,
         )
         trace = _numeric_trace(
-            project, entry, check_id, checked_at, record_id, number, by_id.get(record_id)
+            project, entry, check_id, checked_at, record_id, number, by_id.get(record_id), found
         )
         entry = entry.model_copy(update={"trace": trace})
         ledger[claim_id] = entry
@@ -617,6 +673,7 @@ class VerifyResult:
     waiting: tuple[ClaimLedgerEntry, ...]
     scans: tuple[UnitScan, ...]
     disabled: bool = False
+    command: str = "utux verify"
 
     @property
     def retracted(self) -> tuple[ExistenceResult, ...]:
@@ -681,7 +738,7 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
     what = result.document or RESULTS_TEXT
     run = f" (run {result.run.run_id})" if result.run is not None else ""
     lines += [
-        f"Checked {what} on {checked_at} with utux verify{run}.",
+        f"Checked {what} on {checked_at} with {result.command}{run}.",
         "",
         "Verified means supported by the text that was checked. It does not mean that the",
         "claim has been proven true.",
@@ -745,6 +802,17 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
                 if isinstance(evidence, SourceEvidence):
                     lines.append(f"- `{evidence.source_id}`: {_quote(project, evidence)}")
             lines.append("")
+    derived = [e for e in ledger.values() if e.type is ClaimType.DERIVED]
+    if derived:
+        lines += ["## Derived claims", ""]
+        for entry in derived:
+            reasons = f" ({', '.join(r.value for r in entry.reasons)})" if entry.reasons else ""
+            parents = ", ".join(e.id for e in entry.evidence if isinstance(e, ClaimEvidence))
+            lines.append(
+                f"- {entry.id}: {entry.status.value}{reasons}, from {parents or 'no claim'}: "
+                f"{entry.text}"
+            )
+        lines.append("")
     results = [e for e in ledger.values() if e.type is ClaimType.RESULT]
     warnings = [f for c in result.numeric for f in c.findings if f.code == "untraced_number"]
     if results or warnings:
@@ -893,10 +961,10 @@ def _verify(
             retracted_sources=bibliography.retracted_sources,
             clock=clock,
         )
-    records = _read_records(project)
+    records = read_records(project)
     numeric = check_numbers(text, file, records) if text else None
     if numeric is not None:
-        _numeric_ledger(project, file, text, numeric, records, log, checked_at)
+        check_result_claims(project, file, text, numeric, records, log, checked_at)
     ledger = read_ledger(project)
     result = VerifyResult(
         document=file if document is not None else None,

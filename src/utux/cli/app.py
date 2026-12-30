@@ -422,7 +422,7 @@ def run(
         typer.Option(
             "--from",
             help="Start a new run at this stage: ideation, literature, methodology, "
-            "implementation or experiment.",
+            "implementation, experiment or writing.",
         ),
     ] = None,
     to_stage: Annotated[
@@ -460,6 +460,7 @@ def run(
             replacing_shown=partial(_show_replacing, directory),
             file_kept_shown=_show_kept,
             novelty_shown=_show_novelty,
+            claims_shown=partial(_show_claims, directory),
             route_shown=typer.echo,
             estimate_shown=_show_stage_estimate,
         )
@@ -500,6 +501,18 @@ def _login_name() -> str | None:
         return getpass.getuser()
     except (OSError, KeyError):
         return None
+
+
+def _show_claims(directory: Path, lines: list[str]) -> None:
+    if not lines:
+        typer.echo("Verification is off in utux.yaml: no claim was checked.")
+        return
+    for line in lines:
+        typer.echo(line)
+    typer.echo(
+        f"See verification.md and conclusions.md. Accept or change a claim with: "
+        f"utux review {directory} CLAIM STATUS"
+    )
 
 
 def _show_start(start: RunStart) -> None:

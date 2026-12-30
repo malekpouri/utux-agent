@@ -371,9 +371,10 @@ def _problem(code: str, message: str, key: str) -> InitErrorDetails:
 SUPPORT_CHECK = "claim_support"
 NUMERIC_CHECK = "numeric_traceability"
 HUMAN_REVIEW = "human_review"
-_CLAIM_CHECKS = (SUPPORT_CHECK, NUMERIC_CHECK, HUMAN_REVIEW)
-"""Checks whose result is a claim status: the support check, numeric traceability (M2-16)
-and a person's review (M2-16)."""
+RELATION_CHECK = "relation"
+_CLAIM_CHECKS = (SUPPORT_CHECK, NUMERIC_CHECK, HUMAN_REVIEW, RELATION_CHECK)
+"""Checks whose result is a claim status: the support check, numeric traceability (M2-16),
+a person's review (M2-16) and the relation of a derived claim (M3-10)."""
 _CLAIM_STATUSES = frozenset(
     {"verified", "partially_supported", "contradicted", "insufficient_evidence", "unverified"}
 )
@@ -385,6 +386,7 @@ _CLAIM_REASONS = frozenset(
         "conflict_across_sources", "citation_not_supporting", "second_assessor_unavailable",
         "degraded_source_text", "value_mismatch", "context_mismatch", "inconsistent_number",
         "unknown_record", "stale_evidence", "evidence_in_doubt", "retracted_source",
+        "outside_scope", "scope_not_checked", "parent_not_verified", "no_relation",
     }
 )  # fmt: skip
 
