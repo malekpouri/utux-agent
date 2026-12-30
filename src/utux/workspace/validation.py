@@ -74,6 +74,7 @@ from utux.workspace.layout import (
     GITKEEP_FILE,
     MODEL_CACHE_DIRECTORY,
     RESULTS_FILE,
+    REVIEWS_FILE,
     hash_project_directory,
     ignored_by_git,
 )
@@ -359,6 +360,26 @@ class _Validator:
                     first_use[raw_id] = number
             lines.append(_Line(number, raw_id, document))
         return lines
+
+    def kept_reviews(self) -> None:
+        """Check the reviews that no longer stand in the ledger; a claim can have several."""
+        text = self.read_text(REVIEWS_FILE)
+        for number, content in enumerate((text or "").removesuffix("\n").split("\n"), start=1):
+            if not text:
+                break
+            try:
+                entry = ClaimLedgerEntry.from_json(content, REVIEWS_FILE)
+            except ContractValidationError as error:
+                self.add_error(REVIEWS_FILE, number, error)
+                continue
+            if entry.human is None:
+                self.add(
+                    REVIEWS_FILE,
+                    number,
+                    "human",
+                    "review_required",
+                    "only a claim that a person reviewed is kept here",
+                )
 
     def references(
         self, claims: list[_Line], results: list[_Line] | None, source_ids: set[str]
@@ -1101,6 +1122,8 @@ def validate_project(directory: Path) -> ValidationReport:
     validator.events()
     validator.fragments()
     claims = validator.lines(ClaimLedgerEntry, CLAIM_LEDGER_FILE)
+    if (validator.project / REVIEWS_FILE).is_file():
+        validator.kept_reviews()
     results = validator.lines(ResultRecord, RESULTS_FILE)
     source_ids = validator.sources()
     if claims is not None:
