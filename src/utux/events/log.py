@@ -87,9 +87,22 @@ class EventLog:
             EventLogError: If the file cannot be opened or written, or the
                 clock does not return a UTC time.
         """
+        return self.append_with(lambda event_id: event)
+
+    def append_with(self, build: Callable[[str], NewEvent]) -> Event:
+        """Store the event that `build` makes from the id it is going to have.
+
+        For an event that names a file whose name or content holds that id.
+        `build` runs while the log is locked, so it must not append to it. If
+        it fails, nothing is written.
+
+        Raises:
+            As `append`, and what `build` raises.
+        """
         fd = self._open_for_append(create=True)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            event = build(format_event_id(self._last_number() + 1))
             # The clock is read while the lock is held, so the time of an
             # event is never earlier than that of an event with a lower id.
             return self._store(fd, event, self._now())

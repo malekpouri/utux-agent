@@ -8,6 +8,7 @@ existing lines and source records; every result's run has a manifest; file
 names match the ids they hold; sidecar ids are unique, their inputs have
 sidecars, and the current version of each path matches the file's content
 hash; an approval request not about an artifact names an event of the log;
+a run's record is the one its `run_started` event names;
 and an approval response matches its request. In `evaluations/`, each
 evaluation record, line of predictions and test look meets its contract, a
 record is in the directory of its id, and a test evaluation has no
@@ -57,6 +58,7 @@ from utux.schemas.literature_search import SEARCH_FILE, LiteratureSearch
 from utux.schemas.project_config import ProjectConfig
 from utux.schemas.result_record import ResultRecord
 from utux.schemas.run_manifest import RunManifest
+from utux.schemas.run_record import RUN_RECORDS_DIRECTORY, RunRecord
 from utux.schemas.source_record import SourceRecord
 from utux.schemas.yaml_io import parse_yaml
 from utux.sources.store import source_file_stem
@@ -194,6 +196,8 @@ class _Validator:
         self.event_kinds: dict[str, tuple[str, str, str | None]] = {}
         # The number of code_execution events of each execution run.
         self.executions: dict[str, int] = {}
+        # The record hash that each run_started event names, by its run.
+        self.record_hashes: dict[str, str] = {}
 
     def add(self, file: str, line: int | None, field: str, code: str, reason: str) -> None:
         self.problems.append(ValidationProblem(file, line, field, code, reason))
@@ -293,6 +297,8 @@ class _Validator:
                 )
                 if event.type is EventType.LOG_REPAIRED:
                     self.repairs.append((number, dict(event.data)))
+                if event.type is EventType.RUN_STARTED and "record_hash" in event.data:
+                    self.record_hashes[event.event_id] = str(event.data["record_hash"])
                 if event.type is EventType.CODE_EXECUTION:
                     run = str(event.data["execution_run_id"])
                     self.executions[run] = self.executions.get(run, 0) + 1
@@ -835,6 +841,64 @@ class _Validator:
                 f"committed to git; add: {', '.join(missing)}",
             )
 
+    def run_records(self) -> None:
+        """Check each run's record and that its `run_started` event names it (M3-09).
+
+        A record that no event names is a warning: a crash between the two
+        leaves one, and the run it was for never started.
+        """
+        found: set[str] = set()
+        for path in self.entries(RUN_RECORDS_DIRECTORY):
+            file = self.relative(path)
+            if path.is_dir() or path.suffix != ".json":
+                self.add(
+                    file,
+                    None,
+                    DOCUMENT_FIELD,
+                    "unexpected_file",
+                    "only run records, named <run_id>.json, belong here",
+                )
+                continue
+            record = self.document(RunRecord, file)
+            if record is None:
+                found.add(path.stem)
+                continue
+            if record.run_id != path.stem:
+                self.add(
+                    file,
+                    None,
+                    "run_id",
+                    "name_mismatch",
+                    f"the file is named {path.name} but records {record.run_id}",
+                )
+                continue
+            found.add(path.stem)
+            named = self.record_hashes.get(record.run_id)
+            if named is None:
+                self.warn(
+                    file,
+                    None,
+                    DOCUMENT_FIELD,
+                    "unnamed_run_record",
+                    f"no run_started event of {EVENT_LOG_FILE} names this record",
+                )
+            elif hash_file(path) != named:
+                self.add(
+                    file,
+                    None,
+                    DOCUMENT_FIELD,
+                    "record_hash_mismatch",
+                    f"the file changed since {record.run_id} started",
+                )
+        for run_id in sorted(self.record_hashes.keys() - found):
+            self.add(
+                f"{RUN_RECORDS_DIRECTORY}/{run_id}.json",
+                None,
+                DOCUMENT_FIELD,
+                "missing_file",
+                f"the record that {run_id} names is missing",
+            )
+
     def files_in_doubt(self) -> None:
         """Warn about each file an interrupted stage may have written (M3-06)."""
         try:
@@ -1045,6 +1109,7 @@ def validate_project(directory: Path) -> ValidationReport:
     validator.sidecars()
     validator.files_in_doubt()
     validator.runs()
+    validator.run_records()
     validator.approvals()
     validator.evaluations()
     validator.gitignore()

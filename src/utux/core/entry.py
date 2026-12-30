@@ -8,8 +8,7 @@ run at the stage after the one that owns it; the latest such file in stage
 order wins, whatever the files' times.
 
 **The first stage** is the one that runs first: the `--from` of the person,
-else the entry stage, else, while stages 1 and 2 are not built (M3-09), the
-methodology.
+else the entry stage.
 
 **Supplied files.** A stage's file without a sidecar was not recorded by a
 stage. It is the person's, unless it is in doubt: an interrupted stage may
@@ -46,16 +45,13 @@ DATA_FILE = "inputs/data.md"
 STAGES = tuple(Stage)
 """The six stages, in order."""
 
-NOT_IN_RUN = (Stage.IDEATION, Stage.LITERATURE)
-"""The stages an inferred entry skips until M3-09, when they join `utux run`."""
-
 NOT_RUN = {
     Stage.IDEATION: (
         "no candidate ideas are compared, and feasibility against the data is not checked"
     ),
     Stage.LITERATURE: "novelty is not tested",
 }
-"""What a run goes without when a stage that is not built is skipped."""
+"""What a run goes without when `--from` skips stage 1 or 2, whose file it does not need."""
 
 
 _NEEDS = {
@@ -234,7 +230,8 @@ def plan_start(
         entry = STAGES[STAGES.index(by_hand[-1]) + 1]
     first = from_stage
     if first is None:
-        first = Stage.METHODOLOGY if entry is None or entry in NOT_IN_RUN else entry
+        # Without an entry the run is refused below.
+        first = Stage.METHODOLOGY if entry is None else entry
     position = STAGES.index(first)
     # Without --from an unsafe file could decide the entry, so any is refused;
     # with it, only one the run would read rather than write again.
@@ -248,7 +245,12 @@ def plan_start(
             "--from, or finish the last run with utux run: the last two replace the file, "
             f"after copying it to {UNRECORDED_DIRECTORY}/<run id>/{doubt.path}"
         )
-    if entry is None and from_stage in (None, *NOT_IN_RUN, Stage.METHODOLOGY):
+    if entry is None and from_stage in (
+        None,
+        Stage.IDEATION,
+        Stage.LITERATURE,
+        Stage.METHODOLOGY,
+    ):
         raise RunRefusedError(
             f"there is nothing to start from: write {QUESTION_FILE}, {HYPOTHESIS_FILE} or "
             f"{DATA_FILE}, or supply a stage's file such as method.md"

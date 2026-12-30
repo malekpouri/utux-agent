@@ -1,31 +1,36 @@
 """The services a real `utux run` uses (M1-14).
 
 The model provider comes from the project's profile, the executor is the
-Docker sandbox, and the image and prompts come from the project's domain
-pack. In M1 the packs are the `packs/` directory of the utux source tree,
+Docker sandbox, the image and prompts come from the project's domain pack,
+and stage 2 searches OpenAlex and arXiv and resolves references with
+Crossref. The packs are the `packs/` directory of the utux source tree,
 so `utux run` works from a checkout of the repository (installed with
 `uv sync`), not from an installed wheel, which has no packs.
 """
 
 from pathlib import Path
 
-import utux
 from utux.core.workflow import WorkflowServices
 from utux.errors import PackImageError
 from utux.executors.docker import DockerExecutor
 from utux.executors.image import image_packages, load_recorded_digest
 from utux.providers import profiles
 from utux.schemas.project_config import load_project_config
+from utux.sources.arxiv import ArxivSource
+from utux.sources.cache import ContentCache, cache_directory
+from utux.sources.crossref import CrossrefSource
+from utux.sources.openalex import OpenAlexSource
 from utux.workspace.layout import CONFIG_FILE
+from utux.workspace.source_tree import source_tree
 
 
 def packs_directory() -> Path:
     """The `packs/` directory of the utux source tree."""
-    return Path(utux.__file__).resolve().parents[2] / "packs"
+    return source_tree() / "packs"
 
 
 def services_for_run(project: Path) -> WorkflowServices:
-    """The provider, executor, image and prompts of a project's run.
+    """The provider, executor, image, prompts and literature sources of a project's run.
 
     Docker is asked here whether it runs rootless, so a run without a
     reachable Docker daemon fails before it starts.
@@ -63,4 +68,10 @@ def services_for_run(project: Path) -> WorkflowServices:
         rootless=executor.rootless(),
         prompts=prompts,
         image_directory=pack / "image",
+        literature={
+            "openalex": OpenAlexSource(),
+            "arxiv": ArxivSource(),
+            "crossref": CrossrefSource(contact_email=config.literature.contact_email),
+        },
+        literature_cache=ContentCache(cache_directory()),
     )

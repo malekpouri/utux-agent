@@ -104,7 +104,11 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
         "commit_check_reason",
         "entry_stage",
         "first_stage",
+        "record_hash",
+        "code_commit",
+        "code_clean",
     ),
+    EventType.RUN_RESUMED: ("code_commit", "code_clean"),
     EventType.RUN_RESTARTED: ("changed_path", "expected_hash", "actual_hash"),
     EventType.APPROVAL_REQUESTED: ("approval_id", "kind", "gate"),
     EventType.APPROVAL_ANSWERED: ("approval_id", "decision", "feedback"),
@@ -148,8 +152,16 @@ _DATA_KEYS: dict[EventType, tuple[str, ...]] = {
 # existed stay valid. `trace` of `error` came with the findings of M1-16.
 _MAY_BE_ABSENT: dict[EventType, tuple[str, ...]] = {
     EventType.ERROR: ("trace",),
-    # Where a run starts came with M3-06.
-    EventType.RUN_STARTED: ("entry_stage", "first_stage"),
+    # Where a run starts came with M3-06, and its record with M3-09. A run
+    # refused before it starts has no record.
+    EventType.RUN_STARTED: (
+        "entry_stage",
+        "first_stage",
+        "record_hash",
+        "code_commit",
+        "code_clean",
+    ),
+    EventType.RUN_RESUMED: ("code_commit", "code_clean"),
     # Only the existence check gives it, since the retracted works of M3-08.
     EventType.VERIFICATION_RESULT: ("retraction",),
     # Written only by the gold tooling (ADR-0019); pipeline calls leave them
@@ -188,7 +200,7 @@ _TEXT_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MODEL_CALL: ("provider",),
     EventType.STAGE_START: ("node",),
     EventType.STAGE_END: ("node",),
-    EventType.RUN_STARTED: ("mode",),
+    EventType.RUN_STARTED: ("mode", "record_hash"),
     EventType.RUN_RESTARTED: ("changed_path",),
     EventType.APPROVAL_REQUESTED: ("approval_id", "kind"),
     EventType.APPROVAL_ANSWERED: ("approval_id", "decision"),
@@ -215,6 +227,7 @@ _BOOLEAN_KEYS: dict[EventType, tuple[str, ...]] = {
 _HASH_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.MCP_SERVER_APPROVED: ("manifest_hash", "binary_hash"),
     EventType.LOG_REPAIRED: ("fragment_hash",),
+    EventType.RUN_STARTED: ("record_hash",),
     EventType.CODE_EXECUTION: ("image_digest",),
     EventType.FILE_SUPPLIED: ("content_hash",),
     EventType.FILE_KEPT: ("content_hash",),
@@ -314,6 +327,7 @@ _NULLABLE_USD_KEYS: dict[EventType, tuple[str, ...]] = {
     EventType.COST_ESTIMATE: ("estimated_cost_usd", "upper_cost_usd"),
 }
 
+_FULL_COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
@@ -472,6 +486,21 @@ def _literature_problems(value: dict[str, Scalar]) -> list[InitErrorDetails]:
     return errors
 
 
+def _code_problems(value: dict[str, Scalar]) -> list[InitErrorDetails]:
+    """The commit of the utux code is a full id or null, and the tree's state goes with it."""
+    errors: list[InitErrorDetails] = []
+    commit, clean = value.get("code_commit"), value.get("code_clean")
+    if commit is not None and not (isinstance(commit, str) and _FULL_COMMIT.match(commit)):
+        errors.append(
+            _problem(
+                "string_pattern_mismatch", "must be null or a full git commit id", "code_commit"
+            )
+        )
+    if clean is not None and not isinstance(clean, bool):
+        errors.append(_problem("bool_type", "must be true, false or null", "code_clean"))
+    return errors
+
+
 def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str, Scalar]:
     kind = info.data.get("type")
     if kind is None:
@@ -599,6 +628,8 @@ def _check_data_keys(value: dict[str, Scalar], info: ValidationInfo) -> dict[str
                     "input": None,
                 }
             )
+    if kind in (EventType.RUN_STARTED, EventType.RUN_RESUMED):
+        errors += _code_problems(value)
     if kind is EventType.LITERATURE_CALL:
         errors += _literature_problems(value)
     if kind is EventType.VERIFICATION_RESULT and value.get("check") == "citation_existence":
