@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from utux.core.provenance import seeds_in_code
 from workflow_scripts import (
     CODE,
     CODE_AFTER_EDIT,
@@ -48,6 +49,7 @@ from utux.schemas.artifact_metadata import load_artifact_metadata
 from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventStatus, EventType
 from utux.schemas.project_config import DataPolicy
+from utux.schemas.run_manifest import RunManifest, load_run_manifest
 from utux.workspace.hashing import hash_file
 from utux.workspace.project import init_project
 from utux.workspace.validation import validate_project
@@ -200,6 +202,29 @@ def test_each_stage_is_committed(project: Path) -> None:
     assert _git(project, "status", "--porcelain") == ""
 
 
+def _manifest(project: Path) -> RunManifest:
+    return load_run_manifest(project / "runs" / "r001" / "manifest.json")
+
+
+def test_what_utux_writes_during_a_run_does_not_make_the_project_dirty(project: Path) -> None:
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
+    assert _manifest(project).git.dirty is False
+
+
+def test_the_manifest_records_the_inputs_and_the_seeds_in_the_code(project: Path) -> None:
+    run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
+    manifest = _manifest(project)
+    (inputs,) = manifest.datasets
+    assert {f.path: f.hash for f in inputs.files} == {
+        str(p.relative_to(project)): hash_file(p)
+        for p in (project / "inputs").rglob("*")
+        if p.is_file() and p.name != ".gitkeep"
+    }
+    assert "inputs/question.md" in {f.path for f in inputs.files}
+    assert manifest.seeds == {}
+    assert manifest.seeds_in_code == seeds_in_code(project)
+
+
 def test_the_checkpoint_is_in_utux_and_uses_the_strict_serializer(project: Path) -> None:
     outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     assert CHECKPOINT_FILE == ".utux/checkpoints.sqlite"
@@ -311,6 +336,8 @@ def test_guided_mode_runs_without_commits_when_the_check_fails(
     }
     assert _git(project, "rev-list", "--count", "HEAD") == commits_before
     assert (project / "results.md").is_file()
+    # Without commits the code of the run is in no commit.
+    assert _manifest(project).git.dirty is True
 
 
 def test_auto_mode_refuses_to_start_when_the_check_fails(project: Path, tmp_path: Path) -> None:
@@ -498,7 +525,6 @@ def test_an_execution_run_id_never_has_the_form_of_a_workflow_run_id(project: Pa
     import json
 
     from utux.errors import ContractValidationError
-    from utux.schemas.run_manifest import RunManifest
 
     outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     manifest = json.loads((project / "runs" / "r001" / "manifest.json").read_text("utf-8"))
