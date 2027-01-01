@@ -239,11 +239,13 @@ _MOST_COMMON = re.compile(r"\bmost (?:common|frequent|often|widely)\w*")
 _THAN_A_NUMBER = re.compile(r"\b\w+ than (?:or equal to )?[~<>]?\d[\d.,]*")
 _NOT_A_SIDE = (
     r"(?!(?:the |an? |all |any )?(?:others?|rest|previous|existing|its?|their|them|this|these|"
-    r"those|both|expected|before|baselines?|chance)\b)(?:that of |those of )?(?=[^\W\d_]|\w*[^\W\d])"
+    r"those|both|expected|before|baselines?|chance)\b)(?:that of |those of )?"
+    r"(?=[^\W\d_]|\w*[^\W\d])"
 )
 _OTHER_SIDE = re.compile(
     r"\b(?:than|compared (?:with|to)|versus|vs\.?|over|against|superior to|inferior to|among|"
-    r"match(?:es|ed)|outperform\w*|beats?|exceed\w*|surpass\w*|associated with|correlated with) " + _NOT_A_SIDE
+    r"match(?:es|ed)|outperform\w*|beats?|exceed\w*|surpass\w*|associated with|correlated with) "
+    + _NOT_A_SIDE
 )
 _BOTH_SIDES = re.compile(r"\bbetween .+ and \w|\b(?:effect|impact|influence) of .+ on \w")
 _EMPTY_WORDS = frozenset(
