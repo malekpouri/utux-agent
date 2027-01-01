@@ -151,7 +151,7 @@ def test_claim_extraction_3_asks_for_one_fact_and_one_number() -> None:
     assert "at most one reported number" in text
     assert "both sides of a comparison" in text
     assert "from another sentence" in text
-    assert "The difference in accuracy between method A and method B had a p-value below" in text
+    assert "between method A and method B had a p-value below 0.01" in text
 
 
 @pytest.mark.parametrize(
@@ -176,7 +176,7 @@ def test_earlier_prompt_versions_of_s1_are_kept_unchanged(version: int, expected
         ("Method A reached an accuracy of 97.14 \u00b1 1.49%", 1),
         ("Method A reached 97.14% and method B reached 92.53%", 2),
         (
-            "The p-value of the difference between A (97.14 \u00b1 1.49%) and B (92.53%) was < 0.001",
+            "The p-value between A (97.14 \u00b1 1.49%) and B (92.53%) was < 0.001",
             3,
         ),
         ("The difference in accuracy between A and B had a p-value below 0.001", 1),
