@@ -7,17 +7,21 @@ by hand; the values of `_folds` are those of the maintainer's toy run.
 import pytest
 
 from utux.core.agents import AnalysisOutput, check_done, check_results, render_results
+from utux.core.project_claims import render_conclusions
 from utux.core.relations import (
+    ROUNDING_NOTE,
     Refused,
     Related,
     RelationProposal,
     relate,
+    rounding_note,
     scope_text,
     shown_values,
     stated_relations,
 )
 from utux.errors import AnswerRejectedError
 from utux.schemas.claim_ledger import RelationKind
+from utux.schemas.claim_limits import ClaimLimits
 from utux.schemas.result_record import ResultRecord
 from utux.verification.numeric import NumericFinding, check_numbers
 
@@ -65,13 +69,38 @@ def _relate(relation: str, *numbers: int, records: list[ResultRecord]) -> Relate
 # The values shown
 
 
-def test_related_numbers_get_decimals_until_they_agree() -> None:
+def test_related_numbers_get_one_more_decimal_at_most() -> None:
     shown = shown_values(_folds())
-    # Two decimals give 0.97 - 0.92 = 0.05, not 0.06; three give 0.057, not
-    # 0.056; four give 0.0563, not 0.0562. Five agree: 0.05623.
-    assert (shown["R0001"], shown["R0003"], shown["R0004"]) == ("0.97367", "0.91744", "0.05623")
+    # Two decimals give 0.97 - 0.92 = 0.05, not 0.06. One more gives 0.057, not
+    # 0.056, and no more is added: a note says why (maintainer, 2027-01-01).
+    assert (shown["R0001"], shown["R0003"], shown["R0004"]) == ("0.974", "0.917", "0.056")
     # A number that is part of no difference keeps the decimals of its tolerance.
     assert shown["R0002"] == "0.02"
+
+
+@pytest.mark.parametrize("tolerance", [0.05, 0.005, 0.0005, 1e-9, 0.0])
+def test_no_value_has_more_than_one_decimal_beyond_its_own(tolerance: float) -> None:
+    values = (0.9736686849868033, 0.9174351808725353)
+    records = [_record(n, "f1", v, tolerance=tolerance) for n, v in enumerate(values, start=1)]
+    records.append(_record(3, "f1 difference", values[0] - values[1], tolerance=tolerance))
+    alone = {r.id: shown_values([r])[r.id] for r in records}
+    for record_id, text in shown_values(records).items():
+        assert len(text) <= len(alone[record_id]) + (2 if "." not in alone[record_id] else 1)
+
+
+def test_the_note_is_added_only_where_shown_differences_do_not_add_up() -> None:
+    records = _folds()
+    related = _relate("difference", 1, 3, 4, records=records)
+    compared = _relate("compare", 1, 3, records=records)
+    assert isinstance(related, Related)
+    assert isinstance(compared, Related)
+    assert rounding_note([related, compared], records) == ROUNDING_NOTE
+    assert ROUNDING_NOTE == "Differences are computed before rounding."
+    assert rounding_note([compared], records) is None
+    exact = [_record(n, "f1", v) for n, v in ((1, 0.95), (2, 0.9), (3, 0.05))]
+    agreed = _relate("difference", 1, 2, 3, records=exact)
+    assert isinstance(agreed, Related)
+    assert rounding_note([agreed], exact) is None
 
 
 def test_a_count_is_shown_as_a_whole_number() -> None:
@@ -111,8 +140,8 @@ def test_the_greater_value_is_named_whatever_the_order_of_the_proposal() -> None
     assert (found.kind, found.records) == (RelationKind.GREATER, ("R0001", "R0003"))
     assert found.sentence == (
         "On the dataset dataset_x (split cv5), the accuracy nested mean of logistic regression "
-        "was greater than the accuracy nested mean of decision tree: 0.97367 [R0001] against "
-        "0.91744 [R0003]."
+        "was greater than the accuracy nested mean of decision tree: 0.974 [R0001] against "
+        "0.917 [R0003]."
     )
 
 
@@ -131,9 +160,9 @@ def test_a_difference_names_its_three_records() -> None:
     assert isinstance(found, Related)
     assert found.sentence == (
         "On the dataset dataset_x (split cv5), the accuracy difference mean of logistic "
-        "regression minus decision tree was 0.05623 [R0004], the difference between the accuracy "
-        "nested mean of logistic regression, 0.97367 [R0001], and the accuracy nested mean of "
-        "decision tree, 0.91744 [R0003]."
+        "regression minus decision tree was 0.056 [R0004], the difference between the accuracy "
+        "nested mean of logistic regression, 0.974 [R0001], and the accuracy nested mean of "
+        "decision tree, 0.917 [R0003]."
     )
     wrong = _relate("difference", 3, 1, 4, records=_folds())
     assert wrong == Refused(("R0003", "R0001", "R0004"), "R0004 is not R0003 minus R0001")
@@ -201,6 +230,33 @@ def test_no_sentence_overclaims_and_the_numeric_check_finds_nothing_in_any() -> 
         assert _findings(found.sentence, "conclusions.md", records) == ()
 
 
+# conclusions.md
+
+
+def test_conclusions_say_once_that_differences_are_computed_before_rounding() -> None:
+    records = _folds()
+    found = [
+        _relate("difference", 1, 3, 4, records=records),
+        _relate("compare", 1, 3, records=records),
+    ]
+    related = [r for r in found if isinstance(r, Related)]
+    limits = ClaimLimits.model_validate(
+        {
+            "schema_version": 1,
+            "scope": None,
+            "supported_claim": None,
+            "search_artifact": None,
+            "limits": [{"id": "L001", "kind": "novelty", "text": "No search was made."}],
+        }
+    )
+    text = render_conclusions(related, [], limits, records)
+    assert text.count(ROUNDING_NOTE) == 1
+    assert text.index(related[-1].sentence) < text.index(ROUNDING_NOTE) < text.index("## Limits")
+    assert set(stated_relations(text, records)) == {r.sentence for r in related}
+    assert _findings(text, "conclusions.md", records) == ()
+    assert ROUNDING_NOTE not in render_conclusions(related[1:], [], limits, records)
+
+
 # results.md
 
 
@@ -222,11 +278,11 @@ def test_results_md_says_what_was_done_and_answers_within_the_scope() -> None:
         "## What was done\n\n"
         "Both models were tuned in inner folds of each of the five outer folds.\n\n"
         "## Findings\n\n"
-        "The mean accuracy was 0.97367 [R0001] for logistic regression.\n\n"
+        "The mean accuracy was 0.974 [R0001] for logistic regression.\n\n"
         "## Answer to the question\n\n"
         "On the dataset dataset_x (split cv5), the accuracy nested mean of logistic regression "
-        "was greater than the accuracy nested mean of decision tree: 0.97367 [R0001] against "
-        "0.91744 [R0003].\n\n"
+        "was greater than the accuracy nested mean of decision tree: 0.974 [R0001] against "
+        "0.917 [R0003].\n\n"
         "## Scope\n\n"
         "The results support conclusions only about the dataset dataset_x, the split cv5, the "
         "models logistic_regression, decision_tree and logistic_regression_minus_decision_tree, "

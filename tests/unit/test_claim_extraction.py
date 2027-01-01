@@ -6,8 +6,10 @@ claim. A claim without a citation gets `insufficient_evidence` with
 `no_source`. All texts are synthetic. No test calls a real model.
 """
 
+import hashlib
 import json
 from collections.abc import Sequence
+from importlib.resources import files
 
 import pytest
 
@@ -136,10 +138,25 @@ def test_the_request_uses_the_versioned_prompt_and_delimits_the_text() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_claim_prompt().text
-    assert call["prompt_version"] == CLAIM_PROMPT == "claim-extraction@1"
+    assert call["prompt_version"] == CLAIM_PROMPT == "claim-extraction@2"
     # The text is data, inside a delimited block, with the keys it cites.
     assert "<text_unit>\n" + TEXT + "\n</text_unit>" in user.content
     assert "doe2020, roe2021, wu2019" in user.content
+
+
+def test_claim_extraction_2_asks_for_claims_that_stand_alone() -> None:
+    # Maintainer, 2027-01-01: the writer refuses a claim that does not.
+    text = " ".join(load_claim_prompt().text.split())
+    assert "p-value" in text
+    assert "both sides of a comparison" in text
+    assert "only names that the text unit gives" in text
+
+
+def test_the_first_prompt_version_of_s1_is_kept_unchanged() -> None:
+    text = files("utux.verification").joinpath("prompts/claim-extraction@1.md").read_bytes()
+    assert hashlib.sha256(text).hexdigest() == (
+        "8d3b1d44570b2e7785f58af04a6c58861bc6f83c4c8cca29812b2774a53fcddc"
+    )
 
 
 def test_a_fenced_answer_is_read() -> None:
