@@ -38,6 +38,7 @@ from utux.core.relations import (
     Related,
     RelationProposal,
     relate,
+    rounding_note,
     scope_text,
     shown_values,
     split_folds,
@@ -369,7 +370,9 @@ def render_results(output: AnalysisOutput, records: list[ResultRecord]) -> str:
     shown = shown_values(records)
     body = _REFERENCE.sub(lambda found: value_text(by_id[found.group(1)], shown), output.text)
     related = [relate(p, records, shown) for p in output.answer]
-    answers = list(dict.fromkeys(r.sentence for r in related if isinstance(r, Related)))
+    held = [r for r in related if isinstance(r, Related)]
+    answers = list(dict.fromkeys(r.sentence for r in held))
+    note = rounding_note(held, records)
     parts = [
         "# Results",
         f"## {DONE_HEADING}",
@@ -378,6 +381,7 @@ def render_results(output: AnalysisOutput, records: list[ResultRecord]) -> str:
         body.strip(),
         "## Answer to the question",
         *(answers or [NO_ANSWER]),
+        *([note] if note else []),
     ]
     if records:
         parts += [f"## {SCOPE_HEADING}", scope_text(records)]

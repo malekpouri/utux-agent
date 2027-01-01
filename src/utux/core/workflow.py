@@ -2133,7 +2133,7 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
             "continue the run, or run the experiment stage again"
         )
     related, refused = _relations(context, records)
-    conclusions = render_conclusions(related, refused, limits)
+    conclusions = render_conclusions(related, refused, limits, records)
     run: VerificationRun | None = None
     bibliography: Bibliography | None = None
     checks: tuple[NumericCheck, ...] = (numeric,)
