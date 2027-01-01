@@ -35,7 +35,10 @@ class FileRef(ContractPart):
 
 
 class GitState(ContractPart):
-    """The commit the run was started from, and whether the tree had other changes."""
+    """The commit the run was started from, and whether the tree had other changes.
+
+    What utux itself writes during a run is not counted (`head_commit`).
+    """
 
     commit: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$", strict=True)]
     dirty: StrictBool
@@ -59,6 +62,23 @@ class Dataset(ContractPart):
     version: NonEmptyText
     obtained_from: NonEmptyText
     files: tuple[FileRef, ...]
+
+
+class SeedInCode(ContractPart):
+    """A literal seed argument found in the code. It is not proof that the run used it.
+
+    Attributes:
+        path: The script.
+        line: The line of the argument.
+        argument: The argument or function, such as `random_state`, with the
+            name of the constant when the value is given by one.
+        value: The literal integer.
+    """
+
+    path: RelativePath
+    line: PositiveInt
+    argument: NonEmptyText
+    value: StrictInt
 
 
 class Hardware(ContractPart):
@@ -106,7 +126,7 @@ class ExternalService(ContractPart):
 
 
 class RunManifest(ContractDocument):
-    """Everything recorded about one run. Every field is required.
+    """Everything recorded about one run. Every field but `seeds_in_code` is required.
 
     Attributes:
         run_id: Id of the run.
@@ -116,7 +136,11 @@ class RunManifest(ContractDocument):
         git: The commit and whether the working tree had uncommitted changes.
         container: The image digest and the locked package versions.
         datasets: The datasets, with version, origin and input file hashes.
-        seeds: The random seeds by name.
+        seeds: The random seeds by name, as the run's own output reports them.
+            Empty when it reports none.
+        seeds_in_code: Without reported seeds, the literal seed arguments
+            found in the code. Absent, and so empty, in manifests written
+            before 2027-01-01.
         hardware: The machine the run used.
         models: The models the run called. Empty if it called none.
         external_services: The services the run depends on. Empty if none.
@@ -150,6 +174,7 @@ class RunManifest(ContractDocument):
     ended_at: UtcTimestamp
     exit_status: StrictInt | None
     stopped_by: LimitKind | None
+    seeds_in_code: tuple[SeedInCode, ...] = ()
 
     @model_validator(mode="after")
     def _exit_status_unless_stopped(self) -> Self:
@@ -161,6 +186,21 @@ class RunManifest(ContractDocument):
                         "exit_status_required",
                         "a run that no limit stopped has an exit status",
                         "exit_status",
+                    )
+                ],
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _found_seeds_only_without_reported_ones(self) -> Self:
+        if self.seeds and self.seeds_in_code:
+            raise_field_problems(
+                type(self).__name__,
+                [
+                    field_problem(
+                        "not_allowed_with_seeds",
+                        "must be empty when the run reports its seeds",
+                        "seeds_in_code",
                     )
                 ],
             )

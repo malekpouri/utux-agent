@@ -145,7 +145,9 @@ def test_seeds_found_in_the_code_are_kept_apart_and_may_be_absent() -> None:
     (found,) = manifest.seeds_in_code
     assert (found.path, found.line, found.value) == ("code/train.py", 12, 42)
     # A manifest written before 2027-01-01 has no such field.
-    assert load_run_manifest(valid_paths(CONTRACT)[0]).seeds_in_code == ()
+    older = _manifest()
+    del older["seeds_in_code"]
+    assert RunManifest.from_json(json.dumps(older)).seeds_in_code == ()
 
 
 def test_gpu_needs_both_cuda_and_driver_versions() -> None:

@@ -12,7 +12,6 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from utux.core.provenance import seeds_in_code
 from workflow_scripts import (
     CODE,
     CODE_AFTER_EDIT,
@@ -28,6 +27,7 @@ from workflow_scripts import (
 
 from utux.core.approvals import answer_approval
 from utux.core.checkpoints import StrictCheckpointSerializer
+from utux.core.provenance import seeds_in_code
 from utux.core.workflow import (
     CHECKPOINT_FILE,
     FINDINGS,

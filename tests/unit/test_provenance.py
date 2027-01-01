@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 import pytest
-from utux.core.provenance import bundled_datasets, input_dataset, reported_seeds, seeds_in_code
 
+from utux.core.provenance import bundled_datasets, input_dataset, reported_seeds, seeds_in_code
 from utux.workspace.hashing import hash_file
 
 PACKAGES = {"scikit-learn": "1.9.1"}

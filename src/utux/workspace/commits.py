@@ -173,12 +173,30 @@ def committed(project: Path, path: str) -> bool:
     return shown.returncode == 0 and shown.stdout == (project / path).read_bytes()
 
 
+_WRITTEN_DURING_A_RUN = ("events.jsonl", "approvals", ".utux")
+"""What utux appends between a stage's commit and the next: never the code or its inputs."""
+
+
 def head_commit(project: Path) -> tuple[str, bool]:
-    """The project's current commit and whether the working tree has changes.
+    """The project's current commit and whether the working tree has other changes.
+
+    The event log, the approvals and `.utux/` are not counted: every run
+    writes them after the commit of the code it runs, so they would make
+    every run look uncommitted. A change of any other file counts.
 
     Raises:
         CommitError: The project has no commit, or git failed.
     """
     commit = _git(project, "rev-parse", "HEAD").strip()
-    dirty = _git(project, "status", "--porcelain") != ""
+    dirty = (
+        _git(
+            project,
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            *(f":(exclude){path}" for path in _WRITTEN_DURING_A_RUN),
+        )
+        != ""
+    )
     return commit, dirty
