@@ -509,3 +509,7 @@ class EvaluationRefusedError(UtuxError):
 
 class EvaluationStoppedError(UtuxError):
     """`utux eval verify` stopped a run: too many model calls failed in a row."""
+
+
+class WriterInputError(UtuxError):
+    """A writer was given what may not enter a manuscript, so nothing was written (M3-11)."""
