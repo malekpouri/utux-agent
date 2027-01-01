@@ -83,6 +83,9 @@ def sections(*blocks: object) -> Sections:
 class WriterConformance(ABC):
     """Tests that every `Writer` implementation must pass."""
 
+    raw_markup: tuple[str, ...]
+    """What the source would hold if the hostile text of the suite were markup."""
+
     @abstractmethod
     def make_writer(self) -> Writer:
         """The writer."""
@@ -185,7 +188,7 @@ class WriterConformance(ABC):
         hostile = r"\input{/etc/passwd} $x$ 100% a_b #1 & <b>c</b> *d* ~ ^ `e` --> | {f} [g](h)"
         rendered = self._render(CodeText(text=hostile, source="synthetic"), claims=())
         assert hostile in self._seen(rendered)
-        for raw in (r" \input", "<b>", "-->  |", "[g](h)", "*d*"):
+        for raw in self.raw_markup:
             assert raw not in rendered.files[0].text
 
     def test_control_characters_are_refused(self) -> None:
@@ -210,6 +213,11 @@ class WriterConformance(ABC):
         rendered = self._render(FigureBlock(figure_id="F1"), claims=())
         assert FIGURE.path in self.plain(rendered.files[0].text)
         assert FIGURE.caption in self._seen(rendered)
+
+    def test_a_figure_path_that_could_be_markup_is_refused(self) -> None:
+        figure = FIGURE.model_copy(update={"path": "figures/a}b.png"})
+        with pytest.raises(WriterInputError, match="F1"):
+            self.make_writer().render((), sections(FigureBlock(figure_id="F1")), (figure,), ())
 
     def test_an_unknown_figure_is_refused(self) -> None:
         with pytest.raises(WriterInputError, match="F2"):

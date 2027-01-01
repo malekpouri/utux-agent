@@ -1,17 +1,23 @@
 """M3-11: what may enter a manuscript, decided by code. All texts are synthetic."""
 
 import json
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
+
 from test_relations import _folds
 from writer_suite import WORK, derived, literature, unverified
 
 from utux.core.manuscript import (
+    Assembly,
     DraftSection,
     ManuscriptDraft,
     Refusal,
-    Assembly,
     assemble,
     cited_works,
     linking_problem,
@@ -128,6 +134,9 @@ def _text(found: Assembly) -> str:
         "These models were tuned",
         "The former was faster than method B",
         "The proposed method reached an accuracy of 90%",
+        "Method A achieved 97% versus 92% accuracy",
+        "Method A had the highest accuracy among the others",
+        "Method A won against its competitors",
     ],
 )
 def test_a_claim_that_does_not_stand_alone_is_found(text: str) -> None:
@@ -146,6 +155,9 @@ def test_a_claim_that_does_not_stand_alone_is_found(text: str) -> None:
         "The study tuned method A in inner folds",
         "Ten-fold cross-validation was used to evaluate the dataset",
         "Exposure A was significantly associated with outcome B",
+        "Method A had the highest accuracy among method A, method B and method C",
+        "Method A matches method B",
+        "Synthetic illness is the most common illness in adults",
     ],
 )
 def test_a_claim_of_one_work_that_stands_alone_is_kept(text: str) -> None:
@@ -208,6 +220,7 @@ def test_two_works_are_both_named() -> None:
         "Two models follow.",
         "See [@doe2020].",
         "Next comes logistic regression.",
+        "Decision trees come next.",
         "The accuracy follows.",
         "One model is better.",
         "The results show a clear pattern.",
@@ -319,12 +332,9 @@ def test_limitations_hold_every_limit_word_for_word_and_nothing_can_leave_one_ou
 
 def test_limitations_say_when_claims_were_checked_against_abstracts_only() -> None:
     full = literature()
-    evidence = [e.model_copy(update={"checked_text": "abstract"}) for e in full.evidence]
-    short = ClaimLedgerEntry.model_validate_json(
-        full.model_copy(update={"evidence": tuple(evidence), "confidence": "medium"})
-        .model_dump_json()
-        .replace('"id":"C001"', '"id":"C006"')
-    )
+    evidence = json.loads(full.model_dump_json())["evidence"]
+    evidence[0]["checked_text"] = "abstract"
+    short = literature("C006", evidence=evidence, confidence="medium")
     draft = _draft("introduction", {"claim": "C001"}, {"claim": "C006"})
     both = _text(_assemble(draft, [full, short]))
     assert "1 of the 2 statements from the literature" in both
@@ -334,10 +344,11 @@ def test_limitations_say_when_claims_were_checked_against_abstracts_only() -> No
 
 
 def test_with_a_narrower_claim_conclusions_hold_only_claims_checked_against_it() -> None:
-    draft = _draft("conclusions", {"claim": "C002"})
-    ledger = [_relation("C002", "compare", 1, 3)]
+    # The scope step compares a derived claim with the narrower claim before it
+    # is verified; it never compares a literature claim.
+    draft = _draft("conclusions", {"claim": "C001"}, {"claim": "C002"})
+    ledger = [literature(), _relation("C002", "compare", 1, 3)]
     narrow = _limits("Only the synthetic claim is supported.")
-    refused = _assemble(draft, ledger, limits=narrow).refused
-    assert [(r.item, r.reason) for r in refused] == [("C002", Refusal.BEYOND_SUPPORTED_CLAIM)]
-    assert _assemble(draft, ledger, limits=narrow, within_supported={"C002"}).refused == ()
+    found = _assemble(draft, ledger, limits=narrow)
+    assert [(r.item, r.reason) for r in found.refused] == [("C001", Refusal.BEYOND_SUPPORTED_CLAIM)]
     assert _assemble(draft, ledger).refused == ()

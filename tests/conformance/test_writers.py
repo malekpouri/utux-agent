@@ -15,6 +15,8 @@ TEMPLATE = (packs_directory() / "generic" / "latex" / "manuscript.tex").read_tex
 
 
 class TestMarkdownWriter(WriterConformance):
+    raw_markup = ("<b>", "-->", "[g](h)", "*d*", " `e`")
+
     def make_writer(self) -> Writer:
         return MarkdownWriter()
 
@@ -24,6 +26,8 @@ class TestMarkdownWriter(WriterConformance):
 
 
 class TestLatexWriter(WriterConformance):
+    raw_markup = ("\\input", "$x$", "100% a", "a_b", " #1", " & ", "-->", " {f}")
+
     def make_writer(self) -> Writer:
         return LatexWriter(TEMPLATE)
 
