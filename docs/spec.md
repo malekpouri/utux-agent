@@ -422,10 +422,10 @@ Every number in a manuscript has a source type, and each type is checked against
 `runs/<run_id>/manifest.json` records:
 
 - The command, the full experiment parameters and the configuration files.
-- The git commit, and whether the working tree had uncommitted changes.
+- The git commit, and whether the working tree had uncommitted changes, not counting what utux itself writes during a run.
 - The container image digest and locked package versions, and whether Docker ran rootless.
 - The dataset version, how it was obtained, and input data hashes.
-- Random seeds.
+- Random seeds: those the run's output reports; else the literal seed arguments found in the code, labelled as such and never as proven (maintainer, 2027-01-01).
 - Hardware, plus CUDA and driver versions when a GPU is used.
 - Model versions and inference settings, for runs that call models.
 - Versions of any external API or service the run depends on.
