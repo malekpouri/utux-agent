@@ -13,6 +13,9 @@ RFC-001 S1 asks:
 - **Every citation key exists.** A key the unit cites that the bibliography
   lacks refuses the unit before any call (`CitationKeyError`); a claim that
   cites a key the unit does not cite fails the check.
+- **One reported number in a claim** (maintainer, 2027-01-01). A claim with
+  more packs several facts together, and no single passage supports it
+  (`reported_numbers`).
 - **No citing sentence is left without a claim.** Sentences are those of
   the shared splitter (`passages@1`, as for an abstract).
 
@@ -47,7 +50,7 @@ from utux.schemas.claim_ledger import CheckedText, ClaimKind, ClaimStatus, Reaso
 from utux.schemas.common import ClaimId, NonEmptyText
 from utux.sources.passages import split_passages
 
-CLAIM_PROMPT = "claim-extraction@2"
+CLAIM_PROMPT = "claim-extraction@3"
 ACTOR = "agent:verifier-s1"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
@@ -195,6 +198,58 @@ def citation_keys(text: str) -> tuple[tuple[str, int, int], ...]:
     return tuple((m.group(1), m.start(), m.end()) for m in _KEY.finditer(text))
 
 
+_NUMBER = r"[~<>\u2264\u2265]?\s?[-\u2212+]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s?%)?"
+_SPREAD = (
+    rf"{_NUMBER}(?:\s?(?:\u00b1|\+/-)\s?{_NUMBER})?"
+    r"(?:\s?[\u00d7x]\s?10\s?\^?\s?[-\u2212]?\d+)?"
+)
+# An interval belongs to the value before it.
+_INTERVAL = re.compile(
+    rf"[\s,;(\[]*\d+\s?%?\s(?:ci|confidence interval|credible interval)\b[:,\s]*(?:of |from )?"
+    rf"[(\[]?{_NUMBER}(?:\s?(?:,|to|-|\u2013)\s?{_NUMBER})?[)\]]*",
+    re.IGNORECASE,
+)
+# One fact with two figures: a range, a change, and a share.
+_PAIR = (
+    rf"between\s{_SPREAD}\sand\s{_SPREAD}|from\s{_SPREAD}\sto\s{_SPREAD}|"
+    rf"{_SPREAD}\s?\u2013\s?{_SPREAD}|{_SPREAD}\s(?:out\s)?(?:of|to)\s(?:the\s)?{_SPREAD}"
+)
+_REPORTED = re.compile(rf"(?<![\w.^-])(?:{_PAIR}|{_SPREAD})(?![\w^]|-\w|[.,]\d)", re.IGNORECASE)
+# A setting: after a preposition, with the thing that is counted or its unit.
+_SETTING_BEFORE = re.compile(
+    r"(?:\b(?:thresholds?|cut-?offs?|levels?|alpha|doses?)\s(?:of\s|=\s?|at\s)?|"
+    r"\b(?:on|in|among|after|within|for|over|at|using)\s(?:the\s|a\s|an\s|only\s|all\s)?)$",
+    re.IGNORECASE,
+)
+_SETTING_WORD = re.compile(r"\b(?:thresholds?|cut-?offs?|levels?|alpha|doses?)\b", re.IGNORECASE)
+
+
+def reported_numbers(text: str) -> tuple[str, ...]:
+    """The numbers a claim reports, in order.
+
+    A value with its spread or interval is one number, and so are a range, a
+    change from one value to another and a share such as "4 of 5". What is
+    part of a name ("10-fold"), a year, and a setting ("on 569 samples", "at
+    10 mg", "a threshold of 0.95") is not counted. The patterns count too few
+    rather than too many: a claim refused twice costs its whole statement.
+    """
+    plain = _INTERVAL.sub(" ", text)
+    found = []
+    for match in _REPORTED.finditer(plain):
+        number = match.group().strip()
+        before, after = plain[: match.start()], plain[match.end() :]
+        if re.fullmatch(r"(?:19|20)\d\d", number):
+            continue
+        setting = _SETTING_BEFORE.search(before)
+        share = re.search(r"\bof\b", number) is not None
+        if setting is not None and "%" not in number and not share:
+            counted = re.match(r"\s[^\W\d_]", after)
+            if counted is not None or _SETTING_WORD.search(setting.group()):
+                continue
+        found.append(number)
+    return tuple(found)
+
+
 def _normalised(text: str) -> tuple[str, list[int]]:
     """The text with each run of whitespace as one space, and each character's origin."""
     out: list[str] = []
@@ -312,6 +367,13 @@ def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extr
             raise _Problem(
                 f"claim {number - first + 1}: its excerpt is not in the text unit: "
                 f'"{" ".join(claim.excerpt.split())}"'
+            )
+        numbers = reported_numbers(claim.text)
+        if len(numbers) > 1:
+            raise _Problem(
+                f"claim {number - first + 1} holds {len(numbers)} reported numbers "
+                f"({', '.join(numbers)}); give each its own claim, and leave the values out of "
+                "a comparison or a p-value"
             )
         unknown = sorted(set(claim.citations) - cited)
         if unknown:
