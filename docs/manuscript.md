@@ -14,6 +14,10 @@ modules are a library that no command calls.
 | Sentences and the table of our results | nobody | code, from the result records |
 | Linking text | the writer role | code and step S1: it may state nothing |
 | Limitations | nobody | code, from `limits.json` |
+| Methods | nobody | code: the plan word for word, and the run manifest |
+| The abstract | the writer role, from sentences of the body | code |
+| The title | nobody | the person's question or the idea's title, or code |
+| Figures and captions | nobody | code, from the run manifest |
 
 `utux.core.manuscript.assemble` takes the draft and returns the sections, the
 claims, works and figures they use, and every proposal it refused, with a
@@ -40,6 +44,47 @@ clear when it cites one work. Only works that support the claim are cited.
 
 `not_self_contained` is decided by fixed patterns. They are strict: they refuse
 some clear sentences, and they do not prove that what passes is clear.
+
+## Methods
+
+`utux.core.methods.methods_section` writes two labelled parts.
+
+- **Planned procedure:** `method.md` word for word, its version, and the person
+  who approved it at the gate, or "No person approved this version."
+- **What was run:** fixed sentences from the run manifest and the sidecars: the
+  command, times, exit status, script version and hash, commit, image, packages,
+  datasets, seeds and machine. An empty field is said to be not recorded. Seeds
+  that were only found in the code are labelled "Found in the code".
+
+Then it says what code confirmed: which plan the script was built from, and that
+every planned measure has a record. It also says that code did not check each
+step. [Departures](run.md#a-departure-from-the-plan) that remain are listed as
+reported by the analyst and not checked.
+
+The section is refused (`MethodsError`) when the plan or the script changed after
+its version was recorded, or when the script was built from another plan or is
+not the one that ran.
+
+## The abstract, the title and the figures
+
+- **The abstract** may name only claims and limits that stand in the body;
+  anything else is refused with `not_in_body`. If it states a result, code adds
+  every comparison of the results, the scope and the note on rounding.
+- **The title** (`choose_title`) is the question, then the idea's title, each word
+  for word, if it has at most 20 words and passes a filter. The filter refuses
+  digits, comparisons and words that can hide a finding, such as "still" or "why".
+  Otherwise code builds "Comparison of ... and ... on ...".
+- **Figures** (`figures_of`) are the PNG files among the outputs of the execution
+  whose hash is the recorded one. No step looks at a picture, and the caption
+  says so.
+
+## With verification off
+
+`assemble(..., verification_disabled=True)` puts a fixed notice under the title
+and lets in the sentences with the reason `verification_disabled`, each followed
+by "(not checked)". They must still be clear alone and have their work in the
+bibliography. All linking text is refused (`not_checked`), since S1 does not run.
+A writer refuses such a sentence without the notice.
 
 ## Linking text
 
