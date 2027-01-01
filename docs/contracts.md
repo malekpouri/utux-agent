@@ -65,10 +65,11 @@ leave any of them unknown.
 | `command` | list of text, not empty | The command as a list of arguments, not one shell string |
 | `parameters` | flat object | The experiment parameters |
 | `config_files` | list of `path` and `hash` | The configuration files |
-| `git` | `commit` (40 hexadecimal digits), `dirty` (boolean) | The commit, and whether the tree had uncommitted changes |
+| `git` | `commit` (40 hexadecimal digits), `dirty` (boolean) | The commit, and whether the tree had uncommitted changes. What utux itself writes during a run (`events.jsonl`, `approvals/`, `.utux/`) is not counted |
 | `container` | `image_digest` (content hash), `locked_packages` (name to version), `rootless` (boolean) | The image, the locked package versions, and whether Docker ran rootless, which is preferred but not required |
-| `datasets` | list of `name`, `version`, `obtained_from`, `files` (list of `path` and `hash`) | Dataset version, origin and input data hashes |
-| `seeds` | object of name to integer | The random seeds |
+| `datasets` | list of `name`, `version`, `obtained_from`, `files` (list of `path` and `hash`) | Dataset version, origin and input data hashes. `inputs` holds the hash of every file under `inputs/`. A dataset bundled with scikit-learn is listed as the script names it, with the package's version and no file |
+| `seeds` | object of name to integer | The random seeds that the run's own output reports: a JSON file in the output directory with `"seeds": {"<name>": <integer>}` or `"seed": <integer>` at its top level. Empty when none does |
+| `seeds_in_code` | list of `path`, `line`, `argument`, `value`; may be left out | Only without reported seeds (code `not_allowed_with_seeds`): the literal seed arguments found in the code, such as `random_state=42`. It says what is written there, not that the run used it |
 | `hardware` | `cpu`, `cpu_count`, `memory_mb`, `gpu`, `cuda_version`, `driver_version` | The machine. The last three are null without a GPU |
 | `models` | list of `model`, `version` (text or null), `settings` (flat object) | Models the run called, with inference settings |
 | `external_services` | list of `name`, `version` | External APIs or services the run depends on |

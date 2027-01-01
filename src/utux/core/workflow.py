@@ -126,6 +126,12 @@ from utux.core.project_claims import (
     execution_of_results,
     render_conclusions,
 )
+from utux.core.provenance import (
+    bundled_datasets,
+    input_dataset,
+    reported_seeds,
+    seeds_in_code,
+)
 from utux.core.relations import Refused, Related, relate, shown_values, stated_relations
 from utux.errors import (
     AgentOutputError,
@@ -1755,6 +1761,8 @@ def _experiment(
         environment={"UTUX_OUTPUT_DIR": f"{staging.relative}/runs/{run}/outputs"},
     )
     code_hash = inputs["code/main.py"]
+    # Read before the step, so they are of the files that it is given.
+    data = input_dataset(project)
     try:
         if services.image_directory is not None:
             require_recorded_image(services.image_directory, step.image_digest)
@@ -1782,6 +1790,8 @@ def _experiment(
     )
     final = step.model_copy(update={"output_directory": f"runs/{run}/outputs"})
     commit, dirty = head_commit(project)
+    packages = services.locked_packages(services.image_digest)
+    seeds = reported_seeds(metrics_file.parent)
     manifest = RunManifest(
         schema_version=RunManifest.SCHEMA_VERSION,
         run_id=run,
@@ -1791,11 +1801,12 @@ def _experiment(
         git=GitState(commit=commit, dirty=dirty),
         container=Container(
             image_digest=services.image_digest,
-            locked_packages=services.locked_packages(services.image_digest),
+            locked_packages=packages,
             rootless=services.rootless,
         ),
-        datasets=(),
-        seeds={},
+        datasets=(*([data] if data else []), *bundled_datasets(project, packages)),
+        seeds=seeds,
+        seeds_in_code=() if seeds else seeds_in_code(project),
         hardware=_hardware(),
         models=(),
         external_services=(),

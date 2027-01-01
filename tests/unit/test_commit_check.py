@@ -16,6 +16,7 @@ from utux.workspace.commits import (
     COMMIT_CHECK_TIMEOUT,
     check_commits,
     commit_stage,
+    head_commit,
 )
 
 
@@ -144,3 +145,23 @@ def test_a_stage_commit_never_takes_the_model_cache_even_without_the_ignore_line
         ["git", "-C", str(project), "ls-files"], capture_output=True, text=True, check=True
     ).stdout.split()
     assert tracked == ["method.md"]
+
+
+def test_only_what_utux_appends_itself_is_not_counted_as_a_change(project: Path) -> None:
+    for name in ("events.jsonl", "code/main.py", "utux.yaml", "inputs/data.md"):
+        (project / name).parent.mkdir(exist_ok=True)
+        (project / name).write_text("synthetic\n", encoding="utf-8")
+    commit = commit_stage(project, "utux: implementation (e-000004)")
+    for own in ("approvals/a-000001.request.json", ".utux/meta/code-v001.json"):
+        (project / own).parent.mkdir(parents=True, exist_ok=True)
+        (project / own).write_text("{}", encoding="utf-8")
+    (project / "events.jsonl").write_text("synthetic\nsynthetic\n", encoding="utf-8")
+    assert head_commit(project) == (commit, False)
+    for name in ("code/main.py", "utux.yaml", "inputs/data.md", "code/new.py"):
+        before = (project / name).read_bytes() if (project / name).exists() else None
+        (project / name).write_text("changed\n", encoding="utf-8")
+        assert head_commit(project) == (commit, True), name
+        if before is None:
+            (project / name).unlink()
+        else:
+            (project / name).write_bytes(before)
