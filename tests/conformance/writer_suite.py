@@ -15,12 +15,14 @@ import pytest
 
 from utux.errors import WriterInputError
 from utux.interfaces.writer import (
+    DISABLED_NOTICE,
     CitedWork,
     ClaimBlock,
     CodeText,
     Figure,
     FigureBlock,
     LinkingText,
+    Quotation,
     RenderedManuscript,
     ResultsTable,
     Section,
@@ -71,9 +73,20 @@ def unverified(claim_id: str) -> ClaimLedgerEntry:
     return ClaimLedgerEntry.model_validate_json(json.dumps(document | {"id": claim_id}))
 
 
-def sections(*blocks: object) -> Sections:
+def not_checked(claim_id: str) -> ClaimLedgerEntry:
+    """A sentence of the review as the ledger holds it with verification off."""
+    document = json.loads((FIXTURES / "unverified_not_yet_checked.json").read_text("utf-8"))
+    reason = "verification_disabled"
+    source = {"evidence_type": "unchecked_source", "source_id": WORK.source_id, "reason": reason}
+    document |= {"id": claim_id, "text": "Synthetic illness is common.", "type": "literature"}
+    document |= {"reasons": [reason], "evidence": [source]}
+    return ClaimLedgerEntry.model_validate_json(json.dumps(document))
+
+
+def sections(*blocks: object, notice: str | None = None) -> Sections:
     return Sections.model_validate(
         {
+            "notice": notice,
             "title": "Comparison of model_a and model_b",
             "sections": (Section.model_validate({"heading": "Results", "paragraphs": (blocks,)}),),
         }
@@ -165,6 +178,29 @@ class WriterConformance(ABC):
             with pytest.raises(WriterInputError, match="C002"):
                 self._render(ClaimBlock(claim_id="C002"), claims=(derived(relation=relation),))
 
+    # Verification switched off (maintainer, 2027-01-01)
+
+    def test_an_unchecked_sentence_is_written_only_under_the_notice_and_says_so(self) -> None:
+        claims, block = (not_checked("C007"),), ClaimBlock(claim_id="C007")
+        for notice in (None, "Another notice."):
+            with pytest.raises(WriterInputError, match="C007"):
+                self.make_writer().render(claims, sections(block, notice=notice), (), (WORK,))
+        rendered = self.make_writer().render(
+            claims, sections(block, notice=DISABLED_NOTICE), (), (WORK,)
+        )
+        seen = self._seen(rendered)
+        assert "reported that Synthetic illness is common (not checked)" in seen
+        assert seen.index(DISABLED_NOTICE) < seen.index("Results")
+
+    def test_the_notice_lets_no_other_unverified_claim_in(self) -> None:
+        with pytest.raises(WriterInputError, match="C003"):
+            self.make_writer().render(
+                (unverified("C003"),),
+                sections(ClaimBlock(claim_id="C003"), notice=DISABLED_NOTICE),
+                (),
+                (WORK,),
+            )
+
     # Numbers, and text that is not a claim
 
     @pytest.mark.parametrize("text", ["There were 5 parts.", "See [@doe2020].", "See R0001 [x]."])
@@ -190,6 +226,15 @@ class WriterConformance(ABC):
         assert hostile in self._seen(rendered)
         for raw in self.raw_markup:
             assert raw not in rendered.files[0].text
+
+    def test_a_quotation_keeps_every_word_and_line(self) -> None:
+        text = "# Method\n\n1. Load 569 samples_x.\n- metric: r2\n\\input{x} <b>"
+        rendered = self._render(Quotation(text=text, source="method.md"), claims=())
+        seen = self._seen(rendered)
+        for line in ("Method", "1. Load 569 samples_x.", "metric: r2", "\\input{x} <b>"):
+            assert line in seen
+        lines = [x for x in rendered.files[0].text.splitlines() if "Load" in x or "metric" in x]
+        assert len(lines) == 2
 
     def test_control_characters_are_refused(self) -> None:
         with pytest.raises(WriterInputError):

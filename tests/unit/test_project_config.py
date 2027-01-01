@@ -70,6 +70,7 @@ def test_minimal_file_validates_and_fills_documented_defaults() -> None:
     assert config.budget.per_stage_usd == {}
     assert config.oversight.mode is OversightMode.GUIDED
     assert config.verification.enabled is True
+    assert config.verification.allow_disabled_in_auto is False
     assert config.ai_disclosure.draft is True
     assert config.resources.cpus is None
     assert config.resources.memory_mb is None

@@ -72,7 +72,9 @@ NO_NUMBER = "The score of linear was [R0001]. The line is the right model."
 
 
 def _findings(text: str) -> Raw:
-    return Raw("analyst", json.dumps({"done": "Two fits.", "text": text, "answer": []}))
+    return Raw(
+        "analyst", json.dumps({"done": "Two fits.", "text": text, "answer": [], "departures": []})
+    )
 
 
 @pytest.fixture
@@ -329,16 +331,120 @@ def test_a_number_that_contradicts_its_record_stops_the_run(project: Path) -> No
     assert resume_workflow(project, services(project, ())).finished
 
 
-def test_verification_switched_off_checks_nothing_and_says_so(project: Path) -> None:
+def _switch_off(project: Path, mode: str = "guided", allowed: bool = False) -> None:
     config = project / "utux.yaml"
     text = config.read_text(encoding="utf-8")
-    config.write_text(
-        re.sub(r"(verification:\n  enabled: )true", r"\1false", text), encoding="utf-8"
-    )
-    run_workflow(project, _from_method(project), from_stage=Stage.METHODOLOGY)
-    assert read_ledger(project) == {}
+    extra = "\n  allow_disabled_in_auto: true" if allowed else ""
+    text = re.sub(r"(verification:\n  enabled: )true", rf"\1false{extra}", text)
+    config.write_text(text.replace("mode: guided", f"mode: {mode}"), encoding="utf-8")
+
+
+def test_with_verification_off_the_free_checks_run_and_the_review_is_not_checked(
+    project: Path,
+) -> None:
+    # Changed by the maintainer on 2027-01-01: before, nothing was checked at all.
+    _switch_off(project)
+    run_workflow(project, _services(project, (*ALL, _relations(COMPARE)), runs=(TWO,)))
+    literature = _of(project, ClaimType.LITERATURE)
+    assert literature
+    for claim in literature:
+        assert claim.status is ClaimStatus.UNVERIFIED
+        assert claim.reasons == (Reason.VERIFICATION_DISABLED,)
+        assert claim.evidence
+        assert "@" not in claim.text
+        assert (claim.check_id, claim.trace, claim.verified_by) == (None, None, ())
+    # Our own numbers and the relations that code writes need no model.
+    assert {e.status for e in _of(project, ClaimType.RESULT)} == {ClaimStatus.VERIFIED}
+    assert {e.status for e in _of(project, ClaimType.DERIVED)} == {ClaimStatus.VERIFIED}
+    actors = {e.actor for e in _events(project, EventType.MODEL_CALL)}
+    assert not any("verifier" in actor for actor in actors)
     report = (project / "verification.md").read_text(encoding="utf-8")
-    assert "Verification disabled" in report
+    assert "**Verification disabled.**" in report
+    assert "## References" in report
+    assert "Every statement and claim was checked" not in report
+    assert validate_project(project).problems == ()
+
+
+def test_switched_on_again_the_unchecked_sentences_are_checked(project: Path) -> None:
+    config = (project / "utux.yaml").read_text(encoding="utf-8")
+    _switch_off(project)
+    run_workflow(project, _services(project, (*ALL, _relations(COMPARE)), runs=(TWO,)))
+    (project / "utux.yaml").write_text(config, encoding="utf-8")
+    again = _services(project, (*ALL, _relations(COMPARE)), runs=())
+    run_workflow(project, again, from_stage=Stage.WRITING)
+    assert {e.status for e in _of(project, ClaimType.LITERATURE)} == {ClaimStatus.VERIFIED}
+
+
+def test_a_number_that_contradicts_its_record_stops_the_run_without_verification_too(
+    project: Path,
+) -> None:
+    _switch_off(project)
+    run_workflow(
+        project, _from_method(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.EXPERIMENT
+    )
+    results = project / "results.md"
+    right = results.read_text(encoding="utf-8")
+    results.write_text(right.replace("0.97 [R0001]", "0.98 [R0001]"), encoding="utf-8")
+    with pytest.raises(ClaimCheckError):
+        resume_workflow(project, services(project, ()))
+
+
+def test_auto_mode_without_verification_is_refused_before_any_call(project: Path) -> None:
+    _switch_off(project, "auto")
+    ran = _from_method(project)
+    with pytest.raises(RunRefusedError, match="allow_disabled_in_auto"):
+        run_workflow(project, ran, from_stage=Stage.METHODOLOGY)
+    assert _provider(ran).requests == []
+
+
+def test_auto_mode_without_verification_runs_when_utux_yaml_allows_it(project: Path) -> None:
+    _switch_off(project, "auto", allowed=True)
+    assert run_workflow(project, _from_method(project), from_stage=Stage.METHODOLOGY).finished
+
+
+def test_a_resumed_run_is_refused_too(project: Path) -> None:
+    run_workflow(
+        project, _from_method(project), from_stage=Stage.METHODOLOGY, to_stage=Stage.EXPERIMENT
+    )
+    _switch_off(project, "auto")
+    with pytest.raises(RunRefusedError, match="allow_disabled_in_auto"):
+        resume_workflow(project, services(project, ()))
+
+
+# Departures from the plan (maintainer, 2027-01-01)
+
+
+def _departing(*departures: str) -> Raw:
+    answer = {"done": "Two fits.", "text": "The score of linear was [R0001].", "answer": []}
+    return Raw("analyst", json.dumps(answer | {"departures": list(departures)}))
+
+
+def test_a_reported_departure_goes_back_to_the_implementation(project: Path) -> None:
+    gone = services(
+        project,
+        (METHOD, CODE, _departing("No scaling was applied."), CODE, _departing()),
+        executions=(TWO, TWO),
+    )
+    assert run_workflow(project, gone, from_stage=Stage.METHODOLOGY).finished
+    (route,) = _events(project, EventType.ROUTE_BACK)
+    assert route.data["finding"] == "method_departure"
+    assert route.data["to_stage"] == "implementation"
+    assert "No scaling was applied." in str(route.data["evidence"])
+    assert "Departures" not in (project / "results.md").read_text(encoding="utf-8")
+
+
+def test_a_departure_that_remains_is_kept_for_the_person_and_does_not_pause(
+    project: Path,
+) -> None:
+    left = _departing("No scaling was applied.")
+    ran = services(
+        project, (METHOD, CODE, left, CODE, left, CODE, left), executions=(TWO, TWO, TWO)
+    )
+    assert run_workflow(project, ran, from_stage=Stage.METHODOLOGY).finished
+    assert len(_events(project, EventType.ROUTE_BACK)) == 2
+    assert "- No scaling was applied." in (project / "results.md").read_text(encoding="utf-8")
+    assert all("scaling" not in e.text for e in read_ledger(project).values())
+    assert "- No scaling was applied." in (project / "verification.md").read_text(encoding="utf-8")
 
 
 def test_a_spent_budget_pauses_the_step_and_no_claim_is_checked_twice(tmp_path: Path) -> None:
@@ -519,7 +625,12 @@ def test_a_sentence_with_any_other_word_is_asked_about(project: Path, text: str)
 
 
 def test_a_sentence_code_wrote_is_one_claim_and_is_not_asked_about(project: Path) -> None:
-    answer = {"done": "Two fits.", "text": "The score of linear was [R0001].", "answer": [COMPARE]}
+    answer = {
+        "done": "Two fits.",
+        "text": "The score of linear was [R0001].",
+        "answer": [COMPARE],
+        "departures": [],
+    }
     ran = _from_method(project, Raw("analyst", json.dumps(answer)), _relations(COMPARE))
     _provider(ran).steps.broader = ("was greater than",)
     run_workflow(project, ran, from_stage=Stage.METHODOLOGY)

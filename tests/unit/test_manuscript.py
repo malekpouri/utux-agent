@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
 
 from test_relations import _folds
-from writer_suite import WORK, derived, literature, unverified
+from writer_suite import WORK, derived, literature, not_checked, unverified
 
 from utux.core.manuscript import (
     Assembly,
@@ -19,6 +19,7 @@ from utux.core.manuscript import (
     ManuscriptDraft,
     Refusal,
     assemble,
+    choose_title,
     cited_works,
     linking_problem,
     linking_refusal,
@@ -28,7 +29,7 @@ from utux.core.relations import ROUNDING_NOTE, Related, RelationProposal, relate
 from utux.core.writers import MarkdownWriter
 from utux.errors import ModelTimeoutError
 from utux.interfaces.model_provider import ModelRequest, ModelResponse
-from utux.interfaces.writer import attribution
+from utux.interfaces.writer import DISABLED_NOTICE, CodeText, attribution
 from utux.providers.scripted import ScriptedModelProvider, ScriptedReply
 from utux.schemas.claim_ledger import ClaimLedgerEntry
 from utux.schemas.claim_limits import ClaimLimits
@@ -107,6 +108,7 @@ def _assemble(
         "figures": (),
         "linking": lambda text: None,
         "unchecked": 0,
+        "methods": (),
     }
     return assemble(draft, **(given | changed))  # type: ignore[arg-type]
 
@@ -201,7 +203,7 @@ def test_the_attribution_is_built_from_the_bibliography(author: str, shown: str)
 def test_a_failed_reference_and_one_without_an_author_give_no_work() -> None:
     entries = parse_bibtex(_bibliography("Ada Doe"), "references.bib")
     citations = {"k1": "doi:10.0000/example"}
-    assert cited_works(entries, citations, frozenset({"k1"})) == {}
+    assert cited_works(entries, citations, frozenset({"doi:10.0000/example"})) == {}
     assert cited_works(parse_bibtex(_bibliography(". ."), "b"), citations, frozenset()) == {}
 
 
@@ -352,3 +354,123 @@ def test_with_a_narrower_claim_conclusions_hold_only_claims_checked_against_it()
     found = _assemble(draft, ledger, limits=narrow)
     assert [(r.item, r.reason) for r in found.refused] == [("C001", Refusal.BEYOND_SUPPORTED_CLAIM)]
     assert _assemble(draft, ledger).refused == ()
+
+
+# The abstract
+
+
+def _with_abstract(*blocks: dict[str, str]) -> ManuscriptDraft:
+    body = {"section": "results", "paragraphs": [[{"claim": "C005"}]]}
+    intro = {"section": "introduction", "paragraphs": [[{"claim": "C001"}]]}
+    abstract = {"section": "abstract", "paragraphs": [list(blocks)]}
+    return ManuscriptDraft.model_validate({"sections": [body, abstract, intro]})
+
+
+def _abstract(found: Assembly) -> str:
+    return _text(found).partition("## Abstract")[2].partition("\n## ")[0]
+
+
+SCOPE = {"id": "L004", "kind": "scope", "text": "The results are about dataset_x only."}
+
+
+def _scoped() -> ClaimLimits:
+    document = json.loads(_limits().model_dump_json())
+    document["limits"].append(SCOPE)
+    document["scope"] = {
+        "execution_run_id": "r002",
+        "datasets": ["dataset_x"],
+        "splits": [],
+        "models": [],
+        "records": ["R0001"],
+    }
+    return ClaimLimits.model_validate_json(json.dumps(document))
+
+
+BOTH = [_relation("C002", "compare", 1, 3), _relation("C005", "difference", 1, 3, 4)]
+
+
+def test_an_abstract_with_one_result_gets_every_comparison_and_the_scope() -> None:
+    found = _assemble(_with_abstract({"claim": "C005"}), [literature(), *BOTH], limits=_scoped())
+    abstract = _abstract(found)
+    assert found.refused == ()
+    assert found.sections.sections[0].heading == "Abstract"
+    for part in ("<!-- C002 ", "<!-- C005 ", SCOPE["text"], ROUNDING_NOTE):
+        assert abstract.count(part) == 1
+
+
+def test_an_abstract_without_a_result_needs_neither() -> None:
+    found = _assemble(_with_abstract({"claim": "C001"}), [literature(), *BOTH], limits=_scoped())
+    assert "C002" not in _abstract(found)
+    assert SCOPE["text"] not in _abstract(found)
+
+
+def test_an_abstract_holds_only_what_the_body_holds() -> None:
+    ledger = [literature(), literature("C008"), *BOTH]
+    draft = _with_abstract({"claim": "C008"}, {"text": LINK}, {"figure": "F1"}, {"limit": "L002"})
+    found = _assemble(draft, ledger, limits=_scoped())
+    assert [(r.item, r.reason) for r in found.refused] == [
+        ("C008", Refusal.NOT_IN_BODY),
+        (LINK, Refusal.NOT_IN_BODY),
+        ("F1", Refusal.NOT_IN_BODY),
+    ]
+    assert "2 of 8 questions" in _abstract(found)
+
+
+def test_without_an_abstract_in_the_draft_there_is_none() -> None:
+    assert "## Abstract" not in _text(_assemble(_draft("introduction", {"claim": "C001"}), BOTH))
+
+
+# The title
+
+
+@pytest.mark.parametrize(
+    ("question", "idea", "title"),
+    [
+        ("Does a line fit dataset_x?", "Other", "Does a line fit dataset_x?"),
+        (None, "Two models on dataset_x", "Two models on dataset_x"),
+        (" ".join(["word"] * 21), "A short idea", "A short idea"),
+        # A question can hide a finding.
+        ("Does the tree still win?", None, None),
+        ("Why does the tree fail?", "How the novel tree improves accuracy", None),
+        ("A 90% score?", None, None),
+        (None, None, None),
+    ],
+)
+def test_the_title_holds_no_finding(
+    question: str | None, idea: str | None, title: str | None
+) -> None:
+    built = "Comparison of logistic regression and decision tree on dataset_x"
+    assert choose_title(question, idea, _folds()) == (title or built)
+
+
+def test_a_title_without_two_models_is_built_too() -> None:
+    assert choose_title(None, None, _folds()[:2]) == "Results of logistic regression on dataset_x"
+    assert choose_title(None, None, []) == "Manuscript without results"
+
+
+# Methods
+
+
+def test_methods_stand_before_the_results() -> None:
+    methods = ((CodeText(text="Synthetic method.", source="code"),),)
+    found = _assemble(_draft("results", {"claim": "C002"}), BOTH, methods=methods)
+    headings = [s.heading for s in found.sections.sections]
+    assert headings == ["Methods", "Results", "Limitations"]
+
+
+# Verification switched off
+
+
+def test_with_verification_off_unchecked_sentences_stand_under_a_notice() -> None:
+    draft = _draft("introduction", {"claim": "C007"}, {"text": LINK}, {"claim": "C003"})
+    ledger = [not_checked("C007"), unverified("C003"), *BOTH]
+    off = _assemble(draft, ledger, verification_disabled=True)
+    assert off.sections.notice == DISABLED_NOTICE
+    assert "(not checked)" in _text(off)
+    assert [(r.item, r.reason) for r in off.refused] == [
+        (LINK, Refusal.NOT_CHECKED),
+        ("C003", Refusal.NOT_VERIFIED),
+    ]
+    on = _assemble(draft, ledger)
+    assert on.sections.notice is None
+    assert ("C007", Refusal.NOT_VERIFIED) in [(r.item, r.reason) for r in on.refused]

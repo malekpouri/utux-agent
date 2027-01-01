@@ -6,7 +6,13 @@ by hand; the values of `_folds` are those of the maintainer's toy run.
 
 import pytest
 
-from utux.core.agents import AnalysisOutput, check_done, check_results, render_results
+from utux.core.agents import (
+    AnalysisOutput,
+    check_done,
+    check_results,
+    departures_in,
+    render_results,
+)
 from utux.core.project_claims import render_conclusions
 from utux.core.relations import (
     ROUNDING_NOTE,
@@ -266,6 +272,7 @@ def test_results_md_says_what_was_done_and_answers_within_the_scope() -> None:
         {
             "done": "Both models were tuned in inner folds of each of the five outer folds.",
             "text": "The mean accuracy was [R0001] for logistic regression.",
+            "departures": [],
             "answer": [
                 {"relation": "compare", "records": ["R0001", "R0003"]},
                 {"relation": "compare", "records": ["R0001", "R0002"]},
@@ -290,6 +297,23 @@ def test_results_md_says_what_was_done_and_answers_within_the_scope() -> None:
     )
     check_results(text, records)
     assert _findings(text, "results.md", records) == ()
+
+
+def test_results_md_lists_the_departures_the_analyst_reports() -> None:
+    output = AnalysisOutput.model_validate(
+        {
+            "done": "A fit.",
+            "text": "The mean accuracy was [R0001].",
+            "answer": [],
+            "departures": ["No scaling was\napplied."],
+        }
+    )
+    text = render_results(output, _folds())
+    assert "## Departures from the plan\n\n" in text
+    assert "No code checked them.\n\n- No scaling was applied.\n\n## Findings" in text
+    assert departures_in(text) == ("No scaling was applied.",)
+    check_results(text, _folds())
+    assert departures_in(text.replace("Departures from", "Other")) == ()
 
 
 def test_the_scope_says_when_there_is_more_than_one_execution() -> None:

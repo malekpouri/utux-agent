@@ -254,7 +254,7 @@ class RoleScriptedProvider:
                 text = (
                     f"The synthetic line fits: linear reached [{ids[0]}]." if ids else "No records."
                 )
-                content = json.dumps({"done": DONE, "text": text, "answer": []})
+                content = json.dumps({"done": DONE, "text": text, "answer": [], "departures": []})
             elif role == "analyst_relations":
                 content = json.dumps({"relations": []})
             else:

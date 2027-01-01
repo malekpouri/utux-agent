@@ -78,7 +78,7 @@ def test_every_model_call_logs_its_prompt_version(project: Path) -> None:
     assert [e.prompt_version for e in calls] == [
         "methodologist@5",
         "implementer@5",
-        "analyst@6",
+        "analyst@7",
         "scope-slots@3",
     ]
 
@@ -309,7 +309,14 @@ def test_the_retry_of_an_analysis_names_the_refused_word_and_sentence(project: P
     switch_gates_off(project)
     bad = Raw(
         "analyst",
-        json.dumps({"done": DONE, "text": "The fit is three times better: [R0001].", "answer": []}),
+        json.dumps(
+            {
+                "done": DONE,
+                "text": "The fit is three times better: [R0001].",
+                "answer": [],
+                "departures": [],
+            }
+        ),
     )
     run_services = services(project, (METHOD, CODE, bad))
     run_workflow(project, run_services, from_stage=Stage.METHODOLOGY)
