@@ -47,7 +47,7 @@ from utux.schemas.claim_ledger import CheckedText, ClaimKind, ClaimStatus, Reaso
 from utux.schemas.common import ClaimId, NonEmptyText
 from utux.sources.passages import split_passages
 
-CLAIM_PROMPT = "claim-extraction@1"
+CLAIM_PROMPT = "claim-extraction@2"
 ACTOR = "agent:verifier-s1"
 INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
