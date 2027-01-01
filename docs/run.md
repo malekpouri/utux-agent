@@ -155,8 +155,12 @@ decimals (0.005 gives two, 0.0001 four, never more than four), and a
 tolerance of 0 gives four significant digits. A whole number with tolerance 0
 is shown without decimals, such as `5 folds`. When rounding makes related
 numbers disagree, such as two means and their difference, all of them get one
-more decimal until they agree. Two values that differ beyond their tolerances
-are never shown as equal.
+more decimal, and never more, because further digits would claim a precision
+that the tolerance denies (maintainer, 2027-01-01). If they still do not add
+up, `results.md` and `conclusions.md` each say once: "Differences are computed
+before rounding." For example, with tolerance 0.005: 0.974, 0.917 and a
+difference of 0.056. Two values that differ beyond their tolerances are never
+shown as equal, so they get the decimals that tell them apart.
 
 ## Stage 1: ideation
 

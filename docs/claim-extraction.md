@@ -41,11 +41,17 @@ with each answer.
 
 ## The prompt
 
-`src/utux/verification/prompts/claim-extraction@1.md` (`CLAIM_PROMPT`). The
+`src/utux/verification/prompts/claim-extraction@2.md` (`CLAIM_PROMPT`). The
 text unit is passed inside `<text_unit>` and `</text_unit>`, as data, with
 the keys it cites. It follows the guideline's rules for a claim (atomic,
 self-contained, faithful, cited) and its claim kinds. The request has
 temperature 0.
+
+`claim-extraction@2` (2027-01-01) says what self-contained means: both sides of
+a comparison, the comparison a p-value belongs to, and what a number measures,
+with only names that the text unit gives. The writer refuses a literature claim
+that cannot stand alone (M3-11). V0 does not score S1, so the toy project is the
+check.
 
 ## Live test
 
