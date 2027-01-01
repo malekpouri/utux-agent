@@ -60,6 +60,8 @@ INVALID: list[Row] = [
     ("dataset_without_version.json", "datasets.0.version", "missing"),
     ("parameter_is_nested.json", "parameters.optimizer", "not_scalar"),
     ("seed_is_not_an_integer.json", "seeds.numpy", "int_type"),
+    ("seeds_reported_and_found.json", "seeds_in_code", "not_allowed_with_seeds"),
+    ("seed_in_code_without_line.json", "seeds_in_code.0.line", "greater_than"),
     ("exit_status_is_text.json", "exit_status", "int_type"),
     ("exit_status_null_without_stopped_by.json", "exit_status", "exit_status_required"),
     ("unknown_stopped_by.json", "stopped_by", "enum"),
@@ -83,7 +85,7 @@ def _validate(document: dict[str, Any]) -> RunManifest:
 
 
 def test_manifest_has_the_proposed_fields() -> None:
-    assert sorted(RunManifest.model_fields) == sorted(FIELDS)
+    assert sorted(RunManifest.model_fields) == sorted([*FIELDS, "seeds_in_code"])
 
 
 def test_every_field_is_required() -> None:
@@ -134,6 +136,18 @@ def test_gpu_run_records_cuda_driver_models_and_services() -> None:
     assert manifest.external_services[0].name == "synthetic-data-api"
     assert manifest.git.dirty is True
     assert manifest.exit_status == 1
+
+
+def test_seeds_found_in_the_code_are_kept_apart_and_may_be_absent() -> None:
+    path = next(p for p in valid_paths(CONTRACT) if p.name == "seeds_found_in_the_code.json")
+    manifest = load_run_manifest(path)
+    assert manifest.seeds == {}
+    (found,) = manifest.seeds_in_code
+    assert (found.path, found.line, found.value) == ("code/train.py", 12, 42)
+    # A manifest written before 2027-01-01 has no such field.
+    older = _manifest()
+    del older["seeds_in_code"]
+    assert RunManifest.from_json(json.dumps(older)).seeds_in_code == ()
 
 
 def test_gpu_needs_both_cuda_and_driver_versions() -> None:
