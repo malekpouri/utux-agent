@@ -1,8 +1,6 @@
 """The Protocols of the interfaces and their shared types.
 
-`ModelProvider` (`utux.interfaces.model_provider`) and the internal
-`Executor` (`utux.interfaces.executor`) exist so far. The other public
-interfaces, `LiteratureSource` and `ToolProvider`, and the internal `Writer`
-and `Reviewer`, come with the milestones that need them (specification,
-section 5).
+The public `ModelProvider`, `LiteratureSource` and `ToolProvider`, and the
+internal `Executor` and `Writer`, each have a module here. The internal
+`Reviewer` comes with M3-13 (specification, section 5).
 """
