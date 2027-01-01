@@ -25,19 +25,27 @@ from utux.cli import app
 from utux.core.approvals import answer_approval
 from utux.core.status import project_status
 from utux.core.workflow import WorkflowServices, resume_workflow, run_workflow
-from utux.errors import AssessorConfigError, ClaimCheckError, RunPausedError, RunRefusedError
+from utux.errors import (
+    AssessorConfigError,
+    ClaimCheckError,
+    ClaimReviewError,
+    RunPausedError,
+    RunRefusedError,
+)
 from utux.events.log import EventLog
 from utux.executors.scripted import ScriptedRun
+from utux.interfaces.writer import is_unchecked_sentence, supporting_sources
 from utux.schemas.approval import Decision
 from utux.schemas.artifact_metadata import ArtifactState, load_artifact_metadata
 from utux.schemas.claim_ledger import ClaimLedgerEntry, ClaimStatus, ClaimType, Reason
 from utux.schemas.claim_limits import LimitKind, load_claim_limits
 from utux.schemas.common import Stage
 from utux.schemas.event import Event, EventType
+from utux.verification.claims import TextUnit
 from utux.verification.review import review_claim
-from utux.verification.support import read_ledger
+from utux.verification.support import enter_unchecked, read_ledger
 from utux.verification.verify import verify_project
-from utux.workspace.validation import validate_project
+from utux.workspace.validation import require_valid, validate_project
 
 CHILD = Path(__file__).resolve().parent / "workflow_child.py"
 cli = importlib.import_module("utux.cli.app")
@@ -334,8 +342,11 @@ def test_a_number_that_contradicts_its_record_stops_the_run(project: Path) -> No
 def _switch_off(project: Path, mode: str = "guided", allowed: bool = False) -> None:
     config = project / "utux.yaml"
     text = config.read_text(encoding="utf-8")
-    extra = "\n  allow_disabled_in_auto: true" if allowed else ""
-    text = re.sub(r"(verification:\n  enabled: )true", rf"\1false{extra}", text)
+    text = re.sub(r"(verification:\n  enabled: )true", r"\1false", text)
+    if allowed:
+        old = "allow_disabled_in_auto: false"
+        assert text.count(old) == 1
+        text = text.replace(old, "allow_disabled_in_auto: true")
     config.write_text(text.replace("mode: guided", f"mode: {mode}"), encoding="utf-8")
 
 
@@ -353,8 +364,12 @@ def test_with_verification_off_the_free_checks_run_and_the_review_is_not_checked
         assert claim.evidence
         assert "@" not in claim.text
         assert (claim.check_id, claim.trace, claim.verified_by) == (None, None, ())
-    # Our own numbers and the relations that code writes need no model.
-    assert {e.status for e in _of(project, ClaimType.RESULT)} == {ClaimStatus.VERIFIED}
+    # The sentences that code writes from the records need no model. Whether the
+    # analyst's own sentence stays within the scope does, so it backs nothing.
+    written = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "conclusions.md"]
+    assert {e.status for e in written} == {ClaimStatus.VERIFIED}
+    (own,) = [e for e in _of(project, ClaimType.RESULT) if e.span.file == "results.md"]
+    assert own.reasons == (Reason.SCOPE_NOT_CHECKED,)
     assert {e.status for e in _of(project, ClaimType.DERIVED)} == {ClaimStatus.VERIFIED}
     actors = {e.actor for e in _events(project, EventType.MODEL_CALL)}
     assert not any("verifier" in actor for actor in actors)
@@ -411,18 +426,88 @@ def test_a_resumed_run_is_refused_too(project: Path) -> None:
         resume_workflow(project, services(project, ()))
 
 
+def test_validate_warns_and_every_other_command_still_works(project: Path) -> None:
+    _switch_off(project, "auto")
+    report = validate_project(project)
+    assert report.valid
+    assert [w.code for w in report.warnings] == ["verification_disabled_in_auto"]
+    require_valid(project, "review")
+    _switch_off(project, "auto", allowed=True)
+    assert validate_project(project).warnings == ()
+
+
+def _unit(text: str) -> TextUnit:
+    return TextUnit(file="literature.md", start=10, text=text)
+
+
+def _enter(project: Path, text: str, **changed: object) -> list[ClaimLedgerEntry]:
+    given: dict[str, object] = {"failed_references": (), "retracted_sources": ()}
+    citations = {"a2020": "doi:10.0000/a", "b2021": "doi:10.0000/b"}
+    enter_unchecked(
+        project,
+        [_unit(text)],
+        citations,
+        files=("literature.md",),
+        **(given | changed),  # type: ignore[arg-type]
+    )
+    return _of(project, ClaimType.LITERATURE)
+
+
+@pytest.fixture
+def stored(project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project whose two synthetic sources rest on no stale search."""
+    monkeypatch.setattr("utux.verification.support._unusable_sources", _only_retracted)
+    return project
+
+
+def _only_retracted(
+    project: Path, cited: set[str], failed: set[str], retracted: tuple[str, ...]
+) -> tuple[Reason, ...]:
+    return (Reason.RETRACTED_SOURCE,) if cited & set(retracted) else ()
+
+
+def test_a_cited_sentence_is_entered_as_it_stands(stored: Path) -> None:
+    text = "- Trees overfit small tables [@a2020; @b2021]. This one cites nothing. Two [@a2020]."
+    first, second = _enter(stored, text)
+    assert (first.text, second.text) == ("Trees overfit small tables.", "Two.")
+    assert supporting_sources(first) == ("doi:10.0000/a", "doi:10.0000/b")
+    assert text[first.span.start - 10 : first.span.end - 10].strip().endswith("@b2021].")
+    # The same sentence keeps its id, and one that is gone is dropped.
+    (again,) = _enter(stored, "Two [@a2020].")
+    assert again.id == second.id
+
+
+def test_a_failed_or_retracted_reference_keeps_its_sentence_out(stored: Path) -> None:
+    (failed,) = _enter(stored, "One [@a2020; @b2021].", failed_references=("doi:10.0000/a",))
+    assert failed.reasons == (Reason.REFERENCE_FAILED,)
+    (gone,) = _enter(stored, "One [@a2020].", retracted_sources=("doi:10.0000/a",))
+    assert gone.reasons == (Reason.RETRACTED_SOURCE,)
+    (unknown,) = _enter(stored, "One [@nobody].")
+    assert unknown.reasons == (Reason.REFERENCE_FAILED,)
+    for entry in (failed, gone, unknown):
+        assert not is_unchecked_sentence(entry)
+
+
+def test_a_person_cannot_accept_a_sentence_that_no_check_has_read(stored: Path) -> None:
+    (entry,) = _enter(stored, "One [@a2020].")
+    with pytest.raises(ClaimReviewError, match="never checked"):
+        review_claim(stored, entry.id, ClaimStatus.VERIFIED, note=None, person="alex")
+    assert read_ledger(stored)[entry.id] == entry
+
+
 # Departures from the plan (maintainer, 2027-01-01)
 
 
-def _departing(*departures: str) -> Raw:
-    answer = {"done": "Two fits.", "text": "The score of linear was [R0001].", "answer": []}
+def _departing(record: str, *departures: str) -> Raw:
+    text = f"The score of linear was [{record}]."
+    answer: dict[str, object] = {"done": "Two fits.", "text": text, "answer": []}
     return Raw("analyst", json.dumps(answer | {"departures": list(departures)}))
 
 
 def test_a_reported_departure_goes_back_to_the_implementation(project: Path) -> None:
     gone = services(
         project,
-        (METHOD, CODE, _departing("No scaling was applied."), CODE, _departing()),
+        (METHOD, CODE, _departing("R0001", "No scaling was applied."), CODE, _departing("R0003")),
         executions=(TWO, TWO),
     )
     assert run_workflow(project, gone, from_stage=Stage.METHODOLOGY).finished
@@ -436,10 +521,12 @@ def test_a_reported_departure_goes_back_to_the_implementation(project: Path) -> 
 def test_a_departure_that_remains_is_kept_for_the_person_and_does_not_pause(
     project: Path,
 ) -> None:
-    left = _departing("No scaling was applied.")
-    ran = services(
-        project, (METHOD, CODE, left, CODE, left, CODE, left), executions=(TWO, TWO, TWO)
+    # Each execution has its own records.
+    first, second, third = (
+        _departing(record, "No scaling was applied.") for record in ("R0001", "R0003", "R0005")
     )
+    replies = (METHOD, CODE, first, CODE, second, CODE, third)
+    ran = services(project, replies, executions=(TWO, TWO, TWO))
     assert run_workflow(project, ran, from_stage=Stage.METHODOLOGY).finished
     assert len(_events(project, EventType.ROUTE_BACK)) == 2
     assert "- No scaling was applied." in (project / "results.md").read_text(encoding="utf-8")

@@ -60,6 +60,7 @@ def test_results_md_as_utux_writes_it_has_no_finding() -> None:
         AnalysisOutput(
             done="Both models were fitted.",
             answer=(),
+            departures=(),
             text="Under 5-fold cross-validation, logistic regression reached [R0001] "
             "and the decision tree [R0002].",
         ),

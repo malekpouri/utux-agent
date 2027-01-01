@@ -32,7 +32,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from utux.core.agents import DONE_HEADING, NO_ANSWER, SCOPE_HEADING
+from utux.core.agents import DEPARTURES_HEADING, DONE_HEADING, NO_ANSWER, SCOPE_HEADING
 from utux.core.literature import novelty_text
 from utux.core.relations import (
     ROUNDING_NOTE,
@@ -343,6 +343,9 @@ class ScopeChecker:
             return ScopeFinding()
         claim = _MARKER.sub("", _claim(sentence)).strip()
         key = (claim, tuple(against))
+        if key not in self._known and not self.config.verification.enabled:
+            # Only a model can compare them, and none is asked with verification off.
+            return ScopeFinding((Reason.SCOPE_NOT_CHECKED,))
         if key not in self._known:
             self._known[key] = self._assess(claim, against)
         return self._known[key]
@@ -451,7 +454,7 @@ def _without_relation(text: str) -> list[_Derived]:
         if sentence.startswith("#"):
             section = sentence.lstrip("#").strip()
             continue
-        if section in (DONE_HEADING, SCOPE_HEADING):
+        if section in (DONE_HEADING, DEPARTURES_HEADING, SCOPE_HEADING):
             continue
         if sentence in NO_ANSWER or sentence == ROUNDING_NOTE:
             continue

@@ -13,7 +13,12 @@ builds the sections that a `Writer` sets:
   and of own work. What passes goes to S1, and a text from which S1 extracts
   any claim is refused. So is one that S1 could not read.
 - **Code alone writes** the table of results, every relation sentence that the
-  draft left out, and the Limitations, word for word from `limits.json`.
+  draft left out, the Limitations, word for word from `limits.json`, and the
+  Methods (`utux.core.methods`).
+- **The abstract** holds only what the body holds, and no linking text. One
+  that states a result holds every relation sentence and the scope.
+- **With verification off** the cited sentences of the review may stand, each
+  marked as not checked, under a notice, and there is no linking text.
 
 What is refused is left out of the sections and returned with its reason.
 Nothing is changed to make it pass.
@@ -37,6 +42,7 @@ from utux.core.relations import (
 )
 from utux.errors import ClaimExtractionError, ModelProviderError, OutputLimitError
 from utux.interfaces.writer import (
+    DISABLED_NOTICE,
     Block,
     CitedWork,
     ClaimBlock,
@@ -44,10 +50,12 @@ from utux.interfaces.writer import (
     Figure,
     FigureBlock,
     LinkingText,
+    Quotation,
     ResultsTable,
     Section,
     Sections,
     TableRow,
+    is_unchecked_sentence,
     supporting_sources,
     works_of,
 )
@@ -58,7 +66,7 @@ from utux.schemas.claim_ledger import (
     ClaimType,
     SourceEvidence,
 )
-from utux.schemas.claim_limits import LIMITS_FILE, ClaimLimits
+from utux.schemas.claim_limits import LIMITS_FILE, ClaimLimits, LimitKind
 from utux.schemas.common import NonEmptyText
 from utux.schemas.result_record import ResultRecord
 from utux.verification.attribution import compares, norm
@@ -66,6 +74,7 @@ from utux.verification.bibtex import BibEntry
 from utux.verification.claims import MAX_OUTPUT_TOKENS, ModelCaller, TextUnit, extract_claims
 from utux.verification.numeric import known_metrics
 
+METHODS = "Methods"
 LIMITATIONS = "Limitations"
 TABLE_CAPTION = "The result records of the execution that the results come from."
 
@@ -73,6 +82,7 @@ TABLE_CAPTION = "The result records of the execution that the results come from.
 class SectionName(StrEnum):
     """The sections that a draft may fill, in the order of the manuscript."""
 
+    ABSTRACT = "abstract"
     INTRODUCTION = "introduction"
     RELATED_WORK = "related_work"
     RESULTS = "results"
@@ -81,12 +91,16 @@ class SectionName(StrEnum):
 
 
 _HEADINGS = {
+    SectionName.ABSTRACT: "Abstract",
     SectionName.INTRODUCTION: "Introduction",
     SectionName.RELATED_WORK: "Related work",
     SectionName.RESULTS: "Results",
     SectionName.DISCUSSION: "Discussion",
     SectionName.CONCLUSIONS: "Conclusions",
 }
+
+
+_BEFORE_METHODS = (SectionName.INTRODUCTION, SectionName.RELATED_WORK)
 
 
 class DraftBlock(BaseModel):
@@ -142,6 +156,7 @@ class Refusal(StrEnum):
     NOT_LINKING_TEXT = "not_linking_text"
     STATES_A_CLAIM = "states_a_claim"
     NOT_CHECKED = "not_checked"
+    NOT_IN_BODY = "not_in_body"
 
 
 @dataclass(frozen=True)
@@ -177,14 +192,14 @@ def cited_works(
 ) -> dict[str, CitedWork]:
     """The works that may be cited, by source id.
 
-    `citations` maps each key to its source id, and `failed` holds the keys
-    that failed the existence check. A work without an author or a year gives
+    `citations` maps each key to its source id, and `failed` holds the source
+    ids that failed the existence check. A work without an author or a year gives
     no attribution and is left out, and so are its claims.
     """
     works = {}
     for entry in entries:
         source = citations.get(entry.key)
-        if source is None or entry.key in failed:
+        if source is None or source in failed:
             continue
         # A name without a letter, such as ". .", is not a name.
         names = [" ".join(f"{a.particle} {a.family}".split()) for a in entry.authors]
@@ -335,6 +350,8 @@ def self_containment_problem(text: str, works: int) -> str | None:
             says whose study, dataset or authors are meant.
     """
     plain = " ".join(text.lower().split())
+    if "@" in plain:
+        return "a citation is part of its wording"
     back = _POINTS_BACK.search(plain)
     if back is not None:
         return f"{back.group()!r} names nothing in the claim"
@@ -413,12 +430,65 @@ def linking_refusal(
     return None
 
 
+# The title
+
+MAX_TITLE_WORDS = 20
+_FINDS = re.compile(
+    r"\d|[%<>=@\[\]]|\b(?:why|still|indeed|really|already|win(?:s|ner|ning)?|won|beat\w*|"
+    r"fail\w*|los(?:e|es|ing)|lost|succe\w*|unlike)\b"
+)
+
+
+def _title_or_none(text: str | None, names: Sequence[str]) -> str | None:
+    """The text on one line if it is short and its words state no finding."""
+    title = " ".join((text or "").split())
+    if not title or not title.isprintable() or len(title.split()) > MAX_TITLE_WORDS:
+        return None
+    plain = norm(title)
+    for name in sorted({norm(n) for n in names}, key=len, reverse=True):
+        # A digit of a dataset's or a model's own name is no result.
+        plain = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", plain)
+    bad = _STATING.search(plain) or _FINDS.search(plain)
+    return None if bad is not None or compares(plain) else title
+
+
+def _listed(names: Sequence[str], noun: str) -> str:
+    if len(names) > 3:
+        return f"{len(names)} {noun}"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def choose_title(question: str | None, idea: str | None, records: Sequence[ResultRecord]) -> str:
+    """The title: the person's question, else the idea's title, else one that code builds.
+
+    A question or a title is taken word for word, and only when it has at most
+    `MAX_TITLE_WORDS` words and none that could state a finding or compare. The
+    built one names the models and datasets of the result records.
+    """
+    models = dict.fromkeys(" ".join(re.split(r"[_\s]+", r.model)) for r in records if r.model)
+    datasets = list(dict.fromkeys(r.dataset for r in records))
+    for given in (question, idea):
+        title = _title_or_none(given, [*models, *datasets])
+        if title is not None:
+            return title
+    if not records:
+        return "Manuscript without results"
+    # "A minus B" names a difference, not a model.
+    compared = [m for m in models if " minus " not in m]
+    where = _listed(datasets, "datasets")
+    if len(compared) > 1:
+        return f"Comparison of {_listed(compared, 'models')} on {where}"
+    return f"Results of {compared[0]} on {where}" if compared else f"Results on {where}"
+
+
 # The assembly
 
 
 @dataclass
 class _Parts:
     """The inputs of one assembly, and what it has used and refused so far."""
+
+    disabled: bool
 
     ledger: Mapping[str, ClaimLedgerEntry]
     limits: ClaimLimits
@@ -434,7 +504,8 @@ class _Parts:
         claim = self.ledger.get(claim_id)
         if claim is None:
             return Refusal.UNKNOWN, "it is not in the ledger"
-        if claim.status is not ClaimStatus.VERIFIED:
+        unchecked = self.disabled and is_unchecked_sentence(claim)
+        if claim.status is not ClaimStatus.VERIFIED and not unchecked:
             return Refusal.NOT_VERIFIED, f"its status is {claim.status.value}"
         if claim.type is not ClaimType.LITERATURE:
             if claim_id in self.current:
@@ -464,7 +535,11 @@ class _Parts:
                 self.used[item] = self.ledger[item]
                 return ClaimBlock(claim_id=item)
         elif proposed.text is not None:
-            refusal = self.linking(item)
+            refusal = (
+                (Refusal.NOT_CHECKED, "verification is off, so S1 does not read it")
+                if self.disabled
+                else self.linking(item)
+            )
             if refusal is None:
                 return LinkingText(text=item)
         elif proposed.limit is not None:
@@ -479,6 +554,50 @@ class _Parts:
             refusal = (Refusal.UNKNOWN, "it is not a figure of the execution")
         self.refused.append(Refused(section.value, item, *refusal))
         return None
+
+    def abstract(
+        self,
+        proposed: Sequence[Sequence[DraftBlock]],
+        body: frozenset[str],
+        relations: Mapping[str, Related],
+        records: Sequence[ResultRecord],
+    ) -> list[tuple[Block, ...]]:
+        """The abstract: claims and limits that the body holds, and nothing else.
+
+        One that states a result holds every relation sentence and the scope,
+        so that no result stands there alone.
+        """
+        paragraphs: list[tuple[Block, ...]] = []
+        for paragraph in proposed:
+            blocks: list[Block] = []
+            for item in paragraph:
+                if item.limit is not None:
+                    found = self.block(SectionName.ABSTRACT, item)
+                    blocks += [] if found is None else [found]
+                elif item.claim is not None and item.claim in body:
+                    blocks.append(ClaimBlock(claim_id=item.claim))
+                else:
+                    name = item.claim or item.figure or item.text or ""
+                    detail = "the abstract holds only claims and limits that the body holds"
+                    self.refused.append(
+                        Refused(SectionName.ABSTRACT.value, name, Refusal.NOT_IN_BODY, detail)
+                    )
+            if blocks:
+                paragraphs.append(tuple(blocks))
+        placed = [b for paragraph in paragraphs for b in paragraph]
+        claims = {b.claim_id for b in placed if isinstance(b, ClaimBlock)}
+        if all(self.ledger[c].type is ClaimType.LITERATURE for c in claims):
+            return paragraphs
+        texts = {b.text for b in placed if isinstance(b, CodeText)}
+        rest: list[Block] = [ClaimBlock(claim_id=c) for c in relations if c not in claims]
+        rest += [
+            CodeText(text=limit.text, source=f"{LIMITS_FILE} {limit.id}")
+            for limit in self.limits.limits
+            if limit.kind is LimitKind.SCOPE and limit.text not in texts
+        ]
+        if rounding_note(list(relations.values()), records) is not None:
+            rest.append(CodeText(text=ROUNDING_NOTE, source="code"))
+        return [*paragraphs, tuple(rest)] if rest else paragraphs
 
 
 def _current_relations(
@@ -567,22 +686,28 @@ def assemble(
     figures: Sequence[Figure],
     linking: LinkingCheck,
     unchecked: int,
+    methods: Sequence[Sequence[CodeText | Quotation]],
+    verification_disabled: bool = False,
 ) -> Assembly:
     """Build a manuscript's sections from a draft, and say what was refused.
 
     Args:
         draft: What the writer role proposes.
-        title: The title, chosen outside this function.
+        title: The title (`choose_title`).
         ledger: The project's claims.
         records: The result records of the execution that the results come from.
         limits: The project's limits.
         works: The works that may be cited, by source id (`cited_works`).
         figures: The figures of the execution.
         linking: Decides each linking text (`linking_refusal`).
-        unchecked: How many statements of the review could not be checked.
+        unchecked: How many statements of the review could not be checked,
+            without those that verification, switched off, did not check.
+        methods: The paragraphs of Methods (`utux.core.methods.methods_section`).
+        verification_disabled: Whether `verification.enabled` is false.
     """
     current = _current_relations(ledger, records)
     parts = _Parts(
+        disabled=verification_disabled,
         ledger={claim.id: claim for claim in ledger},
         limits=limits,
         works=tuple(works.values()),
@@ -596,6 +721,8 @@ def assemble(
     proposed = {section.section: section.paragraphs for section in draft.sections}
     filled: dict[SectionName, list[tuple[Block, ...]]] = {}
     for name in SectionName:
+        if name is SectionName.ABSTRACT:
+            continue
         paragraphs = []
         for paragraph in proposed.get(name, []):
             blocks = [b for b in (parts.block(name, p) for p in paragraph) if b is not None]
@@ -615,9 +742,17 @@ def assemble(
         results.append((table,))
     if rounding_note(list(current.values()), records) is not None:
         results.append((CodeText(text=ROUNDING_NOTE, source="code"),))
+    abstract = parts.abstract(
+        proposed.get(SectionName.ABSTRACT, []), frozenset(parts.used), current, records
+    )
     sections = [
-        Section(heading=_HEADINGS[name], paragraphs=tuple(paragraphs))
-        for name, paragraphs in filled.items()
+        Section(heading=heading, paragraphs=tuple(tuple(p) for p in paragraphs))
+        for heading, paragraphs in (
+            (_HEADINGS[SectionName.ABSTRACT], abstract),
+            *((_HEADINGS[n], filled[n]) for n in _BEFORE_METHODS),
+            (METHODS, methods),
+            *((_HEADINGS[n], filled[n]) for n in filled if n not in _BEFORE_METHODS),
+        )
         if paragraphs
     ]
     used = tuple(parts.used.values())
@@ -625,7 +760,11 @@ def assemble(
     cited = {work.key: work for claim in used for work in works_of(claim, parts.works)}
     return Assembly(
         claims=used,
-        sections=Sections(title=title, sections=tuple(sections)),
+        sections=Sections(
+            title=title,
+            notice=DISABLED_NOTICE if verification_disabled else None,
+            sections=tuple(sections),
+        ),
         figures=tuple(parts.drawn.values()),
         works=tuple(cited.values()),
         refused=tuple(parts.refused),

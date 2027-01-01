@@ -13,12 +13,14 @@ from typing import Protocol
 
 from utux.errors import WriterInputError
 from utux.interfaces.writer import (
+    DISABLED_LEAD,
     RECORD_MARK,
     CitedWork,
     ClaimBlock,
     FactualSentence,
     Figure,
     FigureBlock,
+    Quotation,
     RenderedManuscript,
     ResultsTable,
     Sections,
@@ -82,6 +84,8 @@ class _Format(Protocol):
     def escape(self, text: str) -> str: ...
     def claim(self, text: str, works: Sequence[CitedWork], ids: str) -> str: ...
     def heading(self, text: str) -> str: ...
+    def notice(self, text: str) -> str: ...
+    def quotation(self, text: str) -> str: ...
     def table(self, table: ResultsTable) -> str: ...
     def figure(self, figure: Figure) -> str: ...
 
@@ -92,6 +96,22 @@ def _details(work: CitedWork) -> str:
     if work.venue is not None:
         parts.append(work.venue.rstrip(".") + ".")
     return " ".join(parts)
+
+
+def _lead(text: str) -> tuple[str, str]:
+    """The bold beginning of the notice, and the rest."""
+    if not text.startswith(DISABLED_LEAD):
+        return "", text
+    return DISABLED_LEAD, text.removeprefix(DISABLED_LEAD).strip()
+
+
+def _lines_kept(text: str, escape: Callable[[str], str], end: str) -> list[str]:
+    """Each line escaped, with `end` where the next line belongs to the same paragraph."""
+    lines = [escape(line) for line in text.strip().splitlines()]
+    return [
+        line + end if line and following else line
+        for line, following in zip(lines, [*lines[1:], ""], strict=True)
+    ]
 
 
 def _body(
@@ -107,7 +127,7 @@ def _body(
     drawn = {figure.id: figure for figure in figures}
     sentences: list[FactualSentence] = []
     cited: dict[str, CitedWork] = {}
-    parts: list[str] = []
+    parts: list[str] = [] if sections.notice is None else [form.notice(sections.notice)]
     for section in sections.sections:
         parts.append(form.heading(section.heading))
         for paragraph in section.paragraphs:
@@ -122,15 +142,16 @@ def _body(
                     shown = form.escape(RECORD_MARK.sub("", text))
                     line.append(form.claim(shown, works, " ".join([claim.id, *marks])))
                     sentences.append(FactualSentence(claim_id=claim.id, text=f"{text}.", file=file))
-                elif isinstance(block, FigureBlock | ResultsTable):
+                elif isinstance(block, FigureBlock | ResultsTable | Quotation):
                     if line:
                         parts.append("\n".join(line))
                         line = []
-                    parts.append(
-                        form.table(block)
-                        if isinstance(block, ResultsTable)
-                        else form.figure(drawn[block.figure_id])
-                    )
+                    if isinstance(block, ResultsTable):
+                        parts.append(form.table(block))
+                    elif isinstance(block, Quotation):
+                        parts.append(form.quotation(block.text))
+                    else:
+                        parts.append(form.figure(drawn[block.figure_id]))
                 else:
                     line.append(form.escape(block.text))
             if line:
@@ -149,6 +170,17 @@ class _Markdown:
 
     def heading(self, text: str) -> str:
         return f"## {self.escape(text)}"
+
+    def notice(self, text: str) -> str:
+        lead, rest = _lead(text)
+        return f"**{self.escape(lead)}** {self.escape(rest)}" if lead else self.escape(text)
+
+    def quotation(self, text: str) -> str:
+        return "\n".join(
+            f"> {line}" if line else ">"
+            # A backslash at the end of a line keeps the next one apart.
+            for line in _lines_kept(text, self.escape, "\\")
+        )
 
     def table(self, table: ResultsTable) -> str:
         def row(cells: Sequence[str], mark: str = "") -> str:
@@ -211,6 +243,16 @@ class _Latex:
 
     def heading(self, text: str) -> str:
         return f"\\section{{{self.escape(text)}}}"
+
+    def notice(self, text: str) -> str:
+        lead, rest = _lead(text)
+        bold = f"\\textbf{{{self.escape(lead)}}} " if lead else ""
+        return f"\\noindent {bold}{self.escape(rest)}"
+
+    def quotation(self, text: str) -> str:
+        # The braces keep a star or a bracket of the next line from being an option.
+        lines = _lines_kept(text, self.escape, r"\\{}")
+        return "\n".join([r"\begin{quote}", *lines, r"\end{quote}"])
 
     def table(self, table: ResultsTable) -> str:
         def row(cells: Sequence[str]) -> str:

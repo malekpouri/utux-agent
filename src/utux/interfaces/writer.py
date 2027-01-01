@@ -23,13 +23,23 @@ from utux.schemas.claim_ledger import (
     ClaimLedgerEntry,
     ClaimStatus,
     ClaimType,
+    Reason,
     SourceEvidence,
     SourceLabel,
+    UncheckedSourceEvidence,
 )
 from utux.schemas.common import ClaimId, NonEmptyText, RelativePath, ResultId
 
 RECORD_MARK = re.compile(r" ?\[(R[0-9]{3,})\]")
 """A result record's mark after its number, in the text of a claim."""
+DISABLED_LEAD = "Verification disabled."
+DISABLED_NOTICE = (
+    f"{DISABLED_LEAD} The statements from the literature in this document were not checked "
+    "against their sources. Only the existence of the references and the numbers from our own "
+    "results were checked."
+)
+"""What stands under the title when verification is off (maintainer, 2027-01-01)."""
+NOT_CHECKED_MARK = "(not checked)"
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 # Words whose capital at the start of a claim is only that of a sentence.
 _LOWERED = frozenset(
@@ -114,6 +124,14 @@ class CodeText(_Value):
     source: NonEmptyText
 
 
+class Quotation(_Value):
+    """A text of the project, word for word and line for line, set apart as a quotation."""
+
+    kind: Literal["quotation"] = "quotation"
+    text: NonEmptyText
+    source: NonEmptyText
+
+
 class LinkingText(_Value):
     """A model's text that states nothing. It holds no digit and no citation."""
 
@@ -145,7 +163,8 @@ class ResultsTable(_Value):
 
 
 Block = Annotated[
-    ClaimBlock | CodeText | LinkingText | FigureBlock | ResultsTable, Field(discriminator="kind")
+    ClaimBlock | CodeText | Quotation | LinkingText | FigureBlock | ResultsTable,
+    Field(discriminator="kind"),
 ]
 
 
@@ -157,9 +176,14 @@ class Section(_Value):
 
 
 class Sections(_Value):
-    """The title and the sections, in order."""
+    """The title, a notice that stands under it, and the sections, in order.
+
+    The only notice is `DISABLED_NOTICE`. Without it no unverified claim may
+    be written.
+    """
 
     title: NonEmptyText
+    notice: NonEmptyText | None = None
     sections: tuple[Section, ...]
 
 
@@ -213,13 +237,26 @@ def attribution(works: Sequence[CitedWork]) -> str:
     return _joined(named)
 
 
+def is_unchecked_sentence(claim: ClaimLedgerEntry) -> bool:
+    """Whether the claim is a cited sentence that verification, switched off, did not check."""
+    return (
+        claim.type is ClaimType.LITERATURE
+        and claim.status is ClaimStatus.UNVERIFIED
+        and claim.reasons == (Reason.VERIFICATION_DISABLED,)
+    )
+
+
 def supporting_sources(claim: ClaimLedgerEntry) -> tuple[str, ...]:
     """The sources that a literature claim is cited with.
 
     A source that does not support the claim is not cited for it (RFC-001,
     section 5). When a person verified a claim that no source was found to
-    support, those that do not contradict it are cited.
+    support, those that do not contradict it are cited. A sentence that was
+    not checked because verification is off is cited as the review cites it.
     """
+    if is_unchecked_sentence(claim):
+        listed = [e.source_id for e in claim.evidence if isinstance(e, UncheckedSourceEvidence)]
+        return tuple(dict.fromkeys(listed))
     sources = [e for e in claim.evidence if isinstance(e, SourceEvidence)]
     agreeing = [
         e.source_id
@@ -248,20 +285,25 @@ def claim_sentence(claim: ClaimLedgerEntry, works: Sequence[CitedWork]) -> str:
     """The sentence of a claim, without its full stop and citation.
 
     The first letter of a literature claim is lowered after the attribution
-    only when its first word is a common one: a name keeps its capital.
+    only when its first word is a common one: a name keeps its capital. A
+    sentence that was not checked says so.
     """
     text = claim.text.strip().removesuffix(".").rstrip()
     if claim.type is not ClaimType.LITERATURE:
         return text[:1].upper() + text[1:]
     if text.split(maxsplit=1)[0].lower() in _LOWERED:
         text = text[:1].lower() + text[1:]
-    return f"{attribution(works)} reported that {text}"
+    mark = f" {NOT_CHECKED_MARK}" if is_unchecked_sentence(claim) else ""
+    return f"{attribution(works)} reported that {text}{mark}"
 
 
-def _claim_problem(claim: ClaimLedgerEntry | None, refs: Sequence[CitedWork]) -> str | None:
+def _claim_problem(
+    claim: ClaimLedgerEntry | None, refs: Sequence[CitedWork], notice: str | None
+) -> str | None:
     if claim is None:
         return "it is not among the claims given"
-    if claim.status is not ClaimStatus.VERIFIED:
+    allowed = notice == DISABLED_NOTICE and is_unchecked_sentence(claim)
+    if claim.status is not ClaimStatus.VERIFIED and not allowed:
         return f"its status is {claim.status.value}, not verified"
     if claim.type is ClaimType.LITERATURE:
         return None if works_of(claim, refs) else "no work of the bibliography supports it"
@@ -280,20 +322,21 @@ def check_manuscript(
     """Refuse a manuscript that no writer may write, as every writer must.
 
     Raises:
-        WriterInputError: A claim is not verified, not given, without its
+        WriterInputError: A claim is not verified (one that verification,
+            switched off, did not check needs `DISABLED_NOTICE`), not given, without its
             work or not from its records; a figure is unknown; linking text
             holds a digit or a citation; or a text holds a control character.
     """
     by_id = {claim.id: claim for claim in claims}
     known = {figure.id for figure in figures}
-    texts = [sections.title, *(s.heading for s in sections.sections)]
+    texts = [sections.title, sections.notice or "", *(s.heading for s in sections.sections)]
     texts += [figure.caption for figure in figures]
     for work in refs:
         texts += [*work.authors, work.title, work.venue or "", work.url or ""]
     for section in sections.sections:
         for block in (b for paragraph in section.paragraphs for b in paragraph):
             if isinstance(block, ClaimBlock):
-                problem = _claim_problem(by_id.get(block.claim_id), refs)
+                problem = _claim_problem(by_id.get(block.claim_id), refs, sections.notice)
                 if problem is not None:
                     raise WriterInputError(f"{block.claim_id} may not be written: {problem}")
                 texts.append(by_id[block.claim_id].text)

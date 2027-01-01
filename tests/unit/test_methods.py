@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-from utux.core.methods import figures_of, methods_section
 
 from utux.core.agents import departures_in
+from utux.core.methods import figures_of, methods_section
 from utux.errors import MethodsError
 from utux.interfaces.writer import CodeText, Quotation
 from utux.schemas.result_record import ResultRecord

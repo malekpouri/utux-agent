@@ -61,7 +61,7 @@ def _record(
         ("idea_critic", 1),
         ("methodologist", 5),
         ("implementer", 5),
-        ("analyst", 6),
+        ("analyst", 7),
     ],
 )
 def test_each_role_has_a_versioned_prompt_in_the_pack(role: str, version: int) -> None:
@@ -185,7 +185,7 @@ def test_a_number_without_a_result_id_is_rejected(text: str) -> None:
 
 
 def _analysis(text: str) -> AnalysisOutput:
-    return AnalysisOutput(done="A synthetic line was fitted.", text=text, answer=())
+    return AnalysisOutput(done="A synthetic line was fitted.", text=text, answer=(), departures=())
 
 
 def test_results_are_rendered_with_each_records_value_and_unit() -> None:

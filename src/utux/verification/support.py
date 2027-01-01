@@ -51,7 +51,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol
@@ -85,6 +85,7 @@ from utux.schemas.claim_ledger import (
     ScopeFlagEntry,
     SourceEvidence,
     SourceLabel,
+    Span,
     UncheckedSourceEvidence,
 )
 from utux.schemas.common import ClaimId, NonEmptyText, Tier, UtcTimestamp
@@ -99,6 +100,7 @@ from utux.verification.claims import (
     ExtractedClaim,
     ModelCaller,
     TextUnit,
+    cited_sentences,
     extract_claims,
     output_limit,
 )
@@ -783,24 +785,30 @@ def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
 
 
 def _unusable(state: _State, claim: ExtractedClaim) -> tuple[Reason, ...]:
+    cited = {state.citations[key] for key in claim.cited_sources}
+    return _unusable_sources(state.project, cited, state.failed_references, state.retracted_sources)
+
+
+def _unusable_sources(
+    project: Path, cited: Set[str], failed: Collection[str], retracted: Collection[str]
+) -> tuple[Reason, ...]:
     """Why a cited source cannot back a claim now, whatever it says (M3-08).
 
     A source the literature review found rests on the idea and the search
     it was found from (ADR-0026). A retracted work backs nothing by itself
     (ADR-0016, amended).
     """
-    cited = {state.citations[key] for key in claim.cited_sources}
     found_from = [
         artifact_id
         for sid in cited
-        if sid not in state.failed_references
-        for artifact_id in read_source(state.project, sid).record.found_from
+        if sid not in failed
+        for artifact_id in read_source(project, sid).record.found_from
     ]
-    stale, unrecorded = unusable_versions(state.project, found_from)
+    stale, unrecorded = unusable_versions(project, found_from)
     given = (
         (stale, Reason.STALE_EVIDENCE),
         (unrecorded, Reason.EVIDENCE_IN_DOUBT),
-        (cited & set(state.retracted_sources), Reason.RETRACTED_SOURCE),
+        (cited & set(retracted), Reason.RETRACTED_SOURCE),
     )
     return tuple(reason for holds, reason in given if holds)
 
@@ -1066,6 +1074,83 @@ def _replace_earlier(
         write_ledger(state.project, state.ledger)
 
 
+def enter_unchecked(
+    project: Path,
+    units: Sequence[TextUnit],
+    citations: Mapping[str, str],
+    *,
+    failed_references: Collection[str],
+    retracted_sources: Collection[str],
+    files: Collection[str],
+) -> None:
+    """Enter each cited sentence as it stands, for a project with verification off (M3-11).
+
+    No model reads it and nothing checks it: it is `unverified`, with the
+    reason `verification_disabled`. One whose work does not exist, is retracted
+    or rests on a stale search has that reason alone, so that nothing is
+    written from it. Earlier claims of `files` are replaced, apart from an entry
+    of the same sentence and sources that stands or that a person reviewed.
+    """
+    ledger = read_ledger(project)
+    of_files = {
+        i: e for i, e in ledger.items() if e.type is ClaimType.LITERATURE and e.span.file in files
+    }
+    kept = {i: e for i, e in ledger.items() if i not in of_files}
+    number = next_claim_number(project, ledger)
+    entered: set[str] = set()
+    for unit in units:
+        for start, end, text, keys in cited_sentences(unit):
+            cited = list(dict.fromkeys(citations.get(k, f"bibtex:{k}") for k in keys))
+            failed = {s for s in cited if s in failed_references or s not in citations.values()}
+            reasons = _unusable_sources(project, set(cited), failed, retracted_sources)
+            if failed:
+                reasons = (*reasons, Reason.REFERENCE_FAILED)
+            reasons = reasons or (Reason.VERIFICATION_DISABLED,)
+            digest = claim_hash(text, cited)
+            if digest in entered:
+                continue
+            entered.add(digest)
+            same = [
+                e
+                for e in of_files.values()
+                if e.claim_hash == digest and (e.human is not None or e.trace is None)
+            ]
+            claim_id = same[0].id if same else f"C{number:03d}"
+            number += not same
+            span = Span(file=unit.file, start=start, end=end)
+            if same and same[0].human is not None and reasons == (Reason.VERIFICATION_DISABLED,):
+                kept[claim_id] = same[0].model_copy(update={"span": span})
+                continue
+            kept[claim_id] = ClaimLedgerEntry(
+                schema_version=ClaimLedgerEntry.SCHEMA_VERSION,
+                id=claim_id,
+                type=ClaimType.LITERATURE,
+                # Nobody sorted it.
+                kind=ClaimKind.BACKGROUND,
+                text=text,
+                span=span,
+                status=ClaimStatus.UNVERIFIED,
+                confidence=Confidence.LOW,
+                needs_human=False,
+                reasons=reasons,
+                evidence=tuple(
+                    UncheckedSourceEvidence(
+                        evidence_type="unchecked_source",
+                        source_id=source,
+                        reason=Reason.VERIFICATION_DISABLED,
+                    )
+                    for source in cited
+                ),
+                verified_by=(),
+                check_id=None,
+                trace=None,
+                claim_hash=digest,
+                checked_at=None,
+                human=None,
+            )
+    write_ledger(project, kept)
+
+
 def drop_statements(project: Path, files: Collection[str]) -> None:
     """Remove the literature claims of files that hold no cited statement any more."""
     ledger = read_ledger(project)
@@ -1140,14 +1225,22 @@ def unchecked(project: Path) -> tuple[Unchecked, ...]:
             reason = _failed_step(project, entry)
         elif Reason.SCOPE_NOT_CHECKED in entry.reasons:
             reason = Reason.SCOPE_NOT_CHECKED.value
+        elif Reason.VERIFICATION_DISABLED in entry.reasons:
+            reason = Reason.VERIFICATION_DISABLED.value
         else:
             continue
         found.append(Unchecked(entry.id, entry.span.file, entry.text, reason))
     return tuple(found)
 
 
-def unchecked_lines(left: Sequence[Unchecked]) -> list[str]:
+def unchecked_lines(left: Sequence[Unchecked], *, disabled: bool = False) -> list[str]:
     """What a person reads first: whether everything was checked, and what was not."""
+    if disabled:
+        return [
+            "Result: verification disabled. The statements from the literature were not checked.",
+            f"Not checked: {len(left)}",
+            *(f"  {item.line()}" for item in left),
+        ]
     if not left:
         return ["Result: complete. Every statement and claim was checked."]
     return [

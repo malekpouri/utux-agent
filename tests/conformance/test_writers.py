@@ -21,7 +21,7 @@ class TestMarkdownWriter(WriterConformance):
         return MarkdownWriter()
 
     def plain(self, source: str) -> str:
-        shown = re.sub(r"<!--.*?-->", "", source)
+        shown = re.sub(r"<!--.*?-->|(?<!\\)\*\*", "", source)
         return html.unescape(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", shown))
 
 
@@ -33,6 +33,7 @@ class TestLatexWriter(WriterConformance):
 
     def plain(self, source: str) -> str:
         shown = re.sub(r"(?<!\\)%.*", "", source)
+        shown = re.sub(r"\\textbf\{([^{}]*)\}", r"\1", shown)
         names = {
             "textbackslash": "\\",
             "textasciitilde": "~",

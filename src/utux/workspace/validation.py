@@ -246,9 +246,20 @@ class _Validator:
         if text is None:
             return
         try:
-            ProjectConfig.validate_document(parse_yaml(text, CONFIG_FILE), CONFIG_FILE)
+            config = ProjectConfig.validate_document(parse_yaml(text, CONFIG_FILE), CONFIG_FILE)
         except ContractValidationError as error:
             self.add_error(CONFIG_FILE, None, error)
+            return
+        if config.refuses_auto_run:
+            # A warning: only `utux run` refuses, and every other command works.
+            self.warn(
+                CONFIG_FILE,
+                None,
+                "verification.enabled",
+                "verification_disabled_in_auto",
+                "verification is off in auto mode, so utux run refuses to start; set "
+                "verification.allow_disabled_in_auto to true to allow it",
+            )
 
     def events(self) -> None:
         path = self.project / EVENT_LOG_FILE

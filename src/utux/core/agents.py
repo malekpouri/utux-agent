@@ -253,11 +253,13 @@ class AnalysisOutput(_Output):
         text: The findings, with numbers by result id.
         answer: The relations between records that answer the project's
             question; code decides what each one says (`utux.core.relations`).
+        departures: Where the code does not do what the method says, in words.
     """
 
     done: Text
     text: Text
     answer: Annotated[tuple[RelationProposal, ...], Field(max_length=4)]
+    departures: Annotated[tuple[Text, ...], Field(max_length=10)]
 
 
 class RelationsOutput(_Output):
@@ -281,6 +283,25 @@ def render_method(plan: MethodPlan) -> str:
 UNKNOWN_REFERENCE = "unknown_reference"
 NUMBER_WITHOUT_REFERENCE = "number_without_reference"
 """The codes of the analysis check's rejections, logged as `retry_reason` (M3-03)."""
+
+
+METRIC_LINE = re.compile(r"^- metric: ([A-Za-z0-9][A-Za-z0-9_.-]*)$")
+"""The form of a line of `method.md` that names a metric."""
+
+
+def named_metrics(method: str) -> set[str]:
+    """The metrics a method names.
+
+    A metric is named on a line of exactly this form: `- metric: <name>`,
+    the hyphen at the start of the line, one space on each side of
+    `metric:`, and a name of letters, digits, `_`, `.` and `-` that starts
+    with a letter or digit, with nothing after it.
+    """
+    return {
+        found.group(1)
+        for line in method.splitlines()
+        if (found := METRIC_LINE.fullmatch(line)) is not None
+    }
 
 
 def check_analysis_text(text: str, record_ids: set[str]) -> None:
@@ -358,6 +379,16 @@ NO_ANSWER = (
 """What `results.md` says when no proposed relation holds."""
 DONE_HEADING = "What was done"
 SCOPE_HEADING = "Scope"
+DEPARTURES_HEADING = "Departures from the plan"
+DEPARTURES_NOTE = "The analyst reported these. No code checked them."
+
+
+def departures_in(results: str) -> tuple[str, ...]:
+    """The departures from the plan that a `results.md` lists."""
+    _, found, rest = f"\n{results}".partition(f"\n## {DEPARTURES_HEADING}\n")
+    section = rest.partition("\n## ")[0] if found else ""
+    lines = (line.strip() for line in section.splitlines())
+    return tuple(line.removeprefix("- ") for line in lines if line.startswith("- "))
 
 
 def render_results(output: AnalysisOutput, records: list[ResultRecord]) -> str:
@@ -377,6 +408,15 @@ def render_results(output: AnalysisOutput, records: list[ResultRecord]) -> str:
         "# Results",
         f"## {DONE_HEADING}",
         output.done.strip(),
+        *(
+            [
+                f"## {DEPARTURES_HEADING}",
+                DEPARTURES_NOTE,
+                "\n".join(f"- {' '.join(d.split())}" for d in output.departures),
+            ]
+            if output.departures
+            else []
+        ),
         "## Findings",
         body.strip(),
         "## Answer to the question",
