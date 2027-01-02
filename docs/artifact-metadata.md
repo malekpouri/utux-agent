@@ -119,6 +119,9 @@ A version is replaced in four ways:
 - **A route back:** a stage that runs again writes a new version, such as new
   code. The metrics and results of the replaced one are marked when the
   project's claims are checked (M3-10), except one a person re-accepted.
+- **A claim or the verification switch changes.** The ledger and `utux.yaml` have
+  no versions, so the manuscript is marked directly when a claim's text, status,
+  evidence or relation changes, or `verification.enabled` does (M3-12).
 
 Each artifact newly marked gets one `artifact_stale` event naming it, its
 path and the version that changed ([The event log](event-log.md)). Re-running

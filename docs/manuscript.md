@@ -1,8 +1,8 @@
 # The manuscript
 
-How a manuscript is built from checked parts (M3-11, ADR-0023). The step of
-`utux run` that asks the writer role for a draft is M3-12; until then these
-modules are a library that no command calls.
+How a manuscript is built from checked parts (M3-11, ADR-0023). The last step of
+`utux run` does it (M3-12, [The manuscript](run.md#the-manuscript)) and writes
+`paper/manuscript.md`.
 
 ## Who decides what
 
@@ -44,6 +44,16 @@ clear when it cites one work. Only works that support the claim are cited.
 
 `not_self_contained` is decided by fixed patterns. They are strict: they refuse
 some clear sentences, and they do not prove that what passes is clear.
+
+## A short paper
+
+A paper is never filled up.
+
+- A literature claim stands once in the body, and any block once in a section
+  (`repeated`). The abstract may repeat what the body holds.
+- A section that holds only linking text is left out (`nothing_to_link`).
+- When no literature claim is used, Background says in one sentence, written by
+  code, that there is none, and why when none is usable.
 
 ## Methods
 
@@ -107,11 +117,35 @@ Limitations hold every limit of `limits.json`. They also say how many literature
 claims were checked against abstracts only, and how many statements could not be
 checked and are not used.
 
+## The four checks on the finished text
+
+`utux.core.manuscript_check.check_finished` reads the finished Markdown file line
+by line and compares it with the ledger, the result records and the references as
+they are then.
+
+| Check | What must hold |
+| --- | --- |
+| Citation existence | Every cited work is listed and was found in this run, and no other is listed |
+| Citation support | Every sentence with a claim id is the ledger's text word for word, with its own sources, and the claim is still `verified` |
+| Numbers | Every number about our results is its record's value, in sentences and in the table |
+| Consistency | A result record has one value in the whole text |
+
+Every other line must be one that code wrote or a linking text that passed S1. A
+line that nobody gave, or one that is missing, is a problem too.
+
+**No model reads the finished sentences again.** The verdict of the support check
+is about the same words and the same sources, which this check compares exactly. A
+second reading could only add run-to-run noise.
+
+Methods quotes `method.md`; its numbers are a plan, labelled as one, and are not
+compared with the results.
+
 ## The writers
 
 `Writer.render(claims, sections, figures, refs)` returns the source files, the
 claim of each factual sentence, and the keys of the works cited.
-`MarkdownWriter` writes `manuscript.md`. `LatexWriter` writes `manuscript.tex`
+`MarkdownWriter` writes `manuscript.md`, the only one that `utux run` uses until
+M3-15. `LatexWriter` writes `manuscript.tex`
 from the pack's `latex/manuscript.tex`, which holds `@@TITLE@@`, `@@BODY@@` and
 `@@REFERENCES@@`, each once.
 

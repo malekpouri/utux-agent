@@ -75,6 +75,10 @@ def linking_names(records: Sequence[ResultRecord]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def _count(number: int, thing: str) -> str:
+    return f"{number} {thing}{'' if number == 1 else 's'}"
+
+
 def _report_lines(path: str, found: Assembly, check: FinishedCheck) -> Iterator[str]:
     if check.problems:
         yield f"**Blocked.** `{path}` was not written, because the finished text failed a check:"
@@ -83,13 +87,13 @@ def _report_lines(path: str, found: Assembly, check: FinishedCheck) -> Iterator[
     else:
         yield f"The finished text of `{path}` was read again and passed the four checks."
         yield ""
-        yield f"- Citation existence: {check.works} cited works, each found in this run."
+        yield f"- Citation existence: {_count(check.works, 'cited work')}, each found in this run."
         yield (
-            f"- Citation support: {check.sentences} sentences with a claim id, each the ledger's "
-            "text with its own sources. The verdicts are those of the claims above; no model "
-            "read the sentences again."
+            f"- Citation support: {_count(check.sentences, 'sentence')} with a claim id, each "
+            "the ledger's text with its own sources. The verdicts are those of the claims above; "
+            "no model read the sentences again."
         )
-        yield f"- Numbers: {check.numbers} numbers compared with their result records."
+        yield f"- Numbers: {_count(check.numbers, 'number')} compared with the result records."
         yield "- Consistency: each result record has one value in the whole text."
     if found.refused:
         yield ""
