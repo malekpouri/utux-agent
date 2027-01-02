@@ -6,10 +6,8 @@ claim. A claim without a citation gets `insufficient_evidence` with
 `no_source`. All texts are synthetic. No test calls a real model.
 """
 
-import hashlib
 import json
 from collections.abc import Sequence
-from importlib.resources import files
 
 import pytest
 
@@ -23,7 +21,6 @@ from utux.verification.claims import (
     citation_keys,
     extract_claims,
     load_claim_prompt,
-    reported_numbers,
 )
 
 MODEL = "synthetic/claims"
@@ -139,106 +136,10 @@ def test_the_request_uses_the_versioned_prompt_and_delimits_the_text() -> None:
     system, user = request.messages
     assert system.role is MessageRole.SYSTEM
     assert system.content == load_claim_prompt().text
-    assert call["prompt_version"] == CLAIM_PROMPT == "claim-extraction@3"
+    assert call["prompt_version"] == CLAIM_PROMPT == "claim-extraction@1"
     # The text is data, inside a delimited block, with the keys it cites.
     assert "<text_unit>\n" + TEXT + "\n</text_unit>" in user.content
     assert "doe2020, roe2021, wu2019" in user.content
-
-
-def test_claim_extraction_3_asks_for_one_fact_and_one_number() -> None:
-    # Maintainer, 2027-01-01: version 2 packed too much into a claim.
-    text = " ".join(load_claim_prompt().text.split())
-    assert "at most one reported number" in text
-    assert "both sides of a comparison" in text
-    assert "from another sentence" in text
-    assert "between method A and method B had a p-value below 0.01" in text
-
-
-@pytest.mark.parametrize(
-    ("version", "expected"),
-    [
-        (1, "8d3b1d44570b2e7785f58af04a6c58861bc6f83c4c8cca29812b2774a53fcddc"),
-        (2, "b807daeb91622fc4d28719440b42a9781556f6c83981921c186179d07b0bcb7b"),
-    ],
-)
-def test_earlier_prompt_versions_of_s1_are_kept_unchanged(version: int, expected: str) -> None:
-    name = f"prompts/claim-extraction@{version}.md"
-    text = files("utux.verification").joinpath(name).read_bytes()
-    assert hashlib.sha256(text).hexdigest() == expected
-
-
-# One reported number in a claim ------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("text", "count"),
-    [
-        ("Method A reached an accuracy of 97.14 \u00b1 1.49%", 1),
-        ("Method A reached 97.14% and method B reached 92.53%", 2),
-        (
-            "The p-value between A (97.14 \u00b1 1.49%) and B (92.53%) was < 0.001",
-            3,
-        ),
-        ("The difference in accuracy between A and B had a p-value below 0.001", 1),
-        ("Method A reached 90% (p < 0.01)", 2),
-        # One fact with two figures.
-        ("Accuracy rose from 80% to 90%", 1),
-        ("The score was between 0.7 and 0.8", 1),
-        ("The score was 0.7\u20130.8", 1),
-        ("The odds ratio was 1.5 (95% CI 1.2 to 1.9)", 1),
-        ("The odds ratio was 1.5, 95% CI [1.2, 1.9]", 1),
-        ("Method A was best in 4 of 5 folds", 1),
-        ("The risk was 1.5 \u00d7 10^-3", 1),
-        ("The cohort had 1,234 patients", 1),
-        # Names, settings and years are not reported results.
-        ("In 10-fold cross-validation method A reached 90%", 1),
-        ("On a 455-sample partition method A reached an F1 of 0.9", 1),
-        ("At a threshold of 0.95 method A reached 90%", 1),
-        ("At 10 mg, drug A lowered the score by 30%", 1),
-        ("After 12 weeks drug A lowered the score by 30%", 1),
-        ("In 2019 method A reached 90%", 1),
-        ("Method A was tuned on 569 samples", 0),
-        ("Method A is faster than method B", 0),
-    ],
-)
-def test_reported_numbers_are_counted(text: str, count: int) -> None:
-    assert len(reported_numbers(text)) == count
-
-
-NUMBERS = TextUnit(
-    file="literature.md",
-    start=0,
-    text="Method A reached 90% and method B 80% [@doe2020].",
-)
-PACKED = {
-    "claims": [
-        _claim(
-            "Method A reached 90% and method B reached 80%.",
-            "Method A reached 90% and method B 80%",
-            ["doe2020"],
-        )
-    ]
-}
-SPLIT = {
-    "claims": [
-        _claim("Method A reached 90%.", "Method A reached 90%", ["doe2020"]),
-        _claim("Method B reached 80%.", "method B 80%", ["doe2020"]),
-    ]
-}
-
-
-def test_a_claim_with_two_reported_numbers_is_asked_again_once() -> None:
-    caller = _Caller([PACKED, SPLIT])
-    result = extract_claims(NUMBERS, BIBLIOGRAPHY, caller, model=MODEL)
-    assert [c.text for c in result.claims] == ["Method A reached 90%.", "Method B reached 80%."]
-    request = caller.calls[1]["request"]
-    assert isinstance(request, ModelRequest)
-    assert "claim 1 holds 2 reported numbers (90%, 80%)" in request.messages[1].content
-
-
-def test_a_second_answer_with_two_reported_numbers_is_refused() -> None:
-    with pytest.raises(ClaimExtractionError, match="reported numbers"):
-        extract_claims(NUMBERS, BIBLIOGRAPHY, _Caller([PACKED, PACKED]), model=MODEL)
 
 
 def test_a_fenced_answer_is_read() -> None:

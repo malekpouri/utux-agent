@@ -31,7 +31,6 @@ does not start a citation.
 | --- | --- |
 | Every citation key exists | A key the unit cites that the bibliography lacks refuses the unit, before any model call (`CitationKeyError`). A claim that cites a key the unit does not cite fails the check |
 | Every claim maps to a span of the input | The model copies each claim's words from the unit as an `excerpt`; code finds it, after whitespace normalisation. Of several places, the first at or after the previous claim's is taken whose sentence carries all the claim's citations. An excerpt that leaves out words of one sentence is placed from its first word to its last (M3-10). One with a word or a number that the sentence lacks, or in another order, fails |
-| A claim reports one number | `reported_numbers` counts them (maintainer, 2027-01-01). A value with its spread or interval, a range, a change from one value to another and a share such as "4 of 5" each count as one. Names ("10-fold"), years and settings ("on 569 samples", "at 10 mg") do not count. The patterns count too few rather than too many, because a statement whose claims are refused twice is not checked at all |
 | No citing sentence is left without a claim | Sentences are those of `passages@1` for an abstract; each that carries a citation must overlap a claim's span. Citations that follow a full stop belong to the sentence before them, as in `literature.md` |
 
 **Retries.** An answer that fails a check, or is not the JSON the prompt
@@ -42,18 +41,11 @@ with each answer.
 
 ## The prompt
 
-`src/utux/verification/prompts/claim-extraction@3.md` (`CLAIM_PROMPT`). The
+`src/utux/verification/prompts/claim-extraction@1.md` (`CLAIM_PROMPT`). The
 text unit is passed inside `<text_unit>` and `</text_unit>`, as data, with
 the keys it cites. It follows the guideline's rules for a claim (atomic,
 self-contained, faithful, cited) and its claim kinds. The request has
 temperature 0.
-
-`claim-extraction@3` (2027-01-01) asks for one fact in a claim, with at most one
-reported number, and resolves only what would be unclear alone: pronouns,
-abbreviations, and both sides of a comparison or a p-value. It adds no dataset,
-sample size or setting from another sentence. Version 2 asked for more context;
-on the toy project it packed several facts into a claim, so no single passage
-supported them. V0 does not score S1, so the toy project is the check.
 
 ## Live test
 
