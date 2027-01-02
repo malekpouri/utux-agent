@@ -63,6 +63,7 @@ NODES = [
     "experiment",
     "analysis",
     "ledger",
+    "manuscript",
 ]
 PASSED = ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": METRICS})
 FAILED = ScriptedRun(exit_status=1, stderr=b"synthetic failure\n")

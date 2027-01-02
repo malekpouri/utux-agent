@@ -24,6 +24,7 @@ from utux.core.manuscript import (
     linking_problem,
     linking_refusal,
     self_containment_problem,
+    usable_claims,
 )
 from utux.core.relations import ROUNDING_NOTE, Related, RelationProposal, relate, shown_values
 from utux.core.writers import MarkdownWriter
@@ -455,7 +456,7 @@ def test_methods_stand_before_the_results() -> None:
     methods = ((CodeText(text="Synthetic method.", source="code"),),)
     found = _assemble(_draft("results", {"claim": "C002"}), BOTH, methods=methods)
     headings = [s.heading for s in found.sections.sections]
-    assert headings == ["Methods", "Results", "Limitations"]
+    assert headings == ["Background", "Methods", "Results", "Limitations"]
 
 
 # Verification switched off
@@ -474,3 +475,66 @@ def test_with_verification_off_unchecked_sentences_stand_under_a_notice() -> Non
     on = _assemble(draft, ledger)
     assert on.sections.notice is None
     assert ("C007", Refusal.NOT_VERIFIED) in [(r.item, r.reason) for r in on.refused]
+
+
+# A short paper is never filled up (maintainer, 2027-01-02)
+
+
+def _section(found: Assembly, heading: str) -> str:
+    return _text(found).partition(f"## {heading}\n")[2].partition("\n## ")[0]
+
+
+def test_without_a_usable_literature_claim_background_says_so_in_one_sentence() -> None:
+    draft = _draft("background", {"text": LINK}, {"claim": "C003"})
+    found = _assemble(draft, [unverified("C003"), *BOTH])
+    assert _section(found, "Background").strip() == (
+        "No statement from the literature is used here, because none was both verified against "
+        "its source and clear on its own."
+    )
+    assert (LINK, Refusal.NOTHING_TO_LINK) in [(r.item, r.reason) for r in found.refused]
+
+
+def test_with_a_usable_literature_claim_nothing_is_said_instead() -> None:
+    used = _assemble(_draft("background", {"claim": "C001"}), [literature(), *BOTH])
+    assert "No statement from the literature" not in _text(used)
+    left_out = _assemble(_draft("results", {"claim": "C002"}), [literature(), *BOTH])
+    assert _section(left_out, "Background").strip() == (
+        "No statement from the literature is used here."
+    )
+
+
+def test_a_literature_claim_stands_once_and_a_result_once_in_a_section() -> None:
+    draft = ManuscriptDraft.model_validate(
+        {
+            "sections": [
+                {
+                    "section": "background",
+                    "paragraphs": [[{"claim": "C001"}, {"claim": "C002"}, {"claim": "C002"}]],
+                },
+                {
+                    "section": "conclusions",
+                    "paragraphs": [[{"claim": "C001"}, {"claim": "C002"}]],
+                },
+            ]
+        }
+    )
+    found = _assemble(draft, [literature(), *BOTH])
+    assert [(r.section, r.item, r.reason) for r in found.refused] == [
+        ("background", "C002", Refusal.REPEATED),
+        ("conclusions", "C001", Refusal.REPEATED),
+    ]
+
+
+def test_linking_text_alone_makes_no_section() -> None:
+    found = _assemble(_draft("discussion", {"text": LINK}), [literature(), *BOTH])
+    assert "Discussion" not in [s.heading for s in found.sections.sections]
+    assert [r.reason for r in found.refused] == [Refusal.NOTHING_TO_LINK]
+
+
+def test_the_usable_claims_are_those_that_no_rule_refuses() -> None:
+    ledger = [literature(), unverified("C003"), *BOTH]
+    works = {WORK.source_id: WORK}
+    given = usable_claims(ledger, _folds(), _limits(), works, verification_disabled=False)
+    assert [c.id for c in given] == ["C001", "C002", "C005"]
+    without = usable_claims(ledger, _folds(), _limits(), {}, verification_disabled=False)
+    assert [c.id for c in without] == ["C002", "C005"]
