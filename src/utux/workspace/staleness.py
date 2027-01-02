@@ -126,6 +126,31 @@ def mark_stale(
     return marked
 
 
+def mark_current_stale(project: Path, path: str, changed: str) -> tuple[str, ...]:
+    """Mark the current version of a path as stale, because a file without versions changed.
+
+    The claim ledger has no versions of its own, and a manuscript is written
+    from it (M3-12). `changed` is the path of the file that changed.
+
+    Returns:
+        The id newly marked, or nothing.
+    """
+    for sidecar in current_versions(project):
+        if sidecar.path == path and sidecar.state is not ArtifactState.STALE:
+            _write(project, sidecar.model_copy(update={"state": ArtifactState.STALE}))
+            EventLog(project / EVENT_LOG_FILE).append(
+                NewEvent(
+                    actor=SYSTEM_ACTOR,
+                    type=EventType.ARTIFACT_STALE,
+                    status=EventStatus.OK,
+                    stage=sidecar.stage,
+                    data={"artifact_id": sidecar.artifact_id, "path": path, "changed": changed},
+                )
+            )
+            return (sidecar.artifact_id,)
+    return ()
+
+
 def mark_replaced(project: Path, path: str) -> tuple[str, ...]:
     """Mark as stale what was built from an earlier version of a path (M3-10).
 
@@ -253,7 +278,7 @@ def _owner(path: str, stage: Stage) -> str:
     if stage is Stage.EXPERIMENT:
         return "analysis" if path == "results.md" else "experiment"
     if stage is Stage.WRITING:
-        return "ledger"
+        return "manuscript" if path.startswith("paper/") else "ledger"
     return stage.value
 
 

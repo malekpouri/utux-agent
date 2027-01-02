@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from workflow_scripts import QUESTION, configure_models, switch_gates_off
+from workflow_scripts import QUESTION, configure_models, sentences, switch_gates_off
 
 from utux.events.log import EventLog
 from utux.schemas.artifact_metadata import load_artifact_metadata
@@ -63,6 +63,8 @@ def _artifact_hashes(project: Path) -> dict[str, str]:
     return {
         load_artifact_metadata(path).path: load_artifact_metadata(path).content_hash
         for path in sorted((project / ".utux" / "meta").glob("*.json"))
+        # Methods states the times of its own run; `sentences` compares the manuscript.
+        if load_artifact_metadata(path).path != "paper/manuscript.md"
     }
 
 
@@ -109,6 +111,7 @@ def test_a_killed_run_resumes_in_a_new_process_with_the_same_results(
     assert uninterrupted.returncode == 0, uninterrupted.stderr
 
     assert _artifact_hashes(killed) == _artifact_hashes(whole)
+    assert sentences(killed) == sentences(whole)
     assert _record_values(killed) == _record_values(whole)
     assert _event_shape(killed) == _event_shape(whole)
     assert [e.type for e in EventLog(killed / "events.jsonl")].count(EventType.RUN_RESUMED) == 1

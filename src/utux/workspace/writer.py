@@ -37,7 +37,7 @@ from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.project_config import ProjectConfig, load_project_config
 from utux.schemas.yaml_io import parse_yaml
 from utux.workspace.atomic import atomic_write_bytes
-from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE
+from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, MANUSCRIPT_FILE
 
 LOCK_FILE = ".utux/lock"
 SNAPSHOT_FILE = ".utux/settings-snapshot.yaml"
@@ -327,6 +327,10 @@ def setting_values(config: ProjectConfig) -> dict[str, Scalar]:
     return values
 
 
+VERIFICATION_SWITCH = "verification.enabled"
+"""A manuscript says whether its statements were checked, so this setting decides it."""
+
+
 def record_setting_changes(
     project: Path, *, clock: Callable[[], datetime] | None = None
 ) -> SettingChanges:
@@ -369,6 +373,11 @@ def record_setting_changes(
         for key in sorted(old.keys() | new.keys())
         if old.get(key) != new.get(key)
     )
+    if old.get(VERIFICATION_SWITCH) != new.get(VERIFICATION_SWITCH):
+        # Imported here, since staleness itself writes through this module.
+        from utux.workspace.staleness import mark_current_stale
+
+        mark_current_stale(project, MANUSCRIPT_FILE, CONFIG_FILE)
     # Written after the events: if it fails, the changes are recorded again
     # next time rather than lost.
     atomic_write_bytes(snapshot_path, raw)

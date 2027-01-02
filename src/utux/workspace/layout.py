@@ -16,6 +16,8 @@ CLAIM_LEDGER_FILE = "claims.jsonl"
 RESULTS_FILE = "results.jsonl"
 REVIEWS_FILE = "verification/reviews.jsonl"
 """The reviews that no longer stand in the ledger, one reviewed entry per line (M3-10)."""
+MANUSCRIPT_FILE = "paper/manuscript.md"
+"""The manuscript, written by the last step of a run (M3-12)."""
 GITIGNORE_FILE = ".gitignore"
 GITKEEP_FILE = ".gitkeep"
 

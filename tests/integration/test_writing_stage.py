@@ -7,12 +7,14 @@ process with SIGKILL.
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from literature_scripts import QUERY, judge, review
 from test_ledger_stage import (
     CHILD,
     COMPARE,
@@ -24,8 +26,8 @@ from test_ledger_stage import (
     _relations,
     _switch_off,
 )
-from test_run_from_ideation import ALL, _project, _services, _utux, git_identity  # noqa: F401
-from workflow_scripts import Raw, every_claim, switch_gates_off
+from test_run_from_ideation import IDEA, _project, _services, _utux, git_identity  # noqa: F401
+from workflow_scripts import CODE, METHOD, Raw, every_claim, sentences, switch_gates_off
 
 from utux.core.status import project_status
 from utux.core.workflow import WorkflowServices, resume_workflow, run_workflow
@@ -34,13 +36,17 @@ from utux.errors import ManuscriptCheckError, RunPausedError
 from utux.interfaces.writer import RenderedManuscript
 from utux.schemas.artifact_metadata import ArtifactState, load_artifact_metadata
 from utux.schemas.claim_ledger import ClaimStatus, ClaimType
+from utux.schemas.claim_limits import load_claim_limits
 from utux.schemas.common import Stage
 from utux.schemas.event import EventType
 from utux.verification.review import review_claim
 from utux.verification.support import read_ledger
+from utux.workspace.layout import MODEL_CACHE_DIRECTORY
 from utux.workspace.validation import validate_project
+from utux.workspace.writer import record_setting_changes
 
 PAPER = "paper/manuscript.md"
+STATEMENT = "A line can describe a table."
 LINK = "The next part turns to the results."
 
 
@@ -55,7 +61,9 @@ def project(tmp_path: Path) -> Path:
 
 
 def _whole(project: Path, *more: Raw) -> WorkflowServices:
-    return _services(project, (*ALL, _relations(COMPARE), *more), runs=(TWO,))
+    # The shared review says "Least squares", which the stands-alone rule refuses as a comparison.
+    every = (*IDEA, QUERY, judge(), review(text=STATEMENT), METHOD, CODE)
+    return _services(project, (*every, _relations(COMPARE), *more), runs=(TWO,))
 
 
 def _paper(project: Path) -> str:
@@ -101,11 +109,13 @@ def test_the_writer_sees_only_what_it_may_use(project: Path) -> None:
     shown = [e for e in usable if e.type is not ClaimType.RESULT]
     assert shown
     assert all(f"- {e.id}: " in asked for e in shown)
+    limits = [limit.text for limit in load_claim_limits(project / "limits.json").limits]
     # No other claim, no file of the project, and no result but the sentences by code.
     assert all(f"- {e.id}: " not in asked for e in read_ledger(project).values() if e not in shown)
     for path in ("method.md", "literature.md", "inputs/question.md", "code/main.py"):
-        text = (project / path).read_text(encoding="utf-8")
-        assert max(text.splitlines(), key=len) not in asked
+        lines = (project / path).read_text(encoding="utf-8").splitlines()
+        # The limits quote the novelty of the review, and the writer is given the limits.
+        assert max((line for line in lines if line not in limits), key=len) not in asked
     prompt = _provider(ran).of("writer")[0].messages[0].content
     assert prompt.startswith("# Role: writer\n")
 
@@ -132,13 +142,18 @@ def test_linking_text_is_read_by_s1_and_one_that_states_something_is_left_out(
     sections = draft["sections"]
     assert isinstance(sections, list)
     sections[0]["paragraphs"][0].append({"text": LINK})
-    again = _from_method(project, Raw("writer", json.dumps(draft)))
+    # The writer's request is the same, so its answer would come from the cache.
+    shutil.rmtree(project / MODEL_CACHE_DIRECTORY)
+    again = _from_method(project, _relations(COMPARE), Raw("writer", json.dumps(draft)))
     _provider(again).steps.states_nothing = (LINK,)
     again.literature = probe.literature
     run_workflow(project, again, from_stage=Stage.WRITING)
     assert LINK in _paper(project)
+    shutil.rmtree(project / MODEL_CACHE_DIRECTORY)
     # Without that answer, S1 finds a claim in it.
-    other = _from_method(project, Raw("writer", json.dumps(draft).replace("next", "last")))
+    other = _from_method(
+        project, _relations(COMPARE), Raw("writer", json.dumps(draft).replace("next", "last"))
+    )
     other.literature = probe.literature
     run_workflow(project, other, from_stage=Stage.WRITING)
     assert "turns to the results" not in _paper(project)
@@ -193,6 +208,18 @@ def test_with_verification_off_the_paper_says_so_on_top(project: Path) -> None:
     assert validate_project(project).problems == ()
 
 
+def test_the_manuscript_is_stale_when_verification_is_switched(project: Path) -> None:
+    _switch_off(project)
+    run_workflow(project, _whole(project))
+    (sidecar,) = (project / ".utux" / "meta").glob("manuscript-*.json")
+    config = project / "utux.yaml"
+    text = config.read_text(encoding="utf-8").replace("  enabled: false", "  enabled: true")
+    config.write_text(text, encoding="utf-8")
+    assert load_artifact_metadata(sidecar).state is ArtifactState.VALID
+    record_setting_changes(project)
+    assert load_artifact_metadata(sidecar).state is ArtifactState.STALE
+
+
 def test_the_manuscript_is_stale_when_a_claim_changes(project: Path) -> None:
     run_workflow(project, _whole(project))
     (sidecar,) = (project / ".utux" / "meta").glob("manuscript-*.json")
@@ -235,9 +262,6 @@ def test_a_run_killed_in_the_writing_resumes_with_the_same_manuscript(
         (project / ".utux" / "lock").unlink()
     assert child(project) == 0
 
-    def sentences(directory: Path) -> list[str]:
-        return [line for line in _paper(directory).splitlines() if "<!-- " in line]
-
     whole = _project(tmp_path / "whole")
     (whole / "utux.yaml").write_text(
         (project / "utux.yaml").read_text(encoding="utf-8"), encoding="utf-8"
@@ -253,7 +277,7 @@ def test_a_spent_budget_pauses_the_writing(project: Path) -> None:
     run_workflow(project, _whole(project), to_stage=Stage.EXPERIMENT)
     config = project / "utux.yaml"
     text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace("total_usd: 5", "total_usd: 0.0105"), encoding="utf-8")
+    config.write_text(text.replace("total_usd: 5.0", "total_usd: 0.0105"), encoding="utf-8")
     ran = _services(project, (), cost_usd=0.002)
     with pytest.raises(RunPausedError):
         resume_workflow(project, ran)

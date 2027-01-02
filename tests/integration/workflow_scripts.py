@@ -196,6 +196,16 @@ class VerifierSteps:
         }
 
 
+def sentences(project: Path) -> list[str]:
+    """The sentences and the table rows of the manuscript.
+
+    Two runs give the same ones. The rest of the file states the times and the
+    commit of its own run, in Methods, so its hash differs.
+    """
+    text = (project / "paper" / "manuscript.md").read_text(encoding="utf-8")
+    return [line for line in text.splitlines() if "<!-- " in line]
+
+
 def every_claim(request: str) -> dict[str, object]:
     """A draft that places every claim of the writer's request, and no linking text."""
     found: dict[str, list[dict[str, str]]] = {"background": [], "results": []}

@@ -72,6 +72,7 @@ def test_an_edit_before_a_run_starts_makes_the_later_artifacts_stale(project: Pa
         ("code-v001", "method-v001"),
         ("conclusions-v001", "method-v001"),
         ("limits-v001", "method-v001"),
+        ("manuscript-v001", "method-v001"),
         ("metrics-v001", "method-v001"),
         ("results-v001", "method-v001"),
     ]
@@ -89,11 +90,14 @@ def test_a_rerun_rebuilds_new_versions_and_keeps_the_stale_ones(project: Path) -
     assert _sidecar(project, "code-v001").state is ArtifactState.STALE
 
 
-def test_a_run_over_unchanged_files_marks_nothing(project: Path) -> None:
+def test_a_run_over_unchanged_files_marks_only_the_manuscript(project: Path) -> None:
     switch_gates_off(project)
     run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     run_workflow(project, services(project), from_stage=Stage.EXPERIMENT)
-    assert _events(project, EventType.ARTIFACT_STALE) == []
+    # The new execution has its own result records, so the claims are others. Nothing
+    # else was built from the ledger, which has no version of its own (M3-12).
+    (event,) = _events(project, EventType.ARTIFACT_STALE)
+    assert (event.data["artifact_id"], event.data["changed"]) == ("manuscript-v001", "claims.jsonl")
 
 
 def _approve(project: Path, approval_id: str) -> None:

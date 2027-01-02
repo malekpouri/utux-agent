@@ -52,7 +52,7 @@ from utux.schemas.common import Tier
 from utux.schemas.export import export_json_schemas
 from utux.schemas.project_config import DataPolicy
 from utux.schemas.run_record import RUN_RECORDS_DIRECTORY, RunRecord
-from utux.workspace.layout import EVENT_LOG_FILE, UNRECORDED_DIRECTORY
+from utux.workspace.layout import EVENT_LOG_FILE, MANUSCRIPT_FILE, UNRECORDED_DIRECTORY
 from utux.workspace.model_calls import ping_model
 from utux.workspace.project import init_project
 from utux.workspace.staleness import files_in_doubt
@@ -487,6 +487,8 @@ def run(
     if outcome.finished:
         records = _count(len(outcome.results), "result record")
         typer.echo(f"Run {outcome.run_id} finished, with {records}.")
+        if (directory / MANUSCRIPT_FILE).is_file():
+            typer.echo(f"Manuscript: {directory / MANUSCRIPT_FILE}")
     else:
         typer.echo(
             f"Run {outcome.run_id} stopped after {to_stage}, as --to asked; "

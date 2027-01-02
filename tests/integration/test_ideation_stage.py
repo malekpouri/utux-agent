@@ -156,6 +156,7 @@ def test_stage_1_writes_the_idea_and_the_method_is_built_from_it(project: Path) 
         "experiment",
         "analysis",
         "ledger",
+        "manuscript",
     ]
     assert validate_project(project).problems == ()
 

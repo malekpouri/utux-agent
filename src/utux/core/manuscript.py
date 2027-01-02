@@ -20,6 +20,10 @@ builds the sections that a `Writer` sets:
 - **With verification off** the cited sentences of the review may stand, each
   marked as not checked, under a notice, and there is no linking text.
 
+A paper is never filled up (maintainer, 2027-01-02). A literature claim stands
+once in the body, a section of linking text alone is left out, and when no
+literature claim is used, Background says so in one sentence.
+
 What is refused is left out of the sections and returned with its reason.
 Nothing is changed to make it pass.
 """
@@ -84,7 +88,7 @@ class SectionName(StrEnum):
 
     ABSTRACT = "abstract"
     INTRODUCTION = "introduction"
-    RELATED_WORK = "related_work"
+    BACKGROUND = "background"
     RESULTS = "results"
     DISCUSSION = "discussion"
     CONCLUSIONS = "conclusions"
@@ -93,14 +97,14 @@ class SectionName(StrEnum):
 _HEADINGS = {
     SectionName.ABSTRACT: "Abstract",
     SectionName.INTRODUCTION: "Introduction",
-    SectionName.RELATED_WORK: "Related work",
+    SectionName.BACKGROUND: "Background",
     SectionName.RESULTS: "Results",
     SectionName.DISCUSSION: "Discussion",
     SectionName.CONCLUSIONS: "Conclusions",
 }
 
 
-_BEFORE_METHODS = (SectionName.INTRODUCTION, SectionName.RELATED_WORK)
+_BEFORE_METHODS = (SectionName.INTRODUCTION, SectionName.BACKGROUND)
 
 
 class DraftBlock(BaseModel):
@@ -157,6 +161,8 @@ class Refusal(StrEnum):
     STATES_A_CLAIM = "states_a_claim"
     NOT_CHECKED = "not_checked"
     NOT_IN_BODY = "not_in_body"
+    REPEATED = "repeated"
+    NOTHING_TO_LINK = "nothing_to_link"
 
 
 @dataclass(frozen=True)
@@ -525,6 +531,55 @@ class _Parts:
             )
         return None
 
+    def section(
+        self, section: SectionName, proposed: Sequence[Sequence[DraftBlock]]
+    ) -> list[tuple[Block, ...]]:
+        """The paragraphs of a section of the body, without repetitions.
+
+        Linking text is decided last, and only where there is something to link.
+        """
+        here: set[str] = set()
+        before = len(self.refused)
+        kept: list[list[Block | DraftBlock]] = []
+        for paragraph in proposed:
+            blocks: list[Block | DraftBlock] = []
+            for item in paragraph:
+                if item.text is not None:
+                    blocks.append(item)
+                    continue
+                name = item.claim or item.limit or item.figure or ""
+                claim = self.ledger.get(item.claim or "")
+                once = claim is not None and claim.type is ClaimType.LITERATURE
+                if name in here or (once and name in self.used):
+                    detail = "it stands there already"
+                    self.refused.append(Refused(section.value, name, Refusal.REPEATED, detail))
+                    continue
+                found = self.block(section, item)
+                if found is not None:
+                    here.add(name)
+                    blocks.append(found)
+            kept.append(blocks)
+        decided: list[tuple[Block, ...]] = []
+        for paragraph_kept in kept:
+            done: list[Block] = []
+            for part in paragraph_kept:
+                if not isinstance(part, DraftBlock):
+                    done.append(part)
+                elif here:
+                    linked = self.block(section, part)
+                    done += [] if linked is None else [linked]
+                else:
+                    detail = "the section holds nothing else"
+                    self.refused.append(
+                        Refused(section.value, part.text or "", Refusal.NOTHING_TO_LINK, detail)
+                    )
+            if done:
+                decided.append(tuple(done))
+        # In the order of the draft, which the two passes do not follow.
+        order = [b.claim or b.limit or b.figure or b.text for p in proposed for b in p]
+        self.refused[before:] = sorted(self.refused[before:], key=lambda r: order.index(r.item))
+        return decided
+
     def block(self, section: SectionName, proposed: DraftBlock) -> Block | None:
         """The block of a proposal, or None after recording why it is refused."""
         item = proposed.claim or proposed.limit or proposed.figure or proposed.text or ""
@@ -612,6 +667,40 @@ def _current_relations(
         if relation is not None and relation == claim.relation:
             found[claim.id] = Related(relation.kind, relation.records, claim.text)
     return found
+
+
+def usable_claims(
+    ledger: Sequence[ClaimLedgerEntry],
+    records: Sequence[ResultRecord],
+    limits: ClaimLimits,
+    works: Mapping[str, CitedWork],
+    *,
+    verification_disabled: bool,
+) -> tuple[ClaimLedgerEntry, ...]:
+    """The claims that may stand in the body, in the order of the ledger."""
+    parts = _Parts(
+        disabled=verification_disabled,
+        ledger={claim.id: claim for claim in ledger},
+        limits=limits,
+        works=tuple(works.values()),
+        figures={},
+        linking=lambda text: None,
+        current=frozenset(_current_relations(ledger, records)),
+        used={},
+        drawn={},
+        refused=[],
+    )
+    return tuple(c for c in ledger if parts.claim_refusal(SectionName.BACKGROUND, c.id) is None)
+
+
+def _no_literature(none_usable: bool, disabled: bool) -> str:
+    """The one sentence of Background when no claim from the literature is used."""
+    said = "No statement from the literature is used here"
+    if not none_usable:
+        return f"{said}."
+    if disabled:
+        return f"{said}, because none has a usable reference and is clear on its own."
+    return f"{said}, because none was both verified against its source and clear on its own."
 
 
 def results_table(records: Sequence[ResultRecord]) -> ResultsTable | None:
@@ -723,12 +812,16 @@ def assemble(
     for name in SectionName:
         if name is SectionName.ABSTRACT:
             continue
-        paragraphs = []
-        for paragraph in proposed.get(name, []):
-            blocks = [b for b in (parts.block(name, p) for p in paragraph) if b is not None]
-            if blocks:
-                paragraphs.append(tuple(blocks))
-        filled[name] = paragraphs
+        filled[name] = parts.section(name, proposed.get(name, []))
+    if all(claim.type is not ClaimType.LITERATURE for claim in parts.used.values()):
+        none_usable = not any(
+            c.type is ClaimType.LITERATURE
+            for c in usable_claims(
+                ledger, records, limits, works, verification_disabled=verification_disabled
+            )
+        )
+        text = _no_literature(none_usable, verification_disabled)
+        filled[SectionName.BACKGROUND].append((CodeText(text=text, source="claims.jsonl"),))
     results = filled[SectionName.RESULTS]
     placed = {b.claim_id for paragraph in results for b in paragraph if isinstance(b, ClaimBlock)}
     # No comparison can be left out because of how it came out.

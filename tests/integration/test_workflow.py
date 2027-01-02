@@ -107,6 +107,7 @@ ALL_VERSIONS = [
     "code-v001",
     "conclusions-v001",
     "limits-v001",
+    "manuscript-v001",
     "method-v001",
     "metrics-v001",
     "results-v001",
@@ -127,6 +128,7 @@ def test_a_run_goes_through_the_four_nodes(project: Path) -> None:
         "experiment",
         "analysis",
         "ledger",
+        "manuscript",
     )
     assert (project / "method.md").read_text(encoding="utf-8") == METHOD_MD
     assert (project / "code" / "main.py").read_text(encoding="utf-8") == CODE
@@ -163,6 +165,7 @@ def test_each_stage_writes_sidecars_and_ends_with_an_event(project: Path) -> Non
         ("experiment", "experiment"),
         ("analysis", "experiment"),
         ("ledger", "writing"),
+        ("manuscript", "writing"),
     ):
         expected += [(EventType.STAGE_START, node, stage), (EventType.STAGE_END, node, stage)]
     assert stage_events == expected
@@ -198,7 +201,7 @@ def test_a_run_starts_with_run_started_and_its_id_names_the_run(project: Path) -
 def test_each_stage_is_committed(project: Path) -> None:
     outcome = run_workflow(project, services(project), from_stage=Stage.METHODOLOGY)
     subjects = _git(project, "log", "--format=%s").splitlines()
-    assert subjects[:5] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[2:])]
+    assert subjects[:6] == [f"utux: {node} ({outcome.run_id})" for node in reversed(NODES[2:])]
     assert _git(project, "status", "--porcelain") == ""
 
 

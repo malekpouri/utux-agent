@@ -104,7 +104,14 @@ def test_run_starts_a_run_and_reports_that_it_finished(
     (started,) = _events(project, EventType.RUN_STARTED)
     assert f"Run {started.event_id} finished" in output
     assert "1 result record" in output
-    assert _nodes(project) == ["methodology", "implementation", "experiment", "analysis", "ledger"]
+    assert _nodes(project) == [
+        "methodology",
+        "implementation",
+        "experiment",
+        "analysis",
+        "ledger",
+        "manuscript",
+    ]
 
 
 def test_run_prints_the_estimate_before_each_stage_that_asks_a_model(
@@ -154,7 +161,14 @@ def test_check_2_through_the_cli_run_approve_run_approve_run(
     assert code == 0, output
     assert "finished" in output
     assert len(_events(project, EventType.RUN_STARTED)) == 1
-    assert _nodes(project) == ["methodology", "implementation", "experiment", "analysis", "ledger"]
+    assert _nodes(project) == [
+        "methodology",
+        "implementation",
+        "experiment",
+        "analysis",
+        "ledger",
+        "manuscript",
+    ]
 
 
 def test_run_to_a_stage_stops_after_it_and_a_later_run_continues(
@@ -169,7 +183,14 @@ def test_run_to_a_stage_stops_after_it_and_a_later_run_continues(
     code, output = _utux("run", str(project))
     assert code == 0, output
     assert "finished" in output
-    assert _nodes(project) == ["methodology", "implementation", "experiment", "analysis", "ledger"]
+    assert _nodes(project) == [
+        "methodology",
+        "implementation",
+        "experiment",
+        "analysis",
+        "ledger",
+        "manuscript",
+    ]
     assert len(_events(project, EventType.RUN_STARTED)) == 1
 
 
@@ -205,7 +226,7 @@ def test_run_from_a_stage_starts_a_new_run_there(
         for e in _events(project, EventType.STAGE_START)
         if e.run_id == second.event_id
     ]
-    assert later == ["implementation", "experiment", "analysis", "ledger"]
+    assert later == ["implementation", "experiment", "analysis", "ledger", "manuscript"]
     assert f"Run {second.event_id} finished" in output
     (request,) = made[0].provider.of("implementer")  # type: ignore[attr-defined]
     assert METHOD_MD in request.messages[-1].content

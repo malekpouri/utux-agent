@@ -32,6 +32,7 @@ def test_every_role_has_its_default_tier() -> None:
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,
         "analyst": Tier.STANDARD,
+        "writer": Tier.STANDARD,
         "verifier_s1": Tier.LIGHT,
         "verifier_s2": Tier.LIGHT,
         "verifier_s3": Tier.STANDARD,
@@ -49,6 +50,7 @@ def test_the_roles_are_pipeline_or_verifier_roles() -> None:
         "methodologist",
         "implementer",
         "analyst",
+        "writer",
     }
     assert frozenset(pipeline) == PIPELINE_ROLES
     assert frozenset(f"verifier_s{n}" for n in range(1, 6)) == VERIFIER_ROLES
