@@ -142,6 +142,11 @@ _WON = re.compile(r"folds? won (?:by )?(.+)")
 _TIED = re.compile(r"(?:folds? tied|tied folds?|tied|ties)")
 
 
+def compares(text: str) -> bool:
+    """Whether a text holds a word of comparison, such as `higher` or `outperforms`."""
+    return _COMPARISON.search(text.lower()) is not None
+
+
 def norm(text: str) -> str:
     """Lower case, with runs of spaces, `_` and `-` as one space."""
     return re.sub(r"[\s_\-]+", " ", text.lower()).strip()

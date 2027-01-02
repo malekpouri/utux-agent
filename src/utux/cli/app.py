@@ -504,9 +504,6 @@ def _login_name() -> str | None:
 
 
 def _show_claims(directory: Path, lines: list[str]) -> None:
-    if not lines:
-        typer.echo("Verification is off in utux.yaml: no claim was checked.")
-        return
     for line in lines:
         typer.echo(line)
     typer.echo(

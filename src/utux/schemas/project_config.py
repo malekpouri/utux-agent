@@ -177,12 +177,14 @@ class Oversight(ContractPart):
 class Verification(ContractPart):
     """The verification toggle, and the share of `verified` claims audited by a human.
 
-    Verification is on unless switched off. `audit_share` is the share of
+    Verification is on unless switched off. Without it, `utux run` in auto
+    mode refuses to start unless `allow_disabled_in_auto` is true. `audit_share` is the share of
     `verified` claims drawn for human review, 5% by default (RFC-001
     section 8).
     """
 
     enabled: StrictBool = True
+    allow_disabled_in_auto: StrictBool = False
     audit_share: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] = 0.05
 
 
@@ -301,6 +303,15 @@ class ProjectConfig(ContractDocument):
     workflow: Workflow = Field(default_factory=Workflow)
     literature: Literature = Field(default_factory=Literature)
     mcp: Mcp = Field(default_factory=Mcp)
+
+    @property
+    def refuses_auto_run(self) -> bool:
+        """Whether `utux run` refuses: auto mode, verification off, and not allowed."""
+        return (
+            self.oversight.mode is OversightMode.AUTO
+            and not self.verification.enabled
+            and not self.verification.allow_disabled_in_auto
+        )
 
     @classmethod
     def from_yaml(cls, text: str, source: str = FILE_NAME) -> Self:

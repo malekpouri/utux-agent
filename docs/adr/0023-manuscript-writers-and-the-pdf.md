@@ -42,6 +42,10 @@ questions of the M3-01 pull request:
    - every factual sentence carries its claim id;
    - only `verified` or accepted claims appear;
    - every number comes from a result record.
+
+   Amended by the maintainer on 2027-01-01: a number from the literature may
+   stand only inside a verified claim, unchanged, with its citation. Numbers
+   of the configuration and of the dataset are written by code only.
 2. **Two writers, in the core, without outside tools.** The Markdown writer
    writes Markdown. The LaTeX writer writes LaTeX from a pack template
    (`template:` in the pack, section 5). Neither calls Pandoc.

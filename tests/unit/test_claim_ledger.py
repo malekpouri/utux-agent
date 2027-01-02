@@ -375,6 +375,8 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
     own |= {"partial_support", "check_failed", "reference_failed"}
     own |= {f"{field}_not_attributed" for field in ("model", "dataset", "split", "measure")}
     own |= {"comparison_not_checked", "negated_number"}
+    # M3-11: a cited sentence of a project with verification off.
+    own |= {"verification_disabled"}
     expected = (
         {flag.value for flag in ScopeFlag}
         | listed
@@ -384,7 +386,7 @@ def test_reasons_are_the_scope_flags_and_the_causes_listed_in_rfc_001() -> None:
         | own
     )
     assert {reason.value for reason in Reason} == expected
-    assert len(Reason) == 36
+    assert len(Reason) == 37
 
 
 def test_claim_types_kinds_checked_text_and_extraction_quality() -> None:

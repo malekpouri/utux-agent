@@ -32,9 +32,16 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from utux.core.agents import DONE_HEADING, NO_ANSWER, SCOPE_HEADING
+from utux.core.agents import DEPARTURES_HEADING, DONE_HEADING, NO_ANSWER, SCOPE_HEADING
 from utux.core.literature import novelty_text
-from utux.core.relations import Refused, Related, scope_text, unique
+from utux.core.relations import (
+    ROUNDING_NOTE,
+    Refused,
+    Related,
+    rounding_note,
+    scope_text,
+    unique,
+)
 from utux.errors import (
     ModelProviderConfigError,
     ModelProviderError,
@@ -202,15 +209,23 @@ def build_limits(project: Path, records: Sequence[ResultRecord]) -> ClaimLimits:
 
 
 def render_conclusions(
-    related: Sequence[Related], refused: Sequence[Refused], limits: ClaimLimits
+    related: Sequence[Related],
+    refused: Sequence[Refused],
+    limits: ClaimLimits,
+    records: Sequence[ResultRecord],
 ) -> str:
-    """Write `conclusions.md`: the relations that hold, those refused, and the limits."""
+    """Write `conclusions.md`: the relations that hold, those refused, and the limits.
+
+    `records` are those the relations were decided from.
+    """
+    note = rounding_note(related, records)
     parts = [
         "# Conclusions\n",
         "Written by utux from the result records and the literature search. The analyst "
         "proposed which records to relate; code decided what follows.\n",
         f"## {FOLLOWS_HEADING}\n",
         "".join(f"- {r.sentence}\n" for r in related) or "No relation was found.\n",
+        *([f"{note}\n"] if note else []),
     ]
     if refused:
         parts += [
@@ -328,6 +343,9 @@ class ScopeChecker:
             return ScopeFinding()
         claim = _MARKER.sub("", _claim(sentence)).strip()
         key = (claim, tuple(against))
+        if key not in self._known and not self.config.verification.enabled:
+            # Only a model can compare them, and none is asked with verification off.
+            return ScopeFinding((Reason.SCOPE_NOT_CHECKED,))
         if key not in self._known:
             self._known[key] = self._assess(claim, against)
         return self._known[key]
@@ -436,7 +454,9 @@ def _without_relation(text: str) -> list[_Derived]:
         if sentence.startswith("#"):
             section = sentence.lstrip("#").strip()
             continue
-        if section in (DONE_HEADING, SCOPE_HEADING) or sentence in NO_ANSWER:
+        if section in (DONE_HEADING, DEPARTURES_HEADING, SCOPE_HEADING):
+            continue
+        if sentence in NO_ANSWER or sentence == ROUNDING_NOTE:
             continue
         if _MARKER.search(sentence) or citation_keys(sentence) or not _LETTER.search(sentence):
             continue

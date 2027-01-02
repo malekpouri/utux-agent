@@ -181,6 +181,9 @@ class Reason(StrEnum):
     PARTIAL_SUPPORT = "partial_support"
     CHECK_FAILED = "check_failed"
     REFERENCE_FAILED = "reference_failed"
+    # Verification is switched off in utux.yaml (M3-11): the sentence was read
+    # by no model, and only its references were looked up.
+    VERIFICATION_DISABLED = "verification_disabled"
     # A number whose sentence does not say plainly what it belongs to, or that
     # stands in a comparison or a negation nothing backs (M3-10).
     MODEL_NOT_ATTRIBUTED = "model_not_attributed"
@@ -320,7 +323,8 @@ class UncheckedSourceEvidence(ContractPart):
     """A cited source that could not be checked, with its step failure (RFC-001 section 6).
 
     Beside a supporting source, the claim keeps its support at confidence
-    at most `medium` (RFC-001 section 5, amended 1 Dec 2026).
+    at most `medium` (RFC-001 section 5, amended 1 Dec 2026). With
+    verification off, every source has the reason `verification_disabled`.
     """
 
     evidence_type: Literal["unchecked_source"]
@@ -330,11 +334,11 @@ class UncheckedSourceEvidence(ContractPart):
     @field_validator("reason")
     @classmethod
     def _is_a_step_failure(cls, value: Reason) -> Reason:
-        if value not in STEP_FAILURES:
+        if value not in STEP_FAILURES | {Reason.VERIFICATION_DISABLED}:
             raise PydanticCustomError(
                 "not_a_step_failure",
-                "an unchecked source's reason is no_text, no_evidence_found or "
-                "second_assessor_unavailable, not {reason}",
+                "an unchecked source's reason is no_text, no_evidence_found, "
+                "second_assessor_unavailable or verification_disabled, not {reason}",
                 {"reason": value.value},
             )
         return value

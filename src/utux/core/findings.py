@@ -9,6 +9,7 @@ from utux.schemas.literature_search import Verdict
 
 RUN_FAILED = "run_failed"
 METRIC_MISSING = "metric_missing"
+METHOD_DEPARTURE = "method_departure"
 NO_FINDING = "none"
 REJECTED_AT_GATE = "rejected_at_gate"
 HARDCODED_METRIC = "hardcoded_metric"
@@ -16,6 +17,7 @@ FINDINGS = (
     RUN_FAILED,
     HARDCODED_METRIC,
     METRIC_MISSING,
+    METHOD_DEPARTURE,
     REJECTED_AT_GATE,
     Verdict.CLOSE_SAME_DATA.value,
     NO_FINDING,
@@ -28,6 +30,7 @@ FINDING_TEXT = {
     RUN_FAILED: "the code did not run to its end",
     HARDCODED_METRIC: "a metric's value seems to be written into the code, not computed by it",
     METRIC_MISSING: "a metric that method.md names was not reported",
+    METHOD_DEPARTURE: "the analyst reported that the code departs from method.md",
     REJECTED_AT_GATE: "a person rejected the file at its gate",
     Verdict.CLOSE_SAME_DATA.value: "a published work is close to the idea, on the same data",
 }

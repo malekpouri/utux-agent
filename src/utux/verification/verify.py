@@ -67,6 +67,7 @@ from utux.interfaces.literature_source import (
     concerns_text,
 )
 from utux.interfaces.tool_provider import JsonValue
+from utux.interfaces.writer import DISABLED_LEAD, DISABLED_NOTICE
 from utux.providers import profiles
 from utux.schemas.claim_ledger import (
     CLAIM_STATUS_ORDER,
@@ -734,6 +735,8 @@ class VerifyResult:
     disabled: bool = False
     command: str = "utux verify"
     unchecked: tuple[Unchecked, ...] = ()
+    departures: tuple[str, ...] = ()
+    """Where the analyst says that the code departs from the plan."""
 
     @property
     def retracted(self) -> tuple[ExistenceResult, ...]:
@@ -776,8 +779,8 @@ class VerifyResult:
         lines = []
         if self.blocked:
             lines.append("Result: blocked. A number is not the value of its result record.")
-        if self.unchecked or (not self.incomplete and not self.blocked):
-            lines += unchecked_lines(self.unchecked)
+        if self.disabled or self.unchecked or (not self.incomplete and not self.blocked):
+            lines += unchecked_lines(self.unchecked, disabled=self.disabled)
         elif self.incomplete:
             lines.append("Result: incomplete. Some text was not checked; see the run's record.")
         if self.run is not None:
@@ -840,13 +843,15 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
     """`verification.md`: what was checked, the verdicts, and the limits of the check."""
     ledger = read_ledger(project)
     lines = ["# Verification", ""]
-    if result.disabled:
+    if result.disabled and result.command == "utux verify":
         lines += [
             "**Verification disabled.** `verification.enabled` is false in utux.yaml, so no",
             "claim was checked. The switch is recorded as a `setting_changed` event.",
             "",
         ]
         return "\n".join(lines)
+    if result.disabled:
+        lines += [f"**{DISABLED_LEAD}**{DISABLED_NOTICE.removeprefix(DISABLED_LEAD)}", ""]
     what = result.document or RESULTS_TEXT
     run = f" (run {result.run.run_id})" if result.run is not None else ""
     lines += [
@@ -889,6 +894,15 @@ def render_report(project: Path, result: VerifyResult, *, checked_at: str) -> st
         for key in bibliography.metadata_only:
             lines.append(f"- `{key}`: metadata only, no text may be stored (no_text)")
         lines.append("")
+    if result.departures:
+        lines += [
+            "## Departures from the plan",
+            "",
+            "The analyst reported these. No code checked them.",
+            "",
+            *(f"- {departure}" for departure in result.departures),
+            "",
+        ]
     literature = [e for e in ledger.values() if e.type is ClaimType.LITERATURE]
     if literature:
         lines += ["## Literature claims", ""]

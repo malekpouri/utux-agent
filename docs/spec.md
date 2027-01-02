@@ -311,6 +311,7 @@ oversight:
     experiment_plan: true
 verification:
   enabled: true
+  allow_disabled_in_auto: false
 ai_disclosure:
   draft: true
 resources:
@@ -358,7 +359,7 @@ Every stage output has a metadata sidecar, so the system always knows what an ou
 
 ### Claim ledger
 
-One line per atomic scientific claim. The writer may only use claims whose status is `verified`, or other claims that the user has explicitly accepted at a gate.
+One line per atomic scientific claim. The writer may only use claims whose status is `verified`, or other claims that the user has explicitly accepted at a gate. The one exception is a manuscript written with verification off ([Verification toggle](#verification-toggle)): it may hold the cited sentences of `literature.md` as they stand, which the ledger keeps as `unverified` with the reason `verification_disabled`, each with its attribution and the words "(not checked)" (amended 1 Jan 2027, M3-11).
 
 ```json
 {"schema_version": 1, "id": "C017", "type": "result", "kind": "quantitative",
@@ -521,7 +522,7 @@ Scientific reliability is the core of the design and of the evaluation, not an a
    4. Check conditions, limitations and scope: dataset, metric, population and experimental setting.
    5. Have a second model from a different family assess the claim independently. Disagreement sets the status to `insufficient_evidence` and flags the claim at the human gate.
    6. Record status, confidence and which text was checked in the claim ledger.
-3. **Numeric traceability.** A deterministic checker matches every number in the manuscript to its source by source type (section 7). For computed results it compares metric, dataset, model, split and unit as well as the value, so 0.95 accuracy cannot stand in for 0.95 AUC, and a relative change cannot stand in for an absolute one. A number in the manuscript must report its record's value, rounded: it must equal the value at the precision shown, and a mismatch blocks the manuscript. The record's tolerance is not used here; it is for comparing a rerun with the record (section 7, reproducibility), and does not alone decide how many digits a text shows: when rounding makes related numbers disagree, such as two means and their difference, each of them is shown with more decimals until they agree (maintainer, 2026-12-30). A verified result claim has confidence high; any other result claim has low. A derived claim is verified only if every parent claim is verified and code confirms its inference from the fixed list of section 7, and its confidence is the lowest confidence among its parents.
+3. **Numeric traceability.** A deterministic checker matches every number in the manuscript to its source by source type (section 7). For computed results it compares metric, dataset, model, split and unit as well as the value, so 0.95 accuracy cannot stand in for 0.95 AUC, and a relative change cannot stand in for an absolute one. A number in the manuscript must report its record's value, rounded: it must equal the value at the precision shown, and a mismatch blocks the manuscript. The record's tolerance is not used here; it is for comparing a rerun with the record (section 7, reproducibility), and does not alone decide how many digits a text shows: a value shows at most one decimal more than its tolerance gives, and has one rounding in the whole manuscript. The added decimal is used when rounding makes related numbers disagree, such as two means and their difference; if they still do not add up, the text says once: "Differences are computed before rounding." (maintainer, 2027-01-01). Two values that differ beyond their tolerances are never shown as equal. A verified result claim has confidence high; any other result claim has low. A derived claim is verified only if every parent claim is verified and code confirms its inference from the fixed list of section 7, and its confidence is the lowest confidence among its parents.
 4. **Internal consistency.** The same quantity must agree across text, tables and figures. All three are generated from the same result record, and the checker confirms it.
 
 The results are written to `verification.md` and attached to every output.
@@ -529,6 +530,24 @@ The results are written to `verification.md` and attached to every output.
 ### Verification toggle
 
 Verification is on by default and can be switched off in `utux.yaml`. Switching it off is logged as a `setting_changed` event, and the output carries a visible `verification disabled` note in `verification.md`. The audit trail cannot be switched off.
+
+With verification off (amended 1 Jan 2027, M3-11):
+
+- **In auto mode `utux run` refuses to start**, before any model call, unless `verification.allow_disabled_in_auto` is true. Other commands work, and `utux validate` warns.
+- **Still checked:** that each reference exists, whether it is retracted, and our own numbers against their result records. None of these needs a model. A sentence whose reference fails is not used.
+- **Not checked:** whether a source supports a sentence. No model reads the sentences, and none becomes `verified`.
+- **The manuscript says so on its first page,** under the title: "**Verification disabled.** The statements from the literature in this document were not checked against their sources. Only the existence of the references and the numbers from our own results were checked." `verification.md` and the final gate say the same. It holds no linking text, because no step could check it.
+- **Switched on again,** the sentences are checked as usual.
+
+### Methods, abstract, title and figures
+
+Added 1 Jan 2027 (M3-11). Code builds these parts of a manuscript:
+
+- **Methods** has two labelled parts. "Planned procedure" is the approved `method.md` word for word, with its version and who approved it, or that nobody did. "What was run" is fixed sentences from the run manifest and the sidecars; what they do not record is said to be not recorded, and is never taken from the plan. A seed found in the code is labelled as such. Methods says that code confirmed only which plan the script was built from and that every planned measure has a record.
+- **Departures.** A departure from the plan that the analyst reports goes back to the implementation. One that remains at the retry cap does not pause the run: it is listed in `results.md`, `verification.md` and Methods, and a person decides at the final gate.
+- **The abstract** holds only sentences that stand in the body, and no linking text. One that states a result holds every comparison and the scope.
+- **The title** is the person's question if it has at most 20 words and none that states a finding or compares, else the idea's title under the same rule, else one that code builds from the models and the dataset.
+- **Figures** are only PNG files among the outputs of that execution, with the recorded hash. The caption, by code, says that the picture was not checked.
 
 ### Deferred
 

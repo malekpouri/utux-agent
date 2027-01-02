@@ -30,7 +30,7 @@ from utux.schemas.claim_ledger import (
     HumanReview,
 )
 from utux.schemas.event import HUMAN_REVIEW, EventStatus, EventType, NewEvent
-from utux.verification.support import read_ledger, write_ledger
+from utux.verification.support import read_ledger, reasons_text, write_ledger
 from utux.workspace.layout import EVENT_LOG_FILE
 from utux.workspace.staleness import detect_edits
 from utux.workspace.writer import writing_command
@@ -55,7 +55,8 @@ def review_claim(
 
     Raises:
         ClaimReviewError: The claim is not in the ledger, the person's id is
-            not a valid id, or the decision needs evidence and there is none.
+            not a valid id, the decision needs evidence and there is none, or
+            it is a verdict on a claim that no check has read.
         ProjectLockedError: Another command holds the project lock.
     """
     person = person.strip().lower()
@@ -74,6 +75,11 @@ def review_claim(
             raise ClaimReviewError(
                 f"{claim_id} has no evidence in the ledger, so it cannot be {decision.value}; "
                 "decide unverified or insufficient_evidence, or cite a source with a text"
+            )
+        if decision is not ClaimStatus.UNVERIFIED and entry.check_id is None:
+            raise ClaimReviewError(
+                f"{claim_id} was never checked ({reasons_text(entry)}), so it cannot be "
+                f"{decision.value}; check it first, with verification.enabled true"
             )
         if entry.human is not None:
             machine_status = entry.human.machine_status

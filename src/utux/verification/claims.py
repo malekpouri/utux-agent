@@ -53,6 +53,7 @@ INVALID_STRUCTURED_OUTPUT = "invalid_structured_output"
 TIMEOUT_SECONDS = 120.0
 
 # A Pandoc citation key after `@`, not preceded by a letter, digit or `@`.
+_LIST_MARK = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _CITATION_GROUP = re.compile(r"\[[^\[\]]*@[^\[\]]*\]")
 _KEY = re.compile(r"(?<![\w@])@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*[\w])")
 _FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
@@ -298,6 +299,26 @@ def _cited_sentences(text: str) -> list[tuple[int, int, set[str]]]:
         else:
             sentences.append((begin, end, keys))
     return sentences
+
+
+def cited_sentences(unit: TextUnit) -> list[tuple[int, int, str, tuple[str, ...]]]:
+    """Each sentence of a unit that cites a work: its span in the file, its words and its keys.
+
+    The words are as they stand, without the list mark and the bracketed
+    citations. A key that is part of the sentence, as in "@doe2020 found", stays.
+    """
+    found = []
+    for begin, end, keys in _cited_sentences(unit.text):
+        if not keys:
+            continue
+        words = _LIST_MARK.sub("", unit.text[begin:end])
+        text = " ".join(_CITATION_GROUP.sub(" ", words).split())
+        text = re.sub(r"\s+(?=[.,;:!?)])", "", text)
+        ordered = tuple(k for k, _, _ in citation_keys(unit.text[begin:end]) if k in keys)
+        if re.search(r"\w", text):
+            span = (unit.start + begin, unit.start + end)
+            found.append((*span, text, ordered or tuple(sorted(keys))))
+    return found
 
 
 def _check(unit: TextUnit, cited: set[str], answer: _Answer, first: int) -> Extraction:

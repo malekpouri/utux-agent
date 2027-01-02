@@ -47,6 +47,7 @@ from pydantic import BaseModel, ValidationError
 
 from utux.budget.accounting import project_cost_report, remaining, usd
 from utux.core.agents import (
+    METRIC_LINE,
     AnalysisOutput,
     CodeOutput,
     MethodPlan,
@@ -56,7 +57,9 @@ from utux.core.agents import (
     check_done,
     check_relations,
     check_results,
+    departures_in,
     load_prompt,
+    named_metrics,
     render_method,
     render_results,
     unwrap_code_fence,
@@ -68,6 +71,7 @@ from utux.core.findings import (
 )
 from utux.core.findings import (
     HARDCODED_METRIC,
+    METHOD_DEPARTURE,
     METRIC_MISSING,
     NO_FINDING,
     REJECTED_AT_GATE,
@@ -242,6 +246,7 @@ from utux.verification.numeric import NumericCheck, check_numbers
 from utux.verification.support import (
     VerificationRun,
     drop_statements,
+    enter_unchecked,
     past_reviews,
     read_ledger,
     resolve_routing,
@@ -1926,6 +1931,8 @@ def _analysis(
         check_done(answer.done, records)
         check_analysis_text(answer.text, ids)
         check_relations(answer.answer, ids)
+        for departure in answer.departures:
+            check_analysis_text(departure, set())
 
     output = _ask(
         context,
@@ -2130,11 +2137,12 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
             disabled=not enabled,
             command="utux run",
             unchecked=unchecked(project),
+            departures=departures_in(results),
         )
         text = render_report(project, result, checked_at=checked_at)
         atomic_write_text(project / REPORT_FILE, text)
 
-    if enabled and wrong:
+    if wrong:
         check_result_claims(project, RESULTS_TEXT, results, numeric, every, log, checked_at)
         report()
         first = wrong[0]
@@ -2144,49 +2152,45 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
             "continue the run, or run the experiment stage again"
         )
     related, refused = _relations(context, records)
-    conclusions = render_conclusions(related, refused, limits)
-    run: VerificationRun | None = None
-    bibliography: Bibliography | None = None
-    checks: tuple[NumericCheck, ...] = (numeric,)
-    if enabled:
-        # A comparison in results.md may rest on a relation of either file.
-        relations = stated_relations(conclusions, every) | stated_relations(results, every)
-        checker = ScopeChecker(project, context.config, caller, limits, relations.keys())
-        numeric = check_numbers(results, RESULTS_TEXT, every, relations, scope=records)
-        drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every, relations, scope=records)
-        checks = (numeric, drawn)
-        own = check_result_claims(
-            project,
-            CONCLUSIONS_FILE,
-            conclusions,
-            drawn,
-            every,
-            log,
-            checked_at,
-            checker.of_record,
-        )
-        # After the conclusions: a sentence that stands in both is one claim.
-        check_result_claims(
-            project, RESULTS_TEXT, results, numeric, every, log, checked_at, checker.of_result
-        )
-        check_derived_claims(
-            project,
-            results_text=results,
-            conclusions=conclusions,
-            related=related,
-            result_claims=own,
-            checker=checker,
-            log=log,
-            checked_at=checked_at,
-        )
-        run, bibliography = _check_statements(context, caller)
+    conclusions = render_conclusions(related, refused, limits, records)
+    # A comparison in results.md may rest on a relation of either file.
+    relations = stated_relations(conclusions, every) | stated_relations(results, every)
+    checker = ScopeChecker(project, context.config, caller, limits, relations.keys())
+    numeric = check_numbers(results, RESULTS_TEXT, every, relations, scope=records)
+    drawn = check_numbers(conclusions, CONCLUSIONS_FILE, every, relations, scope=records)
+    checks = (numeric, drawn)
+    own = check_result_claims(
+        project,
+        CONCLUSIONS_FILE,
+        conclusions,
+        drawn,
+        every,
+        log,
+        checked_at,
+        checker.of_record,
+    )
+    # After the conclusions: a sentence that stands in both is one claim.
+    check_result_claims(
+        project, RESULTS_TEXT, results, numeric, every, log, checked_at, checker.of_result
+    )
+    check_derived_claims(
+        project,
+        results_text=results,
+        conclusions=conclusions,
+        related=related,
+        result_claims=own,
+        checker=checker,
+        log=log,
+        checked_at=checked_at,
+    )
+    run, bibliography = _check_statements(context, caller)
     report(run, bibliography, checks)
     if context.services.claims_shown is not None:
         shown = [
-            *unchecked_lines(unchecked(project)),
+            *unchecked_lines(unchecked(project), disabled=not enabled),
             *claims_text(read_ledger(project), past_reviews(project)),
         ]
-        context.services.claims_shown(shown if enabled else [])
+        context.services.claims_shown(shown)
     atomic_write_text(staging.path(LIMITS_FILE), limits.to_json())
     atomic_write_text(staging.path(CONCLUSIONS_FILE), conclusions)
     built_from = tuple(i for path in inputs for i in _current_id(project, path))
@@ -2215,7 +2219,9 @@ def _check_statements(
     if not units:
         drop_statements(project, (LITERATURE_FILE, RESULTS_TEXT))
         return None, None
-    _show_check_estimate(context, units)
+    enabled = context.config.verification.enabled
+    if enabled:
+        _show_check_estimate(context, units)
     references = project / REFERENCES_FILE
     entries = (
         parse_bibtex(references.read_text(encoding="utf-8"), REFERENCES_FILE)
@@ -2223,6 +2229,16 @@ def _check_statements(
         else ()
     )
     bibliography = gather_sources(project, entries, context.services.literature, log=context.log)
+    if not enabled:
+        enter_unchecked(
+            project,
+            units,
+            bibliography.citations,
+            failed_references=bibliography.failed,
+            retracted_sources=bibliography.retracted_sources,
+            files=(LITERATURE_FILE, RESULTS_TEXT),
+        )
+        return None, bibliography
     run = verify_units(
         project,
         units,
@@ -2353,24 +2369,9 @@ _ROUTE_FOR = {
     RUN_FAILED: "implementation",
     HARDCODED_METRIC: "implementation",
     METRIC_MISSING: "methodology",
+    METHOD_DEPARTURE: "implementation",
 }
-_METRIC_LINE = re.compile(r"^- metric: ([A-Za-z0-9][A-Za-z0-9_.-]*)$")
 _LOOKS_LIKE_METRIC_LINE = re.compile(r"^\s*[-*+]?\s*metric\b", flags=re.IGNORECASE)
-
-
-def named_metrics(method: str) -> set[str]:
-    """The metrics a method names.
-
-    A metric is named on a line of exactly this form: `- metric: <name>`,
-    the hyphen at the start of the line, one space on each side of
-    `metric:`, and a name of letters, digits, `_`, `.` and `-` that starts
-    with a letter or digit, with nothing after it.
-    """
-    return {
-        found.group(1)
-        for line in method.splitlines()
-        if (found := _METRIC_LINE.fullmatch(line)) is not None
-    }
 
 
 def check_method(method: str) -> None:
@@ -2381,7 +2382,7 @@ def check_method(method: str) -> None:
             metric line but is not of the exact form.
     """
     for number, line in enumerate(method.splitlines(), start=1):
-        if _LOOKS_LIKE_METRIC_LINE.match(line) and _METRIC_LINE.fullmatch(line) is None:
+        if _LOOKS_LIKE_METRIC_LINE.match(line) and METRIC_LINE.fullmatch(line) is None:
             raise MethodFormatError(
                 f"method.md, line {number}: {line!r} is not a metric line of the form "
                 "'- metric: <name>'; correct method.md and run utux run again"
@@ -2417,6 +2418,9 @@ def _finding(context: _Context, state: RunState) -> tuple[str, str]:
         return METRIC_MISSING, (
             f"method.md names {', '.join(missing)}, and run {run} reported no such metric"
         )
+    departures = departures_in((project / RESULTS_TEXT).read_text(encoding="utf-8"))
+    if departures:
+        return METHOD_DEPARTURE, "; ".join(departures)
     return NO_FINDING, ""
 
 
@@ -2480,6 +2484,11 @@ def _route_back(
 def _check(context: _Context) -> Callable[[RunState], RunState]:
     def run_check(state: RunState) -> RunState:
         finding, evidence = _finding(context, state)
+        if finding == METHOD_DEPARTURE:
+            routes, raises = _routes_so_far(context, Stage.IMPLEMENTATION.value)
+            if routes >= context.config.workflow.retry_cap + raises:
+                # It is listed in results.md, and a person decides at the gate.
+                finding = NO_FINDING
         if finding == NO_FINDING:
             return {"route_to": LEDGER_NODE, "finding": NO_FINDING}
         to = _ROUTE_FOR[finding]
@@ -3106,6 +3115,20 @@ def _check_literature(
         )
 
 
+def _check_switch(config: ProjectConfig) -> None:
+    """Refuse a run that no person watches and that checks no statement, unless allowed.
+
+    Raises:
+        RunRefusedError: Auto mode, verification off, and not allowed.
+    """
+    if config.refuses_auto_run:
+        raise RunRefusedError(
+            "verification is off in auto mode, so no person and no check would read the "
+            "statements from the literature; set verification.enabled to true, or "
+            "verification.allow_disabled_in_auto to true to run without it"
+        )
+
+
 def _check_verifiers(project: Path, start: RunStart, to_stage: Stage | None) -> None:
     """Refuse a run whose statements could not be checked at its end, before it costs anything.
 
@@ -3130,6 +3153,7 @@ def _plan_start(
     person: str | None,
 ) -> RunStart:
     """Where the run starts, once every file it needs is known to be usable."""
+    _check_switch(load_project_config(project / CONFIG_FILE))
     start = plan_start(
         project,
         list(EventLog(project / EVENT_LOG_FILE)),
@@ -3463,6 +3487,7 @@ def resume_workflow(
         run_id = max(matching, key=lambda thread: int(thread.removeprefix("e-")))
         commits = bool(started[run_id].data["commits"])
         context = _context(project, services, run_id, commits)
+        _check_switch(context.config)
         with _saver(project) as saver:
             app = _graph(context, saver)
             with _readable():

@@ -129,8 +129,9 @@ reach an external provider. Remove them when they are no longer needed.
   becomes `<value> <unit> [R0001]` from that record
   ([How values are shown](#how-values-are-shown)). A dimensionless unit
   (`score`, `ratio`, `fraction`, `dimensionless`, `count`, `1`) is not shown.
-  It has four sections: what was done, whose number of folds must be that of
-  the records; the findings; the answer to the question, which code writes
+  It has these sections: what was done, whose number of folds must be that of
+  the records; the departures from the plan that the analyst reports, if any;
+  the findings; the answer to the question, which code writes
   from the relations the analyst proposes; and the scope, which code writes
   from the records. The record in
   `results.jsonl` keeps the full value. The analyst writes no unit words:
@@ -155,8 +156,12 @@ decimals (0.005 gives two, 0.0001 four, never more than four), and a
 tolerance of 0 gives four significant digits. A whole number with tolerance 0
 is shown without decimals, such as `5 folds`. When rounding makes related
 numbers disagree, such as two means and their difference, all of them get one
-more decimal until they agree. Two values that differ beyond their tolerances
-are never shown as equal.
+more decimal, and never more, because further digits would claim a precision
+that the tolerance denies (maintainer, 2027-01-01). If they still do not add
+up, `results.md` and `conclusions.md` each say once: "Differences are computed
+before rounding." For example, with tolerance 0.005: 0.974, 0.917 and a
+difference of 0.056. Two values that differ beyond their tolerances are never
+shown as equal, so they get the decimals that tell them apart.
 
 ## Stage 1: ideation
 
@@ -447,6 +452,17 @@ event. The stage that runs again gets the finding and the evidence, and the
 implementer also the code of the previous attempt, with the instruction to make
 the smallest change that corrects it.
 
+### A departure from the plan
+
+The analyst compares the code with `method.md` and lists where they differ
+(`departures`, prompt `analyst@7`). No code checks the list. A departure is the
+finding `method_departure` and goes back to `implementation`, like the others.
+At the retry cap it does not pause the run: it stays listed in `results.md` and
+`verification.md`, and a person decides at the final gate (M3-14).
+
+Each route back repeats the implementation, the experiment and the analysis, so
+a departure that cannot be corrected costs them up to `workflow.retry_cap` times.
+
 ### A metric written into the code
 
 The check parses the code and never runs it. A number in the code is a finding
@@ -559,6 +575,29 @@ checked again, and a person's review of it stays.
 
 When the models of S3 and S5 share a family, a run that would check
 statements is refused before its first call (ADR-0021).
+
+### Verification off
+
+With `verification.enabled: false` no step asks a model whether a source
+supports a sentence, and no estimate is shown for it. In auto mode the run is
+refused before any call unless `verification.allow_disabled_in_auto` is true.
+
+- The references are still looked up, and a number that differs from its record
+  still stops the run.
+- Each cited sentence of `literature.md` and `results.md` enters the ledger as
+  it stands, `unverified` with `verification_disabled`. One whose reference
+  failed or is retracted has that reason instead, and is not used. Such a
+  sentence cannot be accepted with `utux review`, because nothing read it.
+- Earlier claims of those files are replaced. A person's review is kept in
+  `verification/reviews.jsonl`.
+- The sentences that code writes from the records are checked as usual. One of
+  the analyst's own whose scope only a model can judge is `unverified` with
+  `scope_not_checked`.
+- `verification.md` starts with "**Verification disabled.**".
+
+`utux verify` checks nothing while verification is off, and its
+`verification.md` says so. With verification on again, the next `utux run` or
+`utux verify` checks the sentences.
 
 ## Checkpoints
 

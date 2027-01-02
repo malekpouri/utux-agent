@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from utux.budget.accounting import CostReport, project_cost_report
-from utux.core.findings import AFTER_ANALYSIS, REJECTED_AT_GATE, route_text
+from utux.core.findings import AFTER_ANALYSIS, METHOD_DEPARTURE, REJECTED_AT_GATE, route_text
 from utux.core.literature import novelty_text
 from utux.core.workflow import (
     APPROVALS_DIRECTORY,
@@ -250,7 +250,7 @@ def _route_backs(own: list[Event], finished: bool) -> tuple[str, ...]:
 def _resolution(route: Event, later: list[Event], finished: bool) -> str | None:
     """What ended a route back, from the events after it, or None while nothing did."""
     finding = route.data.get("finding")
-    if finding in AFTER_ANALYSIS:
+    if finding in AFTER_ANALYSIS or finding == METHOD_DEPARTURE:
         # The run ends only when the check after the analysis finds nothing,
         # and what it checked is the last execution.
         runs = [
@@ -258,7 +258,12 @@ def _resolution(route: Event, later: list[Event], finished: bool) -> str | None:
             for e in later
             if e.type is EventType.CODE_EXECUTION and e.status is EventStatus.OK
         ]
-        return f"run {runs[-1]} passed the check" if finished and runs else None
+        if not finished or not runs:
+            return None
+        if finding == METHOD_DEPARTURE:
+            # It does not stop the run, so the last execution may still depart.
+            return f"run {runs[-1]} is used; results.md lists any departure that remains"
+        return f"run {runs[-1]} passed the check"
     if finding == REJECTED_AT_GATE:
         # The gate of the stage that ran again asked about its new version.
         asked = {

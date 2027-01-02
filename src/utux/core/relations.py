@@ -18,11 +18,13 @@ template says "significant", "better" or "outperforms".
   counts cover. For counts of folds of a k-fold split they must cover all k.
 
 **Shown values.** A value has the decimals its tolerance implies, at most
-four, or four significant digits for a small one. When rounding makes related
-numbers disagree, all of them get one more decimal, until they agree: a
-difference must be the difference of the numbers shown, and two values that
-differ beyond their tolerances must not look equal. A whole number whose
-tolerance is 0, such as a count, is shown without decimals.
+four, or four significant digits for a small one. When a difference is not the
+difference of the numbers shown, all three get one more decimal, and never
+more: further digits would claim a precision that the tolerance denies
+(maintainer, 2027-01-01). If they still do not add up, `ROUNDING_NOTE` says
+why, once. Only two values that differ beyond their tolerances and would look
+equal get the decimals that tell them apart. A whole number whose tolerance is
+0, such as a count, is shown without decimals.
 """
 
 import math
@@ -45,6 +47,9 @@ DIMENSIONLESS_UNITS = frozenset({"score", "ratio", "fraction", "dimensionless", 
 MAX_DECIMALS = 4
 """The most decimals a tolerance alone gives a value of 0.001 or more."""
 MAX_ADDED = 8
+"""The most decimals added to tell two values apart that must not look equal."""
+ROUNDING_NOTE = "Differences are computed before rounding."
+"""What a text says once when a difference is not that of the numbers it shows."""
 _SPREAD = frozenset({"std", "sd", "stdev", "se", "sem", "var", "variance", "deviation", "error"})
 _FOLDS = re.compile(r"^(?:cv[-_ ]?(\d+)|(\d+)[-_ ]?fold(?:[-_ ]cv)?)$", flags=re.IGNORECASE)
 
@@ -81,6 +86,10 @@ def _beyond_tolerance(first: ResultRecord, second: ResultRecord) -> bool:
     return abs(first.value - second.value) > first.tolerance + second.tolerance
 
 
+def _adds_up(first: str, second: str, third: str) -> bool:
+    return Decimal(first) - Decimal(second) == Decimal(third)
+
+
 def shown_values(records: Sequence[ResultRecord]) -> dict[str, str]:
     """Each record's value as a text shows it, by record id."""
     decimals = {r.id: _decimals(r) for r in records if not _is_whole(r)}
@@ -99,22 +108,35 @@ def shown_values(records: Sequence[ResultRecord]) -> dict[str, str]:
         if group[2].value != 0 and _same_setting(group) and _is_difference(*group)
     ]
     pairs = [p for p in combinations(measured, 2) if _same_setting(p) and _beyond_tolerance(*p)]
-    limit = {i: n + MAX_ADDED for i, n in decimals.items()}
+    own = dict(decimals)
     changed = True
     while changed:
         changed = False
         for group in [*differences, *pairs]:
-            values = [Decimal(shown(r)) for r in group]
+            values = [shown(r) for r in group]
             level = max(decimals[r.id] for r in group)
             if len(group) == 3:
-                agree = values[0] - values[1] == values[2]
+                agree, added = _adds_up(*values), 1
             else:
-                agree = values[0] != values[1]
-            if agree or any(level + 1 > limit[r.id] for r in group):
+                agree, added = Decimal(values[0]) != Decimal(values[1]), MAX_ADDED
+            if agree or any(level + 1 > own[r.id] + added for r in group):
                 continue
             decimals |= {r.id: level + 1 for r in group}
             changed = True
     return {r.id: shown(r) for r in records}
+
+
+def rounding_note(related: Sequence["Related"], records: Sequence[ResultRecord]) -> str | None:
+    """`ROUNDING_NOTE` if a stated difference is not that of the numbers shown, else None."""
+    by_id = {r.id: r for r in records}
+    shown = shown_values(records)
+    for relation in related:
+        if relation.kind is not RelationKind.DIFFERENCE:
+            continue
+        group = [by_id[i] for i in relation.records]
+        if _is_difference(*group) and not _adds_up(*(shown[r.id] for r in group)):
+            return ROUNDING_NOTE
+    return None
 
 
 def value_text(record: ResultRecord, shown: Mapping[str, str]) -> str:
