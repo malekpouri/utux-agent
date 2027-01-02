@@ -303,7 +303,7 @@ def test_a_finished_project_enters_at_the_writing_stage(project: Path) -> None:
     assert derived.status is ClaimStatus.VERIFIED
     status = project_status(project)
     assert status.run is not None
-    assert (status.run.state.value, status.run.node) == ("finished", "ledger")
+    assert (status.run.state.value, status.run.node) == ("finished", "manuscript")
 
 
 def test_to_experiment_stops_before_the_ledger_and_the_next_run_goes_on(project: Path) -> None:

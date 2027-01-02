@@ -74,14 +74,15 @@ at its default tier unless `models.roles` moves it:
 | `methodologist` | `strong` | yes |
 | `implementer` | `standard` | yes |
 | `analyst` | `standard` | yes |
+| `writer` | `standard` | yes |
 | `verifier_s1`, `verifier_s2` | `light` | no |
 | `verifier_s3`, `verifier_s4` | `standard` | no |
 | `verifier_s5` | `strong` | no |
 
 A rejected answer of a role that escalates is asked again one tier up; the
 verifier roles keep their re-ask at the same tier (ADR-0025,
-[Escalation](run.md#escalation)). Later roles, such as the writer and the
-reviewer, join the registry in the tasks that add them.
+[Escalation](run.md#escalation)). The reviewer
+joins the registry in the task that adds it.
 
 ## The models of each profile
 

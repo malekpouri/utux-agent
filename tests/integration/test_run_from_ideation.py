@@ -30,6 +30,7 @@ from workflow_scripts import (
     Reply,
     configure_models,
     plan,
+    sentences,
     services,
     switch_gates_off,
 )
@@ -63,6 +64,7 @@ NODES = [
     "experiment",
     "analysis",
     "ledger",
+    "manuscript",
 ]
 PASSED = ScriptedRun(stdout=b"synthetic\n", files={"metrics.json": METRICS})
 FAILED = ScriptedRun(exit_status=1, stderr=b"synthetic failure\n")
@@ -303,7 +305,9 @@ def _made(project: Path) -> dict[str, str]:
     sidecars = [
         load_artifact_metadata(p) for p in sorted((project / ".utux" / "meta").glob("*.json"))
     ]
-    made = {s.path: s.content_hash for s in sidecars if s.path != SEARCH_FILE}
+    # Methods states the times of its own run; `sentences` compares the manuscript.
+    left_out = (SEARCH_FILE, "paper/manuscript.md")
+    made = {s.path: s.content_hash for s in sidecars if s.path not in left_out}
     literature = (project / "literature.md").read_text(encoding="utf-8")
     text, times = re.subn(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "TIME", literature)
     assert times
@@ -350,6 +354,7 @@ def test_check_1_a_run_killed_in_stage_1_or_2_resumes_with_the_same_results(
     assert _ended(project) == NODES
     assert len(_events(project, EventType.RUN_STARTED)) == 1
     assert _made(project) == _made(whole)
+    assert sentences(project) == sentences(whole)
     results = [(p / "results.jsonl").read_text(encoding="utf-8") for p in (project, whole)]
     values = [[json.loads(line)["value"] for line in text.splitlines()] for text in results]
     assert values[0] == values[1] == [0.97]

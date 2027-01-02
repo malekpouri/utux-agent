@@ -121,12 +121,14 @@ class VerifierSteps:
     `scope_outages` is how many calls of S4 fail as an unavailable model. S4
     calls a claim that holds one of the words `broader` broader than what it
     is compared with. The steps asked are kept in `asked`, and the claims S4
-    was given in `scoped`. With `reworded`, S1 words every claim another way.
+    was given in `scoped`. S1 finds no claim in the texts `states_nothing`.
+    With `reworded`, S1 words every claim another way.
     """
 
     def __init__(self) -> None:
         self.broader: tuple[str, ...] = ()
         self.invalid_scope = False
+        self.states_nothing: tuple[str, ...] = ()
         self.unreadable: tuple[str, ...] = ()
         self.scope_outages = 0
         self.reworded = False
@@ -163,6 +165,8 @@ class VerifierSteps:
 
     def _claims(self, user: str) -> object:
         unit = user.split("<text_unit>\n", 1)[1].split("\n</text_unit>", 1)[0]
+        if unit in self.states_nothing:
+            return {"claims": []}
         text = unit.split(" [@", 1)[0].removeprefix("- ")
         keys = list(dict.fromkeys(re.findall(r"@([\w:-]+)", unit)))
         excerpt = "Invented words" if any(w in unit for w in self.unreadable) else text
@@ -192,6 +196,28 @@ class VerifierSteps:
         }
 
 
+def sentences(project: Path) -> list[str]:
+    """The sentences and the table rows of the manuscript.
+
+    Two runs give the same ones. The rest of the file states the times and the
+    commit of its own run, in Methods, so its hash differs.
+    """
+    text = (project / "paper" / "manuscript.md").read_text(encoding="utf-8")
+    return [line for line in text.splitlines() if "<!-- " in line]
+
+
+def every_claim(request: str) -> dict[str, object]:
+    """A draft that places every claim of the writer's request, and no linking text."""
+    found: dict[str, list[dict[str, str]]] = {"background": [], "results": []}
+    place = ""
+    for line in request.splitlines():
+        if line.startswith("## "):
+            place = "background" if "literature" in line else "results" if "results" in line else ""
+        elif place and (claim := re.match(r"- (C\d+): ", line)):
+            found[place].append({"claim": claim.group(1)})
+    return {"sections": [{"section": s, "paragraphs": [b]} for s, b in found.items() if b]}
+
+
 class RoleScriptedProvider:
     """A scripted `ModelProvider` that answers each role from its own replies.
 
@@ -199,7 +225,7 @@ class RoleScriptedProvider:
     prompt's `# Role:` line. A plan (a dict) answers the methodologist, a
     string answers the implementer as code, and `Raw` answers its role as
     given. Unless replies are given for it, the analyst refers to the first
-    result id its request lists.
+    result id its request lists, and the writer places every claim it is given.
     """
 
     def __init__(self, replies: Sequence[Reply], *, cost_usd: float = 0.0) -> None:
@@ -216,6 +242,7 @@ class RoleScriptedProvider:
                 "implementer",
                 "analyst",
                 "analyst_relations",
+                "writer",
             )
         }
         for reply in replies:
@@ -257,6 +284,8 @@ class RoleScriptedProvider:
                 content = json.dumps({"done": DONE, "text": text, "answer": [], "departures": []})
             elif role == "analyst_relations":
                 content = json.dumps({"relations": []})
+            elif role == "writer":
+                content = json.dumps(every_claim(request.messages[-1].content))
             else:
                 raise AssertionError(f"no scripted reply left for the {role}")
         return ModelResponse(

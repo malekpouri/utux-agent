@@ -90,6 +90,12 @@ class _Format(Protocol):
     def figure(self, figure: Figure) -> str: ...
 
 
+def reference_text(work: CitedWork) -> str:
+    """A reference as the Markdown list shows it, without the format's own markup."""
+    url = f" <{work.url}>" if work.url else ""
+    return f"- {work.key}: {attribution([work])}. {_details(work)}{url}"
+
+
 def _details(work: CitedWork) -> str:
     """What a reference's line says after its authors and year."""
     parts = [work.title.rstrip(".") + "."]
@@ -160,6 +166,9 @@ def _body(
 
 
 class _Markdown:
+    def __init__(self, to_project: str) -> None:
+        self.to_project = to_project
+
     def escape(self, text: str) -> str:
         # A number or a sign at the start of a line would begin a list.
         return re.sub(r"^(\d+)([.)])(?=\s|$)", r"\1\\\2", escape_markdown(text))
@@ -197,11 +206,18 @@ class _Markdown:
         )
 
     def figure(self, figure: Figure) -> str:
-        return f"![{self.escape(figure.caption)}](<{figure.path}>)"
+        return f"![{self.escape(figure.caption)}](<{self.to_project}{figure.path}>)"
 
 
 class MarkdownWriter:
-    """Writes `manuscript.md`, with Pandoc citations and a list of references."""
+    """Writes `manuscript.md`, with Pandoc citations and a list of references.
+
+    `to_project` leads from the manuscript's directory to the project's, such
+    as `../`, so that a reader of the file sees the figures.
+    """
+
+    def __init__(self, to_project: str = "") -> None:
+        self._to_project = to_project
 
     def render(
         self,
@@ -213,7 +229,7 @@ class MarkdownWriter:
         """As `Writer.render`."""
         check_manuscript(claims, sections, figures, refs)
         _check_paths(figures)
-        form = _Markdown()
+        form = _Markdown(self._to_project)
         body, sentences, cited = _body(form, MARKDOWN_FILE, claims, sections, figures, refs)
         parts = [f"# {form.escape(sections.title)}", body]
         if cited:

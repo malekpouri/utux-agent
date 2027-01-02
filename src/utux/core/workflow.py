@@ -120,6 +120,18 @@ from utux.core.literature import (
     run_searches,
     work_text,
 )
+from utux.core.manuscript import (
+    LinkingCheck,
+    ManuscriptDraft,
+    Refusal,
+    assemble,
+    choose_title,
+    cited_works,
+    linking_refusal,
+    usable_claims,
+)
+from utux.core.manuscript_check import check_finished
+from utux.core.methods import figures_of, methods_section
 from utux.core.project_claims import (
     CONCLUSIONS_FILE,
     RESULTS_TEXT,
@@ -137,6 +149,15 @@ from utux.core.provenance import (
     seeds_in_code,
 )
 from utux.core.relations import Refused, Related, relate, shown_values, stated_relations
+from utux.core.writers import MarkdownWriter
+from utux.core.writing import (
+    Given,
+    failed_references,
+    linking_names,
+    unknown_ids,
+    with_manuscript,
+    writer_request,
+)
 from utux.errors import (
     AgentOutputError,
     AnswerRejectedError,
@@ -150,7 +171,9 @@ from utux.errors import (
     IdeaNotFeasibleError,
     ImageMismatchError,
     LiteratureSearchError,
+    ManuscriptCheckError,
     MethodFormatError,
+    MethodsError,
     ModelCallRefusedError,
     ModelProviderConfigError,
     NoRunToResumeError,
@@ -173,6 +196,7 @@ from utux.interfaces.model_provider import (
     ModelRequest,
     ModelResponse,
 )
+from utux.interfaces.writer import CitedWork
 from utux.providers.profiles import models_for
 from utux.schemas.approval import (
     ABOUT_A_FILE,
@@ -187,7 +211,8 @@ from utux.schemas.approval import (
     load_approval_response,
 )
 from utux.schemas.artifact_metadata import ArtifactMetadata, ArtifactState
-from utux.schemas.claim_limits import LIMITS_FILE
+from utux.schemas.claim_ledger import ClaimLedgerEntry, Reason
+from utux.schemas.claim_limits import LIMITS_FILE, load_claim_limits
 from utux.schemas.common import Scalar, Stage, Tier
 from utux.schemas.event import Event, EventStatus, EventType, NewEvent
 from utux.schemas.json_io import parse_json
@@ -237,6 +262,7 @@ from utux.verification.claims import (
 )
 from utux.verification.document import text_units
 from utux.verification.existence import (
+    CHECK_NAME,
     BibliographyCheck,
     Reference,
     check_bibliography,
@@ -270,7 +296,14 @@ from utux.workspace import staleness
 from utux.workspace.atomic import atomic_write_text, sync, sync_directories
 from utux.workspace.commits import check_commits, commit_stage, head_commit
 from utux.workspace.hashing import hash_file
-from utux.workspace.layout import CONFIG_FILE, EVENT_LOG_FILE, RESULTS_FILE, TRACES_DIRECTORY
+from utux.workspace.layout import (
+    CLAIM_LEDGER_FILE,
+    CONFIG_FILE,
+    EVENT_LOG_FILE,
+    MANUSCRIPT_FILE,
+    RESULTS_FILE,
+    TRACES_DIRECTORY,
+)
 from utux.workspace.model_cache import ModelCache
 from utux.workspace.model_calls import LoggedModelCaller
 from utux.workspace.results import METRICS_FILE, manifest_outputs, record_run
@@ -281,6 +314,9 @@ from utux.workspace.writer import writing_command
 LEDGER_NODE = "ledger"
 """The claims of the project and their checks, before anything is written (M3-10)."""
 
+MANUSCRIPT_NODE = "manuscript"
+"""The manuscript, from claims, records and figures (M3-12)."""
+
 NODES = (
     "ideation",
     "literature",
@@ -289,6 +325,7 @@ NODES = (
     "experiment",
     "analysis",
     LEDGER_NODE,
+    MANUSCRIPT_NODE,
 )
 """The nodes of the graph that run a stage, in order."""
 
@@ -307,6 +344,7 @@ STAGE_OF = {
     "experiment": Stage.EXPERIMENT,
     "analysis": Stage.EXPERIMENT,
     LEDGER_NODE: Stage.WRITING,
+    MANUSCRIPT_NODE: Stage.WRITING,
 }
 
 SYSTEM_ACTOR = "system:utux"
@@ -562,6 +600,7 @@ def _record_artifact(
         and current.content_hash == content_hash
         and current.input_artifacts == inputs
         and current.created_by == created_by
+        and current.state is ArtifactState.VALID
     ):
         return current.artifact_id
     taken = [
@@ -673,6 +712,8 @@ def _current_inputs(project: Path, node: str, state: RunState) -> dict[str, str 
         paths = ["code/main.py"]
     elif node == LEDGER_NODE:
         paths = _ledger_files(project)
+    elif node == MANUSCRIPT_NODE:
+        paths = _manuscript_files(project)
     else:
         run = state.get("experiment_run")
         paths = [] if run is None else [f"runs/{run}/manifest.json"]
@@ -758,6 +799,7 @@ _ROLES_OF = {
     "implementation": ("implementer",),
     "analysis": ("analyst",),
     LEDGER_NODE: ("analyst",),
+    MANUSCRIPT_NODE: ("writer",),
 }
 """The roles a node asks, in order. In the ideation, the critic is asked about
 each valid answer of the ideator."""
@@ -769,6 +811,9 @@ def _expected_calls(context: _Context, node: str) -> list[tuple[str, int]]:
     if node == LEDGER_NODE:
         # One record has no relation to propose.
         return [("analyst", 1)] if len(_current_records(context.project)) > 1 else []
+    if node == MANUSCRIPT_NODE:
+        # Without a usable claim there is nothing to arrange.
+        return [("writer", 1)] if _writing_parts(context).given.claims else []
     if node != "literature":
         return [(role, 1) for role in roles]
     calls = [("idea_critic", 1)] if _current_idea(context.project) == HYPOTHESIS_FILE else []
@@ -2200,7 +2245,217 @@ def _ledger_step(context: _Context, staging: _Staging) -> tuple[StageRecord, Run
     ]
     outputs = {p: hash_file(staging.path(p)) for p in (LIMITS_FILE, CONCLUSIONS_FILE)}
     record: StageRecord = {"inputs": inputs, "outputs": outputs, "artifacts": artifacts}
+    return record, {}
+
+
+# The manuscript (M3-12)
+
+
+def _manuscript_files(project: Path) -> list[str]:
+    paths = (
+        *_ledger_files(project),
+        CLAIM_LEDGER_FILE,
+        LIMITS_FILE,
+        CONCLUSIONS_FILE,
+        "method.md",
+        "code/main.py",
+    )
+    return [p for p in paths if (project / p).is_file()]
+
+
+@dataclass(frozen=True)
+class _WritingParts:
+    """What a manuscript is built from, read from the project's files."""
+
+    ledger: dict[str, ClaimLedgerEntry]
+    records: list[ResultRecord]
+    works: dict[str, CitedWork]
+    failed: frozenset[str]
+    given: Given
+
+
+def _references_in_run(context: _Context) -> dict[str, bool]:
+    """Each reference that this run's ledger step looked up, and whether it was found.
+
+    The events are read, so that the references are not fetched a second time
+    and a resumed run sees what the ledger step saw.
+    """
+    found: dict[str, bool] = {}
+    inside = False
+    for event in context.log:
+        node = event.data.get("node")
+        if event.type is EventType.STAGE_START:
+            inside = node == LEDGER_NODE and event.run_id == context.run_id
+            if inside:
+                found = {}
+        elif event.type is EventType.STAGE_END:
+            inside = False
+        elif inside and event.data.get("check") == CHECK_NAME:
+            found[str(event.data["reference"])] = event.data.get("outcome") == "exists"
+    return found
+
+
+def _is_stored(project: Path, source_id: str) -> bool:
+    try:
+        read_source(project, source_id)
+    except SourceStoreError:
+        return False
+    return True
+
+
+def _writing_parts(context: _Context) -> _WritingParts:
+    project = context.project
+    ledger = read_ledger(project)
+    records = _current_records(project)
+    limits = load_claim_limits(project / LIMITS_FILE)
+    references = project / REFERENCES_FILE
+    entries = (
+        parse_bibtex(references.read_text(encoding="utf-8"), REFERENCES_FILE)
+        if references.is_file()
+        else ()
+    )
+    citations = {e.key: e.identifier or f"bibtex:{e.key}" for e in entries}
+    stored = frozenset(s for s in citations.values() if _is_stored(project, s))
+    failed = failed_references(citations, _references_in_run(context), stored)
+    works = cited_works(entries, citations, failed)
+    claims = usable_claims(
+        tuple(ledger.values()),
+        records,
+        limits,
+        works,
+        verification_disabled=not context.config.verification.enabled,
+    )
+    run = execution_of_results(project)
+    figures = () if run is None else figures_of(project, run)
+    return _WritingParts(ledger, records, works, failed, Given(claims, limits, figures))
+
+
+def _title(project: Path, records: Sequence[ResultRecord]) -> str:
+    """The title, by `choose_title`, from the person's question or the chosen idea."""
+    question = project / QUESTION_FILE
+    said = None
+    if question.is_file():
+        lines = question.read_text(encoding="utf-8").splitlines()
+        said = " ".join(line for line in lines if not line.startswith("#"))
+    idea = None
+    if _current_idea(project) == IDEA_FILE:
+        found = _CHOSEN_IDEA.search((project / IDEA_FILE).read_text(encoding="utf-8"))
+        idea = None if found is None else found.group(1)
+    return choose_title(said, idea, records)
+
+
+def _draft(context: _Context, parts: _WritingParts) -> ManuscriptDraft:
+    """The order the writer proposes; an id it was not given is asked about once."""
+    if not parts.given.claims:
+        return ManuscriptDraft()
+    rejected = False
+
+    def check(draft: ManuscriptDraft) -> None:
+        nonlocal rejected
+        unknown = unknown_ids(draft, parts.given)
+        if unknown and not rejected:
+            rejected = True
+            raise AnswerRejectedError(
+                "unknown_id", f"these ids were not given to you: {', '.join(unknown)}"
+            )
+
+    return _ask(
+        context,
+        MANUSCRIPT_NODE,
+        "writer",
+        writer_request(
+            parts.given,
+            tuple(parts.works.values()),
+            linking=context.config.verification.enabled,
+        ),
+        ManuscriptDraft,
+        check=check,
+    )
+
+
+def _linking(context: _Context, records: Sequence[ResultRecord]) -> LinkingCheck:
+    """Decides a linking text: the fixed filter, then S1."""
+    caller, names = _ClaimCaller(context), linking_names(records)
+
+    def decide(text: str) -> tuple[Refusal, str] | None:
+        model = resolve_routing(context.config).models["verifier_s1"]
+        limit = _output_limit(context, model)
+        return linking_refusal(text, names, caller, model=model, max_output_tokens=limit)
+
+    return decide
+
+
+def _manuscript(
+    context: _Context, state: RunState, staging: _Staging
+) -> tuple[StageRecord, RunState]:
+    """Write the manuscript from checked parts, and keep it only if the finished text passes."""
+    try:
+        return _manuscript_step(context, staging)
+    except BudgetExhaustedError as error:
+        _pause_for_budget(context, MANUSCRIPT_NODE, error)
+
+
+def _manuscript_step(context: _Context, staging: _Staging) -> tuple[StageRecord, RunState]:
+    project = context.project
+    inputs = {path: hash_file(project / path) for path in _manuscript_files(project)}
+    parts = _writing_parts(context)
+    run = execution_of_results(project)
+    if run is None:
+        raise MethodsError(
+            f"no execution is recorded for {RESULTS_TEXT}, so Methods cannot be written; run the "
+            "experiment stage"
+        )
+    disabled = not context.config.verification.enabled
+    left = [u for u in unchecked(project) if u.reason != Reason.VERIFICATION_DISABLED.value]
+    found = assemble(
+        _draft(context, parts),
+        title=_title(project, parts.records),
+        ledger=tuple(parts.ledger.values()),
+        records=parts.records,
+        limits=parts.given.limits,
+        works=parts.works,
+        figures=parts.given.figures,
+        linking=_linking(context, parts.records),
+        unchecked=len(left),
+        methods=methods_section(project, run, parts.records),
+        verification_disabled=disabled,
+    )
+    rendered = MarkdownWriter(_TO_PROJECT).render(
+        found.claims, found.sections, found.figures, found.works
+    )
+    text = rendered.files[0].text
+    checked = check_finished(
+        text,
+        found,
+        ledger=read_ledger(project),
+        records=_current_records(project),
+        failed_sources=parts.failed,
+        to_project=_TO_PROJECT,
+    )
+    report = (project / REPORT_FILE).read_text(encoding="utf-8")
+    atomic_write_text(
+        project / REPORT_FILE, with_manuscript(report, MANUSCRIPT_FILE, found, checked)
+    )
+    if checked.problems:
+        raise ManuscriptCheckError(
+            f"the finished manuscript failed a check and was not written: {checked.problems[0]} "
+            f"({len(checked.problems)} in all; see {REPORT_FILE})"
+        )
+    atomic_write_text(staging.path(MANUSCRIPT_FILE), text)
+    built_from = tuple(i for path in inputs for i in _current_id(project, path))
+    artifact = _record_artifact(
+        project, staging, "manuscript", MANUSCRIPT_FILE, Stage.WRITING, SYSTEM_ACTOR, built_from
+    )
+    record: StageRecord = {
+        "inputs": inputs,
+        "outputs": {MANUSCRIPT_FILE: hash_file(staging.path(MANUSCRIPT_FILE))},
+        "artifacts": [artifact],
+    }
     return record, {"route_to": END_ROUTE}
+
+
+_TO_PROJECT = "../"
+"""From the manuscript's directory to the project's."""
 
 
 def _check_statements(
@@ -2262,6 +2517,7 @@ _BODIES: dict[str, Callable[[_Context, RunState, _Staging], tuple[StageRecord, R
     "experiment": _experiment,
     "analysis": _analysis,
     LEDGER_NODE: _ledger,
+    MANUSCRIPT_NODE: _manuscript,
 }
 
 
@@ -2914,7 +3170,7 @@ def _graph(context: _Context, saver: SqliteSaver) -> Any:
     for node in NODES:
         graph.add_node(node, _node(context, node))  # type: ignore[call-overload]
     graph.add_edge(START, NODES[0])
-    graph.add_edge(LEDGER_NODE, END)
+    graph.add_edge(MANUSCRIPT_NODE, END)
     graph.add_node(NOVELTY_NODE, _novelty(context))  # type: ignore[call-overload]
     for node in NODES[1:]:
         if node not in ("methodology", LEDGER_NODE):
@@ -2982,7 +3238,7 @@ RUN_STAGES = (
     Stage.EXPERIMENT,
     Stage.WRITING,
 )
-"""The stages `utux run` has, in order. Writing has the claim ledger; M3-12 to M3-14 add to it."""
+"""The stages `utux run` has, in order. Writing has the claim ledger and the manuscript."""
 
 _FIRST_NODE = {
     Stage.IDEATION: "ideation",
@@ -3681,6 +3937,7 @@ _REPLACES = {
     "methodology": "method.md",
     "implementation": "code/main.py",
     "analysis": "results.md",
+    MANUSCRIPT_NODE: MANUSCRIPT_FILE,
 }
 """The file each node replaces; the experiment writes a new directory."""
 

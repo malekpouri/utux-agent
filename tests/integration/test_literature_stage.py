@@ -199,6 +199,7 @@ def test_stage_2_reviews_the_idea_and_the_method_reads_the_review(project: Path)
         "experiment",
         "analysis",
         "ledger",
+        "manuscript",
     ]
     search = _search(project)
     assert (search.idea_artifact, search.verdict, search.score) == (

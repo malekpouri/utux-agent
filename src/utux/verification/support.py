@@ -130,8 +130,14 @@ from utux.verification.record import (
 from utux.verification.scope import SCOPE_PROMPT, assess_scope
 from utux.verification.semantic import AGREEMENT_PROMPT, assess_agreement
 from utux.workspace.atomic import atomic_write_text
-from utux.workspace.layout import CLAIM_LEDGER_FILE, CONFIG_FILE, EVENT_LOG_FILE, REVIEWS_FILE
-from utux.workspace.staleness import unusable_versions
+from utux.workspace.layout import (
+    CLAIM_LEDGER_FILE,
+    CONFIG_FILE,
+    EVENT_LOG_FILE,
+    MANUSCRIPT_FILE,
+    REVIEWS_FILE,
+)
+from utux.workspace.staleness import mark_current_stale, unusable_versions
 
 ROLES = ("verifier_s1", "verifier_s2", "verifier_s3", "verifier_s4", "verifier_s5")
 DEFAULT_TIERS: Mapping[str, Tier] = VERIFIER_TIERS
@@ -768,7 +774,8 @@ def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
 
     A person's review is never deleted (maintainer, 2026-12-30). One that
     the new ledger drops or replaces is first written to `REVIEWS_FILE`, so
-    a crash between the two files loses nothing.
+    a crash between the two files loses nothing. A manuscript written from
+    another verdict or wording is stale (M3-12).
     """
     kept = _kept_reviews(project)
     lost = [
@@ -781,7 +788,15 @@ def write_ledger(project: Path, ledger: Mapping[str, ClaimLedgerEntry]) -> None:
     if lost:
         (project / REVIEWS_FILE).parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(project / REVIEWS_FILE, _lines([*kept, *lost]))
+    changed = _said(read_ledger(project)) != _said(ledger)
     atomic_write_text(project / CLAIM_LEDGER_FILE, _lines(ledger.values()))
+    if changed:
+        mark_current_stale(project, MANUSCRIPT_FILE, CLAIM_LEDGER_FILE)
+
+
+def _said(ledger: Mapping[str, ClaimLedgerEntry]) -> list[tuple[object, ...]]:
+    """What a manuscript takes from the ledger: not when or by which check it was decided."""
+    return [(e.id, e.text, e.status, e.reasons, e.evidence, e.relation) for e in ledger.values()]
 
 
 def _unusable(state: _State, claim: ExtractedClaim) -> tuple[Reason, ...]:

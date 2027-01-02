@@ -515,5 +515,9 @@ class MethodsError(UtuxError):
     """The plan or the code is not the version that the results come from (M3-11)."""
 
 
+class ManuscriptCheckError(UtuxError):
+    """The finished manuscript fails one of the four checks, so it is not kept (M3-12)."""
+
+
 class WriterInputError(UtuxError):
     """A writer was given what may not enter a manuscript, so nothing was written (M3-11)."""

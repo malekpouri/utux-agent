@@ -25,6 +25,7 @@ PIPELINE_TIERS: Mapping[str, Tier] = MappingProxyType(
         "methodologist": Tier.STRONG,
         "implementer": Tier.STANDARD,
         "analyst": Tier.STANDARD,
+        "writer": Tier.STANDARD,
     }
 )
 """The roles of the workflow's stages, which may escalate."""

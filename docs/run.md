@@ -2,8 +2,9 @@
 
 A run takes a project through stages 1 to 5 of the specification: ideation,
 the literature review, methodology, implementation, and experiment and
-analysis, and then checks the project's claims, the first step of stage 6
-(M3-10). The rest of stage 6 joins it with M3-12 to M3-14. It is the graph in
+analysis, then checks the project's claims (M3-10) and writes the manuscript
+(M3-12), the first two steps of stage 6. The rest of stage 6, the review and the
+final gate, joins it with M3-13 and M3-14. It is the graph in
 `utux.core.workflow`, built on LangGraph, which no module outside `utux.core`
 imports. `run_workflow(project, services)` starts a run and
 `resume_workflow(project, services)` continues one; `utux run` does either
@@ -51,6 +52,7 @@ manifest refuses one.
 | `experiment` | `experiment` | `code/main.py` | `runs/<run>/`: the run in the sandbox, its manifest and its result records ([Result records from a run](results.md)), and a `code_execution` event |
 | `analysis` | `experiment` | the run's manifest and records | `results.md`, from the analyst's text and the result records |
 | `ledger` | `writing` | `results.md`, `literature.md`, the search file and the result records | `conclusions.md`, `limits.json`, `claims.jsonl` and `verification.md` ([The project's claims](#the-projects-claims)) |
+| `manuscript` | `writing` | the claims, the limits, the result records, `method.md`, the run manifest and `references.bib` | `paper/manuscript.md`, and a section of `verification.md` ([The manuscript](#the-manuscript)) |
 
 Each node writes its outputs with sidecars, between a `stage_start` and a
 `stage_end` event that name it in `data.node`.
@@ -69,11 +71,11 @@ with the run's id.
 
 ## The roles
 
-Seven roles answer the model calls of the run, each with its prompt and
+Eight roles answer the model calls of the run, each with its prompt and
 its tier: `models.roles` in `utux.yaml` if it names the role, else the
 role's default: `strong` for the idea critic and the methodologist, `light`
 for the query writer, and `standard` for the ideator, the literature reviewer,
-the implementer and the analyst (M3-03, M3-07, M3-08). See [Escalation](#escalation).
+the implementer, the analyst and the writer (M3-03, M3-07, M3-08, M3-12). See [Escalation](#escalation).
 
 | Role | Node | Reads | Answers |
 | --- | --- | --- | --- |
@@ -85,6 +87,7 @@ the implementer and the analyst (M3-03, M3-07, M3-08). See [Escalation](#escalat
 | methodologist | `methodology` | the files `inputs/*.md`: the question and the data description | numbered steps, each with a title, a description, a success criterion and the metrics it produces |
 | implementer | `implementation` | `method.md` | the code of the step, which writes `metrics.json` into the directory in the environment variable `UTUX_OUTPUT_DIR` |
 | analyst | `analysis` | the question or hypothesis, the method, the code, and the run's result records: id, metric, dataset, split, model, value and unit | a text that refers to every number by its result id, `[R0001]`, and has no other digit |
+| writer | `manuscript` | the claims that may be used, the limits and the figures, each with its id; no file of the project | an order of those ids in sections, and linking text |
 
 **Prompts** are versioned files of the pack, `packs/generic/prompts/<role>@<n>.md`,
 whose first line is `# Role: <role>`. A role that does more than one thing has
@@ -517,7 +520,7 @@ state.
 ## The project's claims
 
 The node `ledger` runs after the check has passed (stage `writing`,
-`utux.core.project_claims`). It is the last step of a run for now, and
+`utux.core.project_claims`), before the manuscript, and
 `utux run --from writing` starts with it on a project that has a
 `results.md`. In order:
 
@@ -598,6 +601,31 @@ refused before any call unless `verification.allow_disabled_in_auto` is true.
 `utux verify` checks nothing while verification is off, and its
 `verification.md` says so. With verification on again, the next `utux run` or
 `utux verify` checks the sentences.
+
+## The manuscript
+
+The node `manuscript` runs after the claims are checked (stage `writing`). It is
+the last step of a run for now. How the parts are decided is in
+[the manuscript](manuscript.md). In order:
+
+1. **The draft.** The writer, with the prompt `writer`, is given the claims that
+   no rule refuses, the limits and the figures. It answers with an order of their
+   ids and with linking text. An id it was not given is asked about once, one tier
+   up; a second one is left out. Without a usable claim no model is asked.
+2. **The assembly.** Code builds the sections. Step S1 reads each linking text
+   that passes the fixed filter. These calls are few and short, and the estimate
+   does not count them.
+3. **The four checks** read the finished file again
+   ([below](manuscript.md#the-four-checks-on-the-finished-text)). If one fails,
+   the file is not written, `verification.md` names each sentence, and the run
+   ends with status 1. `utux run` continues it once the cause is gone.
+
+`verification.md` ends with a section on the manuscript: what the four checks
+counted, and what was left out of the draft, each with its reason.
+
+The manuscript becomes `stale` when a claim changes, for example with
+`utux review`, when `verification.enabled` changes, or when a file it was built
+from changes. `utux run --from writing` writes it again.
 
 ## Checkpoints
 
